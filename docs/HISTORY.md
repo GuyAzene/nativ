@@ -51,6 +51,67 @@ why things are the way they are without reading the full chat archive.
 - Both machines now run identical pipeline; data identical (12,308,863 rows
   on both)
 
+## Phase 2 (completed)
+
+### Setup process
+- First brought MOTIS up by hand on Mac to learn the moving parts: pull image,
+  download Israel/Palestine OSM extract from Geofabrik, copy GTFS zip from
+  `infra/postgres/data/`, generate `config.yml`, `motis import`, run server.
+- Re-doing it on guy-cloud immediately surfaced the UID issue (see Bug 3).
+- Captured the whole flow as `infra/motis/setup.sh`, idempotent and
+  cross-platform (BSD/GNU helpers reused from `refresh.sh` patterns).
+- No custom Dockerfile: `ghcr.io/motis-project/motis:latest` is the upstream
+  image we use directly.
+
+### Bugs hit (and what `setup.sh` does about them)
+
+1. **Image has no ENTRYPOINT and binary not on PATH.**
+   `exec: "config": executable file not found in $PATH`. Image is minimal:
+   `/motis` (116MB binary), `/tiles-profiles/`, `/ui/`, `/data/`. Nothing
+   on PATH. Fix: `entrypoint: ["/motis"]` in `docker-compose.yml`, so all
+   CMD args become motis subcommand args.
+
+2. **Generated config uses a relative tile profile path.**
+   `[VERIFY FAIL] tiles profile tiles-profiles/full.lua does not exist`
+   during `motis import`. `motis config` writes paths assuming the
+   local-install layout (binary and profiles in same dir). In Docker the
+   binary is `/motis`, profiles are `/tiles-profiles/`, working_dir is
+   `/data`, so the relative path resolves to a missing path. Fix: `sed`
+   the path to absolute `/tiles-profiles/full.lua`.
+
+3. **Container UID ≠ host UID on Linux (the big one).**
+   On guy-cloud, `motis config` exited 0 but wrote nothing — same command
+   on Mac worked perfectly. MOTIS image runs as `motis` (uid 100);
+   guy-cloud's `data/` is owned by uid 1002. Container can't write the
+   mount, fails silently. Mac's Docker Desktop hides this via VirtioFS.
+   Fix: per-machine `.env` with `MOTIS_UID` / `MOTIS_GID`, consumed by
+   `user: "${MOTIS_UID:-0}:${MOTIS_GID:-0}"` in `docker-compose.yml`.
+   `setup.sh` writes `.env` from `id -u` / `id -g` on first run.
+   Lesson: any community image with bind-mounted volumes will hit this.
+
+4. **`motis config` silently keeps existing config.yml.**
+   Re-running `motis config foo bar` when `config.yml` already exists
+   exits 0 with no output and the file unchanged. Fix: `setup.sh` removes
+   the file before regenerating, but only when it actually needs to.
+
+5. **Bundled UI not served by default.**
+   `http://localhost:8080/` returned 404 after import. Auto-generated
+   config has no `server:` section. Even when configured, `web_folder`
+   is interpreted relative to working dir (`/data`), but the UI files
+   are at `/ui`. Fix: append a `server:` block to config and symlink
+   `/ui` into `/data/ui` inside the container after startup.
+
+### Performance
+- M4 Pro: ~30s from clean state to a working server.
+- Oracle A1 ARM (guy-cloud): ~5-10 min for the same.
+- Routing query: ~60-150ms each, evaluating 1.0M+ trip calls.
+
+### Validation
+- Geocode returns Hebrew stop names verbatim (e.g. `ארלוזורוב/בלוך`).
+- `/plan` returns real itineraries with realistic walking legs once
+  `osr_footpath: true` is set.
+- Same `docker-compose.yml` runs on both machines; only `.env` differs.
+
 ## Decisions revisited or reversed
 
 - **OTP2 → MOTIS**: Initial plan was OTP2. Guy pushed back asking for the best
@@ -68,22 +129,19 @@ why things are the way they are without reading the full chat archive.
   ARM support still missing as of 2026 (issue #216 open). Built our own from
   official postgres image + apt PostGIS instead.
 
-## Phase 2 plan (next)
+- **Skip MOTIS bundled web UI → enable it**: Initially planned to skip the
+  bundled UI on the assumption it was extra surface for no benefit. Changed
+  course once we figured out the symlink (`/ui` → `/data/ui`) and
+  relative-path quirk: enabling it is essentially free and gives us a
+  no-cost dev tool for sanity-checking routing results.
 
-MOTIS routing engine setup:
-1. `infra/motis/` directory with Dockerfile and docker-compose.yml
-2. Download Israel OSM extract from Geofabrik
-3. Configure MOTIS with GTFS zip + OSM file
-4. Build the routing index
-5. Run MOTIS server, validate with REST API queries
-6. Wire into eventual TS API (Phase 3)
+## In-flight: SIRI-SM access request
 
-Key technical details from research:
-- MOTIS expects GTFS zip (we already have it from Phase 1)
-- Needs OSM .pbf file for walking/cycling network
-- Uses traffic day bitsets for memory efficiency (~1-2GB for Israel)
-- Exposes REST API with OpenAPI spec
-- Single C++ binary, Docker container available
+Emailed MoT to request API access to the SIRI-SM (Stop Monitoring) feed for
+live arrivals, delays, and cancellations. Awaiting response. Integration plan
+lives in `docs/ARCHITECTURE.md` ("Forward-looking: SIRI-SM live data"); not
+blocking Phase 3 since the schedule-based routing already works and the API
+response shape will reserve a `realtime: false` field for later population.
 
 ## Phase 3 plan (future)
 

@@ -37,6 +37,35 @@ If the change requires rebuilding a container (e.g. Dockerfile change):
 ssh guy-cloud "cd ~/nativ/infra/postgres && docker compose up -d --build"
 ```
 
+## MOTIS
+
+Bring up MOTIS from any state (idempotent — clean run takes ~30s on M4 Pro,
+~5-10 min on the A1 ARM):
+```bash
+cd ~/Developer/nativ/infra/motis   # or ~/nativ/infra/motis on guy-cloud
+./setup.sh
+```
+
+Wipe and rebuild the routing index from scratch:
+```bash
+cd ~/Developer/nativ/infra/motis
+docker compose down
+rm -rf data/
+./setup.sh
+```
+
+Geocode (sanity check the API is up):
+```bash
+curl -s 'http://localhost:8080/api/v1/geocode?text=Tel%20Aviv' | jq .
+```
+
+Plan a trip (replace coords as needed):
+```bash
+curl -s 'http://localhost:8080/api/v1/plan?fromPlace=32.0853,34.7818&toPlace=32.0668,34.7647&time=2026-05-02T08:00' | jq .
+```
+
+Open the bundled web UI: http://localhost:8080/
+
 ## Manual GTFS refresh
 
 On either machine:
@@ -110,6 +139,18 @@ If `active` is `f`, run a fresh refresh.
 
 **Hebrew not rendering in psql**: Terminal Unicode issue, not a data issue.
 Data bytes are correct. Use TablePlus / DBeaver for visual inspection.
+
+**MOTIS container exits silently on Linux**: The bind-mounted `data/` is
+unwritable by the container user. Check that `infra/motis/.env` exists and
+contains `MOTIS_UID` / `MOTIS_GID` matching the host user (`id -u`, `id -g`).
+Re-run `./setup.sh` to regenerate.
+
+**MOTIS returns 404 at `/api/v1/*`**: `setup.sh` likely didn't complete.
+Check `infra/motis/setup.log` for the failed step and re-run.
+
+**Walking transfers feel unrealistic in MOTIS results**: confirm
+`osr_footpath: true` in `infra/motis/data/config.yml`. If it's `false`,
+re-run `setup.sh` (which fixes it as part of the config-generation step).
 
 ## When to upgrade infrastructure
 

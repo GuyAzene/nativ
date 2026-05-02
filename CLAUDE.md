@@ -16,11 +16,12 @@ stop_times rows) running both locally on Mac and on guy-cloud (the production
 server). Nightly cron refreshes the data. All scripts are path-portable across
 macOS and Linux.
 
-**Phase 2 — NEXT.** Set up MOTIS as the routing engine. Not OpenTripPlanner.
-We deliberately chose MOTIS (C++) over OTP2 (Java) for lower memory footprint,
-faster graph builds, and modern algorithm implementation.
+**Phase 2 — DONE.** MOTIS routing engine running on both Mac and guy-cloud.
+Single idempotent setup script brings the engine up from any state. Routing
+queries return real itineraries with realistic walking transfers and Hebrew
+stop names preserved end-to-end. ~60-150ms per query.
 
-**Phase 3 — Future.** TypeScript API (Bun + Hono) that proxies MOTIS for routing
+**Phase 3 — NEXT.** TypeScript API (Bun + Hono) that proxies MOTIS for routing
 and Postgres for stop/route queries.
 
 **Phase 4 — Future.** Expo + React Native mobile app with Google Maps SDK.
@@ -33,7 +34,7 @@ nativ/  (this repo)
 ├── packages/                → shared TypeScript types (Phase 3+)
 ├── infra/
 │   ├── postgres/            → ✅ DONE — Phase 1 database
-│   └── motis/               → 🔜 Phase 2 routing engine
+│   └── motis/               → ✅ DONE — Phase 2 routing engine
 └── docs/
 ```
 
@@ -104,6 +105,27 @@ Code flows Mac → GitHub → guy-cloud. Never edit files directly on guy-cloud.
 - `refresh.sh` — full pipeline: download, BOM-strip, import, index. Cross-platform
   (handles BSD/GNU stat and sed differences).
 
+## Files in `infra/motis/`
+
+- `docker-compose.yml` — single service from `ghcr.io/motis-project/motis:latest`,
+  `entrypoint: ["/motis"]` (image has none and the binary isn't on PATH), and
+  `user: "${MOTIS_UID:-0}:${MOTIS_GID:-0}"` so the container can write to the
+  bind-mounted `data/` on Linux hosts where host UID ≠ container UID
+- `setup.sh` — idempotent, cross-platform (macOS BSD + Linux GNU). From a clean
+  state: writes `.env` from `id -u`/`id -g`, downloads the Israel/Palestine OSM
+  extract from Geofabrik, copies the GTFS zip from `infra/postgres/data/`,
+  generates `config.yml` and applies three required fixes (absolute tile profile
+  path, `osr_footpath: true`, append a `server:` stanza), runs `motis import`,
+  starts the server, symlinks `/ui` into `/data/ui`, restarts, and health-checks
+  via curl. Re-runs skip whatever is already done.
+- `.env` — gitignored, per-machine. Contains `MOTIS_UID` and `MOTIS_GID`.
+- `.gitignore` — excludes `data/`, `*.log`, `.env`
+- `data/` — gitignored. Holds OSM extract, GTFS zip, generated config, the
+  built routing index, and the runtime database.
+
+No Dockerfile: we use the upstream `ghcr.io/motis-project/motis:latest` image
+directly.
+
 ## What the MoT feed actually contains
 
 Six tables imported, stored counts:
@@ -137,6 +159,9 @@ Crontab on guy-cloud:
 - Don't introduce new infrastructure components without checking with Guy first.
 - Don't directly edit `pgdata/` or anything inside it. Postgres owns those files.
 - Don't commit `.env`, `data/`, `pgdata/`, or `*.log`.
+- Don't suggest editing `infra/motis/data/config.yml` directly on running systems.
+  The `setup.sh` script regenerates it correctly. If config needs to change,
+  edit `setup.sh` and re-run.
 
 ## How to operate
 
@@ -144,3 +169,7 @@ Crontab on guy-cloud:
 - Use `docker exec -it nativ-pg psql -U nativ -d nativ` to run ad-hoc queries.
 - For running services: `cd infra/<service>/ && docker compose up -d --build`.
 - For changes to take effect on guy-cloud: `ssh guy-cloud "cd ~/nativ && git pull"`.
+- To bring up MOTIS from any state: `cd infra/motis && ./setup.sh`. Read
+  `infra/motis/setup.log` if it fails.
+- MOTIS API health check:
+  `curl -s 'http://localhost:8080/api/v1/geocode?text=Tel%20Aviv'`
