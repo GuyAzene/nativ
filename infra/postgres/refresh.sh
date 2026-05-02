@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Refresh GTFS data: download, BOM-strip, reload database
+# Portable across macOS (BSD coreutils) and Linux (GNU coreutils)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,6 +10,20 @@ LOG="${SCRIPT_DIR}/refresh.log"
 
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
 
+# File size in bytes — GNU stat uses -c, BSD stat uses -f
+file_size() {
+  stat -c%s "$1" 2>/dev/null || stat -f%z "$1"
+}
+
+# In-place edit — GNU sed accepts -i alone, BSD sed needs -i with a backup ext
+sed_inplace() {
+  if sed --version >/dev/null 2>&1; then
+    sed -i "$@"
+  else
+    sed -i '' "$@"
+  fi
+}
+
 log "=== Refresh start ==="
 mkdir -p "$DATA_DIR"
 cd "$DATA_DIR"
@@ -17,7 +32,7 @@ cd "$DATA_DIR"
 log "Downloading feed..."
 curl -fsSL -o israel-public-transportation.zip.new "$FEED_URL"
 
-SIZE=$(stat -c%s israel-public-transportation.zip.new)
+SIZE=$(file_size israel-public-transportation.zip.new)
 if [ "$SIZE" -lt 50000000 ]; then
   log "ERROR: download is suspiciously small ($SIZE bytes), aborting"
   rm -f israel-public-transportation.zip.new
@@ -30,7 +45,7 @@ unzip -o israel-public-transportation.zip > /dev/null
 log "Extracted"
 
 for f in *.txt; do
-  sed -i '1s/^\xEF\xBB\xBF//' "$f"
+  sed_inplace '1s/^\xEF\xBB\xBF//' "$f"
 done
 log "BOM stripped"
 
