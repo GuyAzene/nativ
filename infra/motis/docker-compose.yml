@@ -5,6 +5,7 @@ services:
     image: ghcr.io/motis-project/motis:latest
     platform: linux/arm64
     container_name: nativ-motis
+    user: "${MOTIS_UID:-0}:${MOTIS_GID:-0}"
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
