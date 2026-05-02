@@ -1,0 +1,15 @@
+name: nativ-motis
+
+services:
+  motis:
+    image: ghcr.io/motis-project/motis:latest
+    platform: linux/arm64
+    container_name: nativ-motis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data
+    working_dir: /data
+    entrypoint: ["/motis"]
+    command: ["server"]
