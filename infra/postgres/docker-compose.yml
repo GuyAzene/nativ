@@ -1,0 +1,17 @@
+name: nativ-postgres
+
+services:
+  postgres:
+    build: .
+    container_name: nativ-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nativ
+      POSTGRES_USER: nativ
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    shm_size: 1gb

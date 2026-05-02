@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Refresh GTFS data: download, BOM-strip, reload database
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FEED_URL="https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip"
+DATA_DIR="${SCRIPT_DIR}/data"
+LOG="${SCRIPT_DIR}/refresh.log"
+
+log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+
+log "=== Refresh start ==="
+mkdir -p "$DATA_DIR"
+cd "$DATA_DIR"
+
+# Download to .new first so a failed download doesn't corrupt the existing zip
+log "Downloading feed..."
+curl -fsSL -o israel-public-transportation.zip.new "$FEED_URL"
+
+SIZE=$(stat -c%s israel-public-transportation.zip.new)
+if [ "$SIZE" -lt 50000000 ]; then
+  log "ERROR: download is suspiciously small ($SIZE bytes), aborting"
+  rm -f israel-public-transportation.zip.new
+  exit 1
+fi
+log "Downloaded $SIZE bytes"
+
+mv -f israel-public-transportation.zip.new israel-public-transportation.zip
+unzip -o israel-public-transportation.zip > /dev/null
+log "Extracted"
+
+for f in *.txt; do
+  sed -i '1s/^\xEF\xBB\xBF//' "$f"
+done
+log "BOM stripped"
+
+cd "$SCRIPT_DIR"
+docker cp data/. nativ-pg:/tmp/gtfs/
+docker exec -i nativ-pg psql -U nativ -d nativ -q -f - < schema.sql > /dev/null
+log "Schema reset"
+docker exec -i nativ-pg psql -U nativ -d nativ -q -f - < import.sql > /dev/null
+log "Data imported"
+docker exec -i nativ-pg psql -U nativ -d nativ -q -f - < post_import.sql > /dev/null
+log "Indexes built"
+
+# Sanity check: today's date should be within the calendar window
+ACTIVE=$(docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
+  "SELECT CURRENT_DATE BETWEEN MIN(start_date) AND MAX(end_date) FROM calendar;")
+if [ "$ACTIVE" != "t" ]; then
+  log "WARNING: today's date is outside the calendar window — feed may be stale"
+fi
+
+log "=== Refresh complete ==="

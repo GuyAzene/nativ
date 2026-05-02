@@ -1,0 +1,5 @@
+.env
+pgdata/
+data/
+refresh.log
+refresh-cron.log
