@@ -983,30 +983,48 @@ async function synthesizeAlternateBusToTrain(
   const synthesised: ShapedItinerary[] = [];
   const seenLineAtAnchor = new Set<string>();
 
-  for (const [anchorKey, anchor] of anchors) {
-    const trainDepSec = hmsToSeconds(timeInJerusalem(anchor.trainLeg.start_time));
-    // 60s safety buffer on both ends — MOTIS's bus_arr is exact, but
-    // the user needs a moment to disembark and orient.
-    const earliestBusDepSec = Math.max(0, requestSec - 60);
-    const latestBusArrSec = trainDepSec - 60;
-    if (latestBusArrSec <= earliestBusDepSec) continue;
+  // Cap to the earliest 3 rail anchors and run their lookups in
+  // parallel — each lookup is its own SQL round-trip (origin spatial
+  // join × stop_times self-join), so without these guards a typical
+  // 5-anchor response would serialise 30-40 seconds of synthesis.
+  const sortedAnchors = Array.from(anchors.entries())
+    .sort(
+      (a, b) =>
+        new Date(a[1].trainLeg.start_time).getTime() -
+        new Date(b[1].trainLeg.start_time).getTime(),
+    )
+    .slice(0, 3);
 
-    let candidates: AlternateFirstLegRow[] = [];
-    try {
-      candidates = await fetchAlternateFirstLegsForTrain({
-        fromLat,
-        fromLon,
-        railBoardStopId: anchor.railBoardStopId,
-        earliestBusDepSec,
-        latestBusArrSec,
-        date,
-        excludedLineNames: Array.from(excludedByAnchor.get(anchorKey)!),
-      });
-    } catch (err) {
-      console.error("[plan] alt bus→train lookup failed:", err);
-      continue;
-    }
+  const candidatesByAnchor = await Promise.all(
+    sortedAnchors.map(async ([anchorKey, anchor]) => {
+      const trainDepSec = hmsToSeconds(
+        timeInJerusalem(anchor.trainLeg.start_time),
+      );
+      const earliestBusDepSec = Math.max(0, requestSec - 60);
+      const latestBusArrSec = trainDepSec - 60;
+      if (latestBusArrSec <= earliestBusDepSec) {
+        return { anchorKey, anchor, rows: [] as AlternateFirstLegRow[] };
+      }
+      try {
+        const rows = await fetchAlternateFirstLegsForTrain({
+          fromLat,
+          fromLon,
+          railBoardStopId: anchor.railBoardStopId,
+          earliestBusDepSec,
+          latestBusArrSec,
+          date,
+          excludedLineNames: Array.from(excludedByAnchor.get(anchorKey)!),
+        });
+        return { anchorKey, anchor, rows };
+      } catch (err) {
+        console.error("[plan] alt bus→train lookup failed:", err);
+        return { anchorKey, anchor, rows: [] as AlternateFirstLegRow[] };
+      }
+    }),
+  );
 
+  for (const { anchor, rows } of candidatesByAnchor) {
+    const candidates = rows;
     for (const c of candidates) {
       // Cross-anchor dedupe: the same (line, origin, near_rail) showing
       // up against two different rail anchors only deserves one synthetic
