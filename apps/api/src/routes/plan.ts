@@ -983,17 +983,18 @@ async function synthesizeAlternateBusToTrain(
   const synthesised: ShapedItinerary[] = [];
   const seenLineAtAnchor = new Set<string>();
 
-  // Cap to the earliest 3 rail anchors and run their lookups in
-  // parallel — each lookup is its own SQL round-trip (origin spatial
-  // join × stop_times self-join), so without these guards a typical
-  // 5-anchor response would serialise 30-40 seconds of synthesis.
-  const sortedAnchors = Array.from(anchors.entries())
-    .sort(
-      (a, b) =>
-        new Date(a[1].trainLeg.start_time).getTime() -
-        new Date(b[1].trainLeg.start_time).getTime(),
-    )
-    .slice(0, 3);
+  // Process every rail anchor in parallel. Capping was needed before
+  // because lookups ran sequentially; with Promise.all the wall time
+  // is bounded by the slowest single query (~1-2s). Capping made the
+  // synthesizer miss the user's preferred bus when the next viable
+  // trip on that line could only catch a *later* train than the top
+  // few anchors. Inter-city responses have ≤8 unique anchors in
+  // practice, so unlimited fan-out is safe.
+  const sortedAnchors = Array.from(anchors.entries()).sort(
+    (a, b) =>
+      new Date(a[1].trainLeg.start_time).getTime() -
+      new Date(b[1].trainLeg.start_time).getTime(),
+  );
 
   const candidatesByAnchor = await Promise.all(
     sortedAnchors.map(async ([anchorKey, anchor]) => {
