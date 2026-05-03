@@ -17,6 +17,7 @@ import {
   typography,
 } from '@/lib/design';
 import { LineBadge } from '@/components/LineBadge';
+import { ModeIcon } from '@/components/ModeIcon';
 import { formatDuration, formatTime } from '@/lib/format';
 import type { IntermediateStop, Itinerary } from '@/lib/api';
 
@@ -53,6 +54,11 @@ type TimelineRow =
       alightTime: string;
       minutes: number;
       stops: IntermediateStop[];
+      // Other lines that physically serve this same (board → alight)
+      // hop. Filtered to "presentable" entries (short codes / known
+      // palette) so we don't try to render the long polluted rail
+      // route_long_name as a pill.
+      alternates: string[];
     };
 
 function buildRows(
@@ -78,17 +84,27 @@ function buildRows(
         to: leg.to.name,
       });
     } else {
+      const alts = (leg.alternate_lines ?? []).filter(
+        (l) => l !== leg.route_short_name && isPresentableLine(l),
+      );
       rows.push({
         kind: 'transit',
         line: leg.route_short_name,
         mode: leg.mode,
-        headsign: leg.headsign ?? leg.route_long_name ?? undefined,
+        // For rail-like modes the headsign and route_long_name are
+        // both polluted with the long origin<->dest route descriptor.
+        // Skip them; the destination is rendered separately from the
+        // (clean) alight stop name.
+        headsign: isRailMode(leg.mode)
+          ? undefined
+          : leg.headsign ?? leg.route_long_name ?? undefined,
         boardStop: leg.from.name,
         boardTime: formatTime(leg.start_time),
         alightStop: leg.to.name,
         alightTime: formatTime(leg.end_time),
         minutes: Math.max(1, Math.round(leg.duration_seconds / 60)),
         stops: leg.intermediate_stops ?? [],
+        alternates: alts,
       });
     }
   }
@@ -110,6 +126,38 @@ function formatDistance(m: number | undefined): string | null {
   if (!m) return null;
   if (m < 1000) return `${Math.round(m)}m`;
   return `${(m / 1000).toFixed(1)}km`;
+}
+
+// MoT rail routes have empty route_short_name and a long route_long_name
+// that MOTIS surfaces in its place — values like
+// "הרצליה-הרצליה<->ירושלים/יצחק נבון-ירושלים". Pill-rendering those is
+// what breaks the trip card. A line value is presentable as a badge
+// only if it's in our static palette OR short enough to fit (route
+// numbers are 1–4 digits + an optional letter).
+function isPresentableLine(line: string): boolean {
+  if (LINE_COLORS[line]) return true;
+  return line.length <= 6;
+}
+
+function isRailMode(mode: string): boolean {
+  const m = mode.toUpperCase();
+  return (
+    m === 'RAIL' ||
+    m === 'REGIONAL_RAIL' ||
+    m === 'TRAIN' ||
+    m === 'SUBWAY' ||
+    m === 'TRAM' ||
+    m === 'LIGHT_RAIL'
+  );
+}
+
+function modeKind(mode: string): 'bus' | 'rail' | 'lightRail' {
+  const m = mode.toUpperCase();
+  if (m === 'RAIL' || m === 'REGIONAL_RAIL' || m === 'TRAIN' || m === 'SUBWAY') {
+    return 'rail';
+  }
+  if (m === 'TRAM' || m === 'LIGHT_RAIL') return 'lightRail';
+  return 'bus';
 }
 
 // ─── Screen ──────────────────────────────────────────────────────────
@@ -466,21 +514,67 @@ function TransitBody({
 }: {
   row: Extract<TimelineRow, { kind: 'transit' }>;
 }) {
-  const dotColor = transitColor(row.line);
-  const stops = row.stops;
+  // Picked + alternates, deduped, in display order. The currently
+  // "selected" line is what the primary badge + spine color reflect.
+  // Default to the picked line; user can tap an alternate to switch.
+  // Stops list isn't refetched — alternates that physically serve the
+  // same (board, alight) hop almost always share the corridor's stop
+  // pattern, so the picked trip's stops are a good approximation.
+  const allLines = useMemo(() => {
+    const out: string[] = [];
+    if (row.line && isPresentableLine(row.line)) out.push(row.line);
+    for (const a of row.alternates) {
+      if (!out.includes(a)) out.push(a);
+    }
+    return out;
+  }, [row.line, row.alternates]);
+  const initialSelected =
+    row.line && isPresentableLine(row.line)
+      ? row.line
+      : allLines[0] ?? null;
+  const [selectedLine, setSelectedLine] = useState<string | null>(
+    initialSelected,
+  );
+  const dotColor = transitColor(selectedLine ?? row.line);
+  const headsignText = isRailMode(row.mode)
+    ? row.alightStop // for rail, the destination station IS the headsign
+    : parseBusHeadsign(row.headsign);
+
   return (
     <View style={styles.transitCard}>
       <View style={styles.transitHeader}>
-        {row.line ? (
-          <LineBadge id={row.line} size={26} />
+        {selectedLine ? (
+          <LineBadge id={selectedLine} size={26} />
         ) : (
-          <ModeFallbackBadge mode={row.mode} />
+          <RailModeBadge mode={row.mode} />
         )}
         <Text style={styles.transitArrow}>→</Text>
         <Text style={styles.transitHeadsign} numberOfLines={1}>
-          {row.headsign ?? 'In service'}
+          {headsignText}
         </Text>
       </View>
+
+      {allLines.length > 1 && (
+        <View style={styles.alternatesRow}>
+          <Text style={styles.alternatesLabel}>Also</Text>
+          {allLines.map((l) => {
+            const isSelected = l === selectedLine;
+            return (
+              <Pressable
+                key={l}
+                onPress={() => setSelectedLine(l)}
+                style={({ pressed }) => [
+                  styles.alternateChip,
+                  isSelected && styles.alternateChipSelected,
+                  pressed && { opacity: 0.7 },
+                ]}
+              >
+                <LineBadge id={l} size={20} />
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
 
       <View style={styles.transitStopRow}>
         <View style={styles.transitStopMain}>
@@ -497,11 +591,11 @@ function TransitBody({
 
       <View style={styles.transitStopsBlock}>
         <Text style={styles.transitStopsHeader}>
-          {stops.length > 0
-            ? `${stops.length} stop${stops.length === 1 ? '' : 's'} · ${row.minutes} min`
+          {row.stops.length > 0
+            ? `${row.stops.length} stop${row.stops.length === 1 ? '' : 's'} · ${row.minutes} min`
             : `${row.minutes} min on board`}
         </Text>
-        {stops.map((stop, i) => (
+        {row.stops.map((stop, i) => (
           <View key={`${stop.stop_id}-${i}`} style={styles.transitStopItem}>
             <View
               style={[styles.transitStopDot, { backgroundColor: dotColor }]}
@@ -540,19 +634,30 @@ function formatGtfsHms(hms: string): string {
   return `${String(hh).padStart(2, '0')}:${m}`;
 }
 
-function ModeFallbackBadge({ mode }: { mode: string }) {
-  const m = mode.toUpperCase();
-  const label =
-    m === 'RAIL' || m === 'TRAIN'
-      ? 'Rail'
-      : m === 'TRAM' || m === 'LIGHT_RAIL'
-      ? 'Tram'
-      : 'Bus';
+// Used when the leg has no presentable line label (typically rail —
+// MoT rail routes have empty short_name and a long descriptive
+// long_name). Renders the mode icon on a coloured chip, so a train
+// still reads as a train at a glance.
+function RailModeBadge({ mode }: { mode: string }) {
+  const kind = modeKind(mode);
+  const bg =
+    kind === 'rail' ? '#3d8bff' : kind === 'lightRail' ? '#ff6a3d' : '#6b7280';
   return (
-    <View style={styles.modeFallback}>
-      <Text style={styles.modeFallbackText}>{label}</Text>
+    <View style={[styles.modeFallback, { backgroundColor: bg }]}>
+      <ModeIcon kind={kind} size={16} color="#0a0a0a" />
     </View>
   );
+}
+
+// Israeli MoT bus headsigns are encoded as "city_station"
+// (e.g. "תל אביב יפו_רכבת מרכז"). Show the city — that's the direction
+// information the rider actually wants. Trims leaked CSV junk too.
+function parseBusHeadsign(text: string | undefined): string {
+  if (!text) return 'In service';
+  const cutAt = text.search(/[,\r\n]/);
+  const cleaned = (cutAt === -1 ? text : text.slice(0, cutAt)).trim();
+  const idx = cleaned.indexOf('_');
+  return idx === -1 ? cleaned : cleaned.slice(0, idx).trim();
 }
 
 // ─── Inline icons ────────────────────────────────────────────────────
@@ -926,6 +1031,33 @@ const styles = StyleSheet.create({
     fontFamily: typography.fontFamily.mono,
     fontSize: 11,
     color: colors.textMute,
+  },
+
+  // Alternates picker — small horizontal row under the line/headsign.
+  alternatesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.sm,
+  },
+  alternatesLabel: {
+    ...typography.tiny,
+    fontSize: 11,
+    color: colors.textMute,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    fontWeight: '600',
+  },
+  alternateChip: {
+    padding: 3,
+    borderRadius: radii.sm,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+  },
+  alternateChipSelected: {
+    borderColor: colors.text,
   },
 
   // Mode fallback (no LineBadge match)

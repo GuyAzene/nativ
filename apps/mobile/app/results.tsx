@@ -662,6 +662,25 @@ function LegStrip({
   );
 }
 
+// MoT rail routes have empty route_short_name and a long route_long_name
+// like "Herzliya-Herzliya<->Jerusalem/Yitzhak Navon-Jerusalem", which
+// MOTIS surfaces as the routeShortName. A line "name" is presentable
+// only if it's in our static palette OR short enough to fit a pill
+// (route numbers are 1-4 digits + optional letter).
+function isPresentableLine(line: string): boolean {
+  if (LINE_COLORS[line]) return true;
+  return line.length <= 6;
+}
+
+function modeKind(mode: string): 'bus' | 'rail' | 'lightRail' {
+  const m = mode.toUpperCase();
+  if (m === 'RAIL' || m === 'REGIONAL_RAIL' || m === 'TRAIN' || m === 'SUBWAY') {
+    return 'rail';
+  }
+  if (m === 'TRAM' || m === 'LIGHT_RAIL') return 'lightRail';
+  return 'bus';
+}
+
 function LegGlyph({ leg, lines }: { leg: PlanLeg; lines: string[] }) {
   const mode = leg.mode.toUpperCase();
 
@@ -673,26 +692,27 @@ function LegGlyph({ leg, lines }: { leg: PlanLeg; lines: string[] }) {
     );
   }
 
-  // Transit: when the merged route is served by multiple lines (same
-  // shape, different bus numbers), render as one combined pill so the
-  // strip stays compact: "25/1255".
-  if (lines.length === 1) {
-    return <LineBadge id={lines[0]} size={22} />;
+  const presentable = lines.filter(isPresentableLine);
+  if (presentable.length === 1) {
+    return <LineBadge id={presentable[0]} size={22} />;
   }
-  if (lines.length > 1) {
-    return <MultiLineBadge lines={lines} />;
+  if (presentable.length > 1) {
+    return <MultiLineBadge lines={presentable} />;
   }
 
-  // No line metadata at all — fall back to a kind-appropriate ModeIcon.
-  const fallbackKind: 'bus' | 'rail' | 'lightRail' =
-    mode === 'RAIL' || mode === 'TRAIN'
-      ? 'rail'
-      : mode === 'TRAM' || mode === 'LIGHT_RAIL'
-      ? 'lightRail'
-      : 'bus';
+  // No usable line label — render the mode icon. Rail variants get the
+  // accent-blue line color so a train still reads as a train at a
+  // glance.
+  const kind = modeKind(mode);
+  const bg =
+    kind === 'rail'
+      ? '#3d8bff'
+      : kind === 'lightRail'
+      ? '#ff6a3d'
+      : 'rgba(255,255,255,0.05)';
   return (
-    <View style={styles.walkGlyph}>
-      <ModeIcon kind={fallbackKind} size={16} color={colors.text} />
+    <View style={[styles.walkGlyph, { backgroundColor: bg }]}>
+      <ModeIcon kind={kind} size={16} color={kind === 'bus' ? colors.text : '#0a0a0a'} />
     </View>
   );
 }

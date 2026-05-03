@@ -233,6 +233,11 @@ const SCORE_WEIGHTS = {
 // than UK norms.
 const MODE_FACTOR: Record<string, number> = {
   RAIL: 0.75,
+  // MOTIS uses REGIONAL_RAIL for the Israeli heavy-rail lines —
+  // without this entry the score function would treat trains as
+  // buses (factor 1.0) and they'd be ranked below faster bus combos
+  // even when a direct train is available.
+  REGIONAL_RAIL: 0.75,
   TRAIN: 0.75,
   SUBWAY: 0.75,
   TRAM: 0.85,
