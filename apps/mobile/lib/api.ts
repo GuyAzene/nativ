@@ -155,6 +155,15 @@ export type PlanRequest = {
   arriveBy?: boolean;
 };
 
+export type IntermediateStop = {
+  stop_id: string;
+  stop_name: string;
+  // GTFS "HH:MM:SS" in Asia/Jerusalem; HH may exceed 24 for the rolling
+  // service day.
+  arrival_time: string;
+  departure_time: string;
+};
+
 export type PlanLeg = {
   mode: string;
   from: { name: string; lat: number; lon: number; stop_id?: string };
@@ -170,6 +179,9 @@ export type PlanLeg = {
   // on the trip's date — server-enriched. MOTIS picked one, but the
   // others are interchangeable alternatives the user could take.
   alternate_lines?: string[];
+  // Stops the trip serves between board and alight (exclusive).
+  // Server-enriched from stop_times.
+  intermediate_stops?: IntermediateStop[];
 };
 
 export type Itinerary = {

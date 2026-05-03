@@ -17,9 +17,8 @@ import {
   typography,
 } from '@/lib/design';
 import { LineBadge } from '@/components/LineBadge';
-import { Chevron } from '@/components/Chevron';
 import { formatDuration, formatTime } from '@/lib/format';
-import type { Itinerary } from '@/lib/api';
+import type { IntermediateStop, Itinerary } from '@/lib/api';
 
 // ─── Row model ───────────────────────────────────────────────────────
 //
@@ -53,6 +52,7 @@ type TimelineRow =
       alightStop: string;
       alightTime: string;
       minutes: number;
+      stops: IntermediateStop[];
     };
 
 function buildRows(
@@ -88,6 +88,7 @@ function buildRows(
         alightStop: leg.to.name,
         alightTime: formatTime(leg.end_time),
         minutes: Math.max(1, Math.round(leg.duration_seconds / 60)),
+        stops: leg.intermediate_stops ?? [],
       });
     }
   }
@@ -465,10 +466,8 @@ function TransitBody({
 }: {
   row: Extract<TimelineRow, { kind: 'transit' }>;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  // We don't have intermediate stops yet — the API returns from/to per
-  // leg only. Until that lands, the collapse just shows duration; tapping
-  // it does nothing useful, so we leave it as a static row.
+  const dotColor = transitColor(row.line);
+  const stops = row.stops;
   return (
     <View style={styles.transitCard}>
       <View style={styles.transitHeader}>
@@ -496,24 +495,29 @@ function TransitBody({
         </View>
       </View>
 
-      <Pressable
-        onPress={() => setExpanded((v) => !v)}
-        style={({ pressed }) => [
-          styles.transitDuration,
-          pressed && { opacity: 0.7 },
-        ]}
-      >
-        <Text style={styles.transitDurationText}>
-          {row.minutes} min on board
+      <View style={styles.transitStopsBlock}>
+        <Text style={styles.transitStopsHeader}>
+          {stops.length > 0
+            ? `${stops.length} stop${stops.length === 1 ? '' : 's'} · ${row.minutes} min`
+            : `${row.minutes} min on board`}
         </Text>
-        <View
-          style={{
-            transform: [{ rotate: expanded ? '90deg' : '0deg' }],
-          }}
-        >
-          <Chevron size={14} color={colors.textMute} />
-        </View>
-      </Pressable>
+        {stops.map((stop, i) => (
+          <View key={`${stop.stop_id}-${i}`} style={styles.transitStopItem}>
+            <View
+              style={[styles.transitStopDot, { backgroundColor: dotColor }]}
+            />
+            <Text
+              style={styles.transitStopItemName}
+              numberOfLines={1}
+            >
+              {stop.stop_name}
+            </Text>
+            <Text style={styles.transitStopItemTime}>
+              {formatGtfsHms(stop.arrival_time)}
+            </Text>
+          </View>
+        ))}
+      </View>
 
       <View style={styles.transitStopRow}>
         <View style={styles.transitStopMain}>
@@ -526,6 +530,14 @@ function TransitBody({
       </View>
     </View>
   );
+}
+
+// Format a GTFS "HH:MM:SS" (HH may exceed 24 for the rolling service
+// day) as a clock-readable "HH:MM". 25:30:00 → 01:30.
+function formatGtfsHms(hms: string): string {
+  const [h, m] = hms.split(':');
+  const hh = Number(h) % 24;
+  return `${String(hh).padStart(2, '0')}:${m}`;
 }
 
 function ModeFallbackBadge({ mode }: { mode: string }) {
@@ -876,22 +888,44 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.textMute,
   },
-  transitDuration: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
+  transitStopsBlock: {
     paddingHorizontal: spacing.md,
-    paddingVertical: 10,
+    paddingVertical: spacing.sm,
     backgroundColor: 'rgba(255,255,255,0.02)',
     borderTopWidth: 1,
     borderBottomWidth: 1,
     borderColor: colors.border,
   },
-  transitDurationText: {
+  transitStopsHeader: {
     ...typography.tiny,
     fontSize: 12,
     color: colors.textDim,
+    marginBottom: 4,
+  },
+  transitStopItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 5,
+  },
+  transitStopDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    opacity: 0.6,
+    marginLeft: 4,
+  },
+  transitStopItemName: {
+    ...typography.tiny,
+    fontSize: 12.5,
+    color: colors.textDim,
     flex: 1,
+  },
+  transitStopItemTime: {
+    ...typography.tiny,
+    fontFamily: typography.fontFamily.mono,
+    fontSize: 11,
+    color: colors.textMute,
   },
 
   // Mode fallback (no LineBadge match)

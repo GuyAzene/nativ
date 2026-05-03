@@ -95,13 +95,24 @@ app.get("/:id/upcoming", async (c) => {
   }
   const { minutes, limit } = parsed.data;
 
+  // Compare departures as seconds-since-midnight, not strings. GTFS
+  // encodes after-midnight service-day extensions as HH >= 24 (e.g.
+  // "24:30:00" for 00:30 the next morning), and at 23:50 local the user
+  // expects the next 60 minutes of buses — including those encoded
+  // "24:00"–"24:50". A string-compare BETWEEN with `until_str` formatted
+  // back to "00:50:00" would also fail because "00:50:00" < "23:50:00"
+  // lexically. Parsing both sides as integers fixes both cases.
+  // Use Jerusalem-local date for calendar matching too — CURRENT_DATE
+  // uses the server's session timezone, which can disagree with the
+  // local calendar across midnight UTC.
   const departures = await sql`
     WITH now_local AS (
       SELECT
-        CURRENT_DATE AS today,
-        TO_CHAR(NOW() AT TIME ZONE 'Asia/Jerusalem', 'HH24:MI:SS') AS now_str,
-        TO_CHAR(NOW() AT TIME ZONE 'Asia/Jerusalem' + (${minutes}::int || ' minutes')::interval, 'HH24:MI:SS') AS until_str,
-        EXTRACT(DOW FROM CURRENT_DATE)::int AS dow
+        DATE(NOW() AT TIME ZONE 'Asia/Jerusalem') AS today,
+        EXTRACT(EPOCH FROM (NOW() AT TIME ZONE 'Asia/Jerusalem')::time)::int
+          AS now_sec,
+        EXTRACT(DOW FROM DATE(NOW() AT TIME ZONE 'Asia/Jerusalem'))::int
+          AS dow
     )
     SELECT
       st.trip_id,
@@ -127,8 +138,11 @@ app.get("/:id/upcoming", async (c) => {
             WHEN 5 THEN c.friday
             WHEN 6 THEN c.saturday
           END = 1
-      AND st.departure_time >= n.now_str
-      AND st.departure_time <= n.until_str
+      AND (
+        SPLIT_PART(st.departure_time, ':', 1)::int * 3600
+        + SPLIT_PART(st.departure_time, ':', 2)::int * 60
+        + SPLIT_PART(st.departure_time, ':', 3)::int
+      ) BETWEEN n.now_sec AND n.now_sec + ${minutes}::int * 60
     ORDER BY st.departure_time
     LIMIT ${limit}
   `;

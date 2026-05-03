@@ -316,6 +316,13 @@ async function fetchEarliestPerPair(
   return byKey;
 }
 
+type IntermediateStop = {
+  stop_id: string;
+  stop_name: string;
+  arrival_time: string;
+  departure_time: string;
+};
+
 type ShapedItinerary = {
   duration_seconds: number;
   start_time: string;
@@ -333,8 +340,107 @@ type ShapedItinerary = {
     route_long_name?: string;
     headsign?: string;
     alternate_lines?: string[];
+    intermediate_stops?: IntermediateStop[];
   }>;
 };
+
+// For each transit leg keyed by (from_stop, to_stop, route, dep_time),
+// return the stops the trip passes through between board and alight
+// (exclusive of both endpoints). One DISTINCT ON match per key —
+// trips at the same dep_time on the same route between the same two
+// stops share their intermediate pattern by construction.
+async function fetchIntermediateStops(
+  legs: Array<{
+    fromId: string;
+    toId: string;
+    line: string;
+    depHms: string;
+  }>,
+  date: string,
+): Promise<Map<string, IntermediateStop[]>> {
+  if (legs.length === 0) return new Map();
+
+  const fromIds = Array.from(new Set(legs.map((l) => l.fromId)));
+  const toIds = Array.from(new Set(legs.map((l) => l.toId)));
+  const depHmss = Array.from(new Set(legs.map((l) => l.depHms)));
+  const lines = Array.from(new Set(legs.map((l) => l.line)));
+  const wantedKeys = new Set(
+    legs.map((l) => `${l.fromId}|${l.toId}|${l.line}|${l.depHms}`),
+  );
+
+  const rows = (await sql`
+    WITH active_services AS (
+      SELECT service_id FROM calendar
+      WHERE ${date}::date BETWEEN start_date AND end_date
+        AND CASE EXTRACT(DOW FROM ${date}::date)::int
+              WHEN 0 THEN sunday WHEN 1 THEN monday WHEN 2 THEN tuesday
+              WHEN 3 THEN wednesday WHEN 4 THEN thursday
+              WHEN 5 THEN friday WHEN 6 THEN saturday
+            END = 1
+    ),
+    chosen_trip AS (
+      SELECT DISTINCT ON (
+        st1.stop_id, st2.stop_id, r.route_short_name, st1.departure_time
+      )
+        st1.trip_id,
+        st1.stop_id AS from_stop,
+        st1.stop_sequence AS from_seq,
+        st2.stop_id AS to_stop,
+        st2.stop_sequence AS to_seq,
+        r.route_short_name,
+        st1.departure_time AS dep_hms
+      FROM stop_times st1
+      JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+        AND st2.stop_sequence > st1.stop_sequence
+      JOIN trips t ON t.trip_id = st1.trip_id
+        AND t.service_id IN (SELECT service_id FROM active_services)
+      JOIN routes r ON r.route_id = t.route_id
+      WHERE st1.stop_id IN ${sql(fromIds)}
+        AND st2.stop_id IN ${sql(toIds)}
+        AND st1.departure_time IN ${sql(depHmss)}
+        AND r.route_short_name IN ${sql(lines)}
+    )
+    SELECT
+      ct.from_stop, ct.to_stop, ct.route_short_name, ct.dep_hms,
+      s.stop_id AS stop_id,
+      s.stop_name AS stop_name,
+      st.stop_sequence,
+      st.arrival_time AS arrival_time,
+      st.departure_time AS departure_time
+    FROM chosen_trip ct
+    JOIN stop_times st ON st.trip_id = ct.trip_id
+      AND st.stop_sequence > ct.from_seq
+      AND st.stop_sequence < ct.to_seq
+    JOIN stops s ON s.stop_id = st.stop_id
+    ORDER BY ct.from_stop, ct.to_stop, ct.route_short_name, ct.dep_hms,
+             st.stop_sequence
+  `) as Array<{
+    from_stop: string;
+    to_stop: string;
+    route_short_name: string;
+    dep_hms: string;
+    stop_id: string;
+    stop_name: string;
+    stop_sequence: number;
+    arrival_time: string;
+    departure_time: string;
+  }>;
+
+  const byKey = new Map<string, IntermediateStop[]>();
+  for (const row of rows) {
+    const key = `${row.from_stop}|${row.to_stop}|${row.route_short_name}|${row.dep_hms}`;
+    if (!wantedKeys.has(key)) continue;
+    const list = byKey.get(key) ?? [];
+    list.push({
+      stop_id: row.stop_id,
+      stop_name: row.stop_name,
+      arrival_time: row.arrival_time,
+      departure_time: row.departure_time,
+    });
+    byKey.set(key, list);
+  }
+  return byKey;
+}
 
 // For each first-transit-leg signature MOTIS returned, look up the
 // earliest scheduled trip serving the same (from, to) pair within the
@@ -750,10 +856,65 @@ app.post("/", async (c) => {
 
   const itineraries = [...enrichedItineraries, ...synthetic];
 
+  // Intermediate-stops enrichment — for every transit leg, look up the
+  // stops the trip passes through between board and alight. Keyed on
+  // (from_stop, to_stop, route, dep_time) so synthesized legs (which
+  // moved the dep_time vs MOTIS's pick) get the correct trip's pattern.
+  // Best-effort like the other enrichments.
+  const stopLookups: Array<{
+    fromId: string;
+    toId: string;
+    line: string;
+    depHms: string;
+  }> = [];
+  const seenStopLookups = new Set<string>();
+  for (const it of itineraries) {
+    for (const leg of it.legs) {
+      if (leg.mode.toUpperCase() === "WALK") continue;
+      if (!leg.from.stop_id || !leg.to.stop_id || !leg.route_short_name) {
+        continue;
+      }
+      const depHms = timeInJerusalem(leg.start_time);
+      const key = `${leg.from.stop_id}|${leg.to.stop_id}|${leg.route_short_name}|${depHms}`;
+      if (seenStopLookups.has(key)) continue;
+      seenStopLookups.add(key);
+      stopLookups.push({
+        fromId: leg.from.stop_id,
+        toId: leg.to.stop_id,
+        line: leg.route_short_name,
+        depHms,
+      });
+    }
+  }
+
+  let stopsMap = new Map<string, IntermediateStop[]>();
+  try {
+    stopsMap = await fetchIntermediateStops(stopLookups, requestedDate);
+  } catch (err) {
+    console.error("[plan] intermediate-stops lookup failed:", err);
+  }
+
+  const itinerariesWithStops: ShapedItinerary[] = itineraries.map((it) => ({
+    ...it,
+    legs: it.legs.map((leg) => {
+      if (leg.mode.toUpperCase() === "WALK") return leg;
+      if (!leg.from.stop_id || !leg.to.stop_id || !leg.route_short_name) {
+        return leg;
+      }
+      const depHms = timeInJerusalem(leg.start_time);
+      const stops = stopsMap.get(
+        `${leg.from.stop_id}|${leg.to.stop_id}|${leg.route_short_name}|${depHms}`,
+      );
+      return stops && stops.length > 0
+        ? { ...leg, intermediate_stops: stops }
+        : leg;
+    }),
+  }));
+
   return c.json({
     realtime: false,
-    count: itineraries.length,
-    itineraries,
+    count: itinerariesWithStops.length,
+    itineraries: itinerariesWithStops,
   });
 });
 
