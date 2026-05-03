@@ -1,0 +1,952 @@
+import { useMemo, useState } from 'react';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import Svg, { Circle, Defs, Path, Pattern, Rect } from 'react-native-svg';
+import {
+  colors,
+  LINE_COLORS,
+  radii,
+  spacing,
+  typography,
+} from '@/lib/design';
+import { LineBadge } from '@/components/LineBadge';
+import { Chevron } from '@/components/Chevron';
+import { formatDuration, formatTime } from '@/lib/format';
+import type { Itinerary } from '@/lib/api';
+
+// ─── Row model ───────────────────────────────────────────────────────
+//
+// MOTIS gives us a flat list of legs (walks + transit). The screen
+// frames the journey with synthesised endpoint rows at top and bottom,
+// so the timeline reads as: origin → walk → ride → walk → ride → walk →
+// destination, even though MOTIS only returns the middle five.
+
+type EndpointTag = 'now' | 'arrive';
+
+type TimelineRow =
+  | {
+      kind: 'endpoint';
+      label: string;
+      time: string;
+      tag: EndpointTag;
+    }
+  | {
+      kind: 'walk';
+      minutes: number;
+      distanceM?: number;
+      to?: string;
+    }
+  | {
+      kind: 'transit';
+      line: string | undefined;
+      mode: string;
+      headsign?: string;
+      boardStop: string;
+      boardTime: string;
+      alightStop: string;
+      alightTime: string;
+      minutes: number;
+    };
+
+function buildRows(
+  itinerary: Itinerary,
+  fromLabel: string,
+  toLabel: string,
+): TimelineRow[] {
+  const rows: TimelineRow[] = [];
+  rows.push({
+    kind: 'endpoint',
+    label: fromLabel,
+    time: formatTime(itinerary.start_time),
+    tag: 'now',
+  });
+  for (const leg of itinerary.legs) {
+    if (leg.mode.toUpperCase() === 'WALK') {
+      rows.push({
+        kind: 'walk',
+        // Round but never lower than 1 — even a few-second walk reads
+        // as "Walk 1 min" rather than "Walk 0 min".
+        minutes: Math.max(1, Math.round(leg.duration_seconds / 60)),
+        distanceM: leg.distance_m,
+        to: leg.to.name,
+      });
+    } else {
+      rows.push({
+        kind: 'transit',
+        line: leg.route_short_name,
+        mode: leg.mode,
+        headsign: leg.headsign ?? leg.route_long_name ?? undefined,
+        boardStop: leg.from.name,
+        boardTime: formatTime(leg.start_time),
+        alightStop: leg.to.name,
+        alightTime: formatTime(leg.end_time),
+        minutes: Math.max(1, Math.round(leg.duration_seconds / 60)),
+      });
+    }
+  }
+  rows.push({
+    kind: 'endpoint',
+    label: toLabel,
+    time: formatTime(itinerary.end_time),
+    tag: 'arrive',
+  });
+  return rows;
+}
+
+function transitColor(line: string | undefined): string {
+  if (line && LINE_COLORS[line]) return LINE_COLORS[line].color;
+  return colors.accent;
+}
+
+function formatDistance(m: number | undefined): string | null {
+  if (!m) return null;
+  if (m < 1000) return `${Math.round(m)}m`;
+  return `${(m / 1000).toFixed(1)}km`;
+}
+
+// ─── Screen ──────────────────────────────────────────────────────────
+
+export default function TripScreen() {
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { data, fromLabel, toLabel } = useLocalSearchParams<{
+    data: string;
+    fromLabel?: string;
+    toLabel?: string;
+  }>();
+
+  const itinerary: Itinerary | null = useMemo(() => {
+    if (!data) return null;
+    try {
+      return JSON.parse(data) as Itinerary;
+    } catch {
+      return null;
+    }
+  }, [data]);
+
+  const [mapOpen, setMapOpen] = useState(true);
+
+  if (!itinerary) {
+    return (
+      <View style={[styles.root, { paddingTop: insets.top }]}>
+        <Header onBack={() => router.back()} />
+        <View style={styles.errorBox}>
+          <Text style={styles.errorText}>Trip data missing.</Text>
+        </View>
+      </View>
+    );
+  }
+
+  const fromName = fromLabel ?? itinerary.legs[0]?.from.name ?? 'Origin';
+  const toName =
+    toLabel ?? itinerary.legs[itinerary.legs.length - 1]?.to.name ?? 'Destination';
+  const rows = buildRows(itinerary, fromName, toName);
+  const totalDur = formatDuration(itinerary.duration_seconds);
+  const arrival = formatTime(itinerary.end_time);
+  const xfers = itinerary.transfers;
+
+  return (
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      <View style={styles.header}>
+        <View style={styles.headerTop}>
+          <Pressable
+            onPress={() => router.back()}
+            hitSlop={12}
+            style={({ pressed }) => [
+              styles.headerIconBtn,
+              pressed && { opacity: 0.6 },
+            ]}
+          >
+            <BackIcon />
+          </Pressable>
+          <View style={styles.headerSummary}>
+            <Text style={styles.routeText} numberOfLines={1}>
+              {fromName} → {toName}
+            </Text>
+            <View style={styles.durationRow}>
+              <Text style={styles.duration}>{totalDur}</Text>
+              <Text style={styles.arrive}>arrive {arrival}</Text>
+              {xfers > 0 && (
+                <Text style={styles.transfersDim}>
+                  · {xfers} transfer{xfers > 1 ? 's' : ''}
+                </Text>
+              )}
+            </View>
+          </View>
+          <Pressable
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.headerIconBtn,
+              pressed && { opacity: 0.6 },
+            ]}
+          >
+            <DotsIcon />
+          </Pressable>
+        </View>
+
+        {mapOpen && <RouteMiniMap rows={rows} />}
+
+        <Pressable
+          onPress={() => setMapOpen(!mapOpen)}
+          style={({ pressed }) => [
+            styles.mapToggle,
+            pressed && { opacity: 0.6 },
+          ]}
+        >
+          <Text style={styles.mapToggleText}>
+            {mapOpen ? 'HIDE MAP ▴' : 'SHOW MAP ▾'}
+          </Text>
+        </Pressable>
+      </View>
+
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={[
+          styles.bodyContent,
+          { paddingBottom: insets.bottom + 120 },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
+        <Timeline rows={rows} />
+      </ScrollView>
+
+      <View
+        style={[
+          styles.bottomBar,
+          { paddingBottom: insets.bottom + spacing.lg },
+        ]}
+      >
+        <Pressable
+          style={({ pressed }) => [
+            styles.startBtn,
+            pressed && { opacity: 0.85 },
+          ]}
+        >
+          <Text style={styles.startBtnText}>Start trip</Text>
+        </Pressable>
+        <Pressable
+          style={({ pressed }) => [
+            styles.iconChip,
+            pressed && { opacity: 0.7 },
+          ]}
+        >
+          <BookmarkIcon />
+        </Pressable>
+        <Pressable
+          style={({ pressed }) => [
+            styles.iconChip,
+            pressed && { opacity: 0.7 },
+          ]}
+        >
+          <ShareIcon />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+// ─── Header (used only for the error path) ───────────────────────────
+
+function Header({ onBack }: { onBack: () => void }) {
+  return (
+    <View style={styles.headerTop}>
+      <Pressable
+        onPress={onBack}
+        hitSlop={12}
+        style={({ pressed }) => [
+          styles.headerIconBtn,
+          pressed && { opacity: 0.6 },
+        ]}
+      >
+        <BackIcon />
+      </Pressable>
+      <View style={{ flex: 1 }} />
+      <View style={styles.headerIconBtn} />
+    </View>
+  );
+}
+
+// ─── Mini-map placeholder ────────────────────────────────────────────
+//
+// Drawn as a stylised horizontal route — origin on the left, destination
+// on the right, leg segments laid out by relative duration, walks
+// dashed, transit segments coloured by line. Intentionally simple
+// because there's no real map yet; the panel just hints at the shape
+// of the trip.
+
+function RouteMiniMap({ rows }: { rows: TimelineRow[] }) {
+  // Anything other than the synthesised endpoints contributes a segment.
+  const segments = rows.filter(
+    (r): r is Exclude<TimelineRow, { kind: 'endpoint' }> => r.kind !== 'endpoint',
+  );
+  const totalMinutes =
+    segments.reduce((s, l) => s + (l.minutes || 5), 0) || 1;
+
+  let acc = 0;
+  return (
+    <View style={styles.miniMap}>
+      <Svg
+        width="100%"
+        height="100%"
+        viewBox="0 0 360 120"
+        preserveAspectRatio="none"
+      >
+        <Defs>
+          <Pattern
+            id="dgrid"
+            width={20}
+            height={20}
+            patternUnits="userSpaceOnUse"
+          >
+            <Path
+              d="M20 0 L0 0 L0 20"
+              fill="none"
+              stroke="rgba(255,255,255,0.04)"
+              strokeWidth={1}
+            />
+          </Pattern>
+        </Defs>
+        <Rect width={360} height={120} fill="url(#dgrid)" />
+        {segments.map((seg, i) => {
+          const startX = 30 + (acc / totalMinutes) * 300;
+          acc += seg.minutes || 5;
+          const endX = 30 + (acc / totalMinutes) * 300;
+          const yMid = 60 + Math.sin(i * 1.3) * 18;
+          const yStart = i === 0 ? 60 : 60 + Math.sin((i - 1) * 1.3) * 18;
+          const yEnd =
+            i === segments.length - 1 ? 60 : 60 + Math.sin(i * 1.3) * 18;
+          const isWalk = seg.kind === 'walk';
+          const color = isWalk
+            ? colors.textMute
+            : transitColor(seg.line);
+          return (
+            <Path
+              key={i}
+              d={`M ${startX} ${yStart} Q ${(startX + endX) / 2} ${yMid - 25} ${endX} ${yEnd}`}
+              stroke={color}
+              strokeWidth={3}
+              fill="none"
+              strokeLinecap="round"
+              strokeDasharray={isWalk ? '3 4' : undefined}
+            />
+          );
+        })}
+        <Circle
+          cx={30}
+          cy={60}
+          r={6}
+          fill={colors.bg}
+          stroke={colors.text}
+          strokeWidth={2.5}
+        />
+        <Circle
+          cx={330}
+          cy={60}
+          r={6}
+          fill={colors.accent}
+          stroke={colors.bg}
+          strokeWidth={2.5}
+        />
+      </Svg>
+      <Text style={styles.miniMapLabelLeft}>NOW</Text>
+      <Text style={styles.miniMapLabelRight}>ARRIVE</Text>
+    </View>
+  );
+}
+
+// ─── Timeline ────────────────────────────────────────────────────────
+
+function Timeline({ rows }: { rows: TimelineRow[] }) {
+  return (
+    <View>
+      {rows.map((row, i) => (
+        <RowView key={i} row={row} isLast={i === rows.length - 1} />
+      ))}
+    </View>
+  );
+}
+
+function RowView({ row, isLast }: { row: TimelineRow; isLast: boolean }) {
+  const color =
+    row.kind === 'transit' ? transitColor(row.line) : colors.textMute;
+
+  return (
+    <View style={styles.timelineRow}>
+      {/* Spine: dot + connector going down to the next row. */}
+      <View style={styles.spine}>
+        {!isLast && (
+          <View
+            style={[
+              styles.spineConnector,
+              {
+                top: row.kind === 'endpoint' ? 14 : 0,
+                left: row.kind === 'transit' ? 9 : 10,
+                width: row.kind === 'transit' ? 4 : 2,
+                backgroundColor: color,
+                opacity: row.kind === 'walk' ? 0.65 : 1,
+              },
+            ]}
+          />
+        )}
+        <View
+          style={[
+            styles.spineDot,
+            {
+              backgroundColor: row.kind === 'endpoint' ? color : colors.bg,
+              borderColor: color,
+            },
+          ]}
+        />
+      </View>
+
+      {/* Body: kind-specific content. */}
+      <View
+        style={[
+          styles.rowBody,
+          { paddingBottom: isLast ? 0 : spacing.lg },
+        ]}
+      >
+        {row.kind === 'endpoint' && <EndpointBody row={row} />}
+        {row.kind === 'walk' && <WalkBody row={row} />}
+        {row.kind === 'transit' && <TransitBody row={row} />}
+      </View>
+    </View>
+  );
+}
+
+function EndpointBody({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: 'endpoint' }>;
+}) {
+  return (
+    <View>
+      <Text style={styles.endpointLabel} numberOfLines={2}>
+        {row.label}
+      </Text>
+      <Text style={styles.endpointTime}>
+        {row.time} · {row.tag}
+      </Text>
+    </View>
+  );
+}
+
+function WalkBody({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: 'walk' }>;
+}) {
+  const dist = formatDistance(row.distanceM);
+  return (
+    <View style={styles.walkRow}>
+      <View style={styles.walkHeading}>
+        <WalkIcon />
+        <Text style={styles.walkPrimary}>Walk {row.minutes} min</Text>
+        {dist && <Text style={styles.walkSecondary}>· {dist}</Text>}
+      </View>
+      {row.to && (
+        <Text style={styles.walkDestination} numberOfLines={1}>
+          to {row.to}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+function TransitBody({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: 'transit' }>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  // We don't have intermediate stops yet — the API returns from/to per
+  // leg only. Until that lands, the collapse just shows duration; tapping
+  // it does nothing useful, so we leave it as a static row.
+  return (
+    <View style={styles.transitCard}>
+      <View style={styles.transitHeader}>
+        {row.line ? (
+          <LineBadge id={row.line} size={26} />
+        ) : (
+          <ModeFallbackBadge mode={row.mode} />
+        )}
+        <Text style={styles.transitArrow}>→</Text>
+        <Text style={styles.transitHeadsign} numberOfLines={1}>
+          {row.headsign ?? 'In service'}
+        </Text>
+      </View>
+
+      <View style={styles.transitStopRow}>
+        <View style={styles.transitStopMain}>
+          <Text style={styles.transitSectionLabel}>Board</Text>
+          <Text style={styles.transitStopName} numberOfLines={2}>
+            {row.boardStop}
+          </Text>
+        </View>
+        <View style={styles.transitTimeBlock}>
+          <Text style={styles.transitTime}>{row.boardTime}</Text>
+          <Text style={styles.transitSubtle}>scheduled</Text>
+        </View>
+      </View>
+
+      <Pressable
+        onPress={() => setExpanded((v) => !v)}
+        style={({ pressed }) => [
+          styles.transitDuration,
+          pressed && { opacity: 0.7 },
+        ]}
+      >
+        <Text style={styles.transitDurationText}>
+          {row.minutes} min on board
+        </Text>
+        <View
+          style={{
+            transform: [{ rotate: expanded ? '90deg' : '0deg' }],
+          }}
+        >
+          <Chevron size={14} color={colors.textMute} />
+        </View>
+      </Pressable>
+
+      <View style={styles.transitStopRow}>
+        <View style={styles.transitStopMain}>
+          <Text style={styles.transitSectionLabel}>Get off</Text>
+          <Text style={styles.transitStopName} numberOfLines={2}>
+            {row.alightStop}
+          </Text>
+        </View>
+        <Text style={styles.transitTime}>{row.alightTime}</Text>
+      </View>
+    </View>
+  );
+}
+
+function ModeFallbackBadge({ mode }: { mode: string }) {
+  const m = mode.toUpperCase();
+  const label =
+    m === 'RAIL' || m === 'TRAIN'
+      ? 'Rail'
+      : m === 'TRAM' || m === 'LIGHT_RAIL'
+      ? 'Tram'
+      : 'Bus';
+  return (
+    <View style={styles.modeFallback}>
+      <Text style={styles.modeFallbackText}>{label}</Text>
+    </View>
+  );
+}
+
+// ─── Inline icons ────────────────────────────────────────────────────
+
+function BackIcon() {
+  return (
+    <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M15 18 L9 12 L15 6"
+        stroke={colors.text}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+function DotsIcon() {
+  return (
+    <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+      <Circle cx={6} cy={12} r={2} fill={colors.textDim} />
+      <Circle cx={12} cy={12} r={2} fill={colors.textDim} />
+      <Circle cx={18} cy={12} r={2} fill={colors.textDim} />
+    </Svg>
+  );
+}
+
+function WalkIcon() {
+  return (
+    <Svg width={14} height={14} viewBox="0 0 16 16" fill="none">
+      <Circle cx={9} cy={3} r={1.5} fill={colors.textDim} />
+      <Path
+        d="M9 5 L7 9 L5 11 M9 5 L11 8 L13 9 M9 5 L9 9 L7 14 M9 9 L11 14"
+        stroke={colors.textDim}
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+function BookmarkIcon() {
+  return (
+    <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M19 21 L12 16 L5 21 V5 a2 2 0 0 1 2 -2 H17 a2 2 0 0 1 2 2 Z"
+        stroke={colors.text}
+        strokeWidth={1.8}
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+function ShareIcon() {
+  return (
+    <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
+      <Circle
+        cx={6}
+        cy={12}
+        r={3}
+        stroke={colors.text}
+        strokeWidth={1.8}
+      />
+      <Circle
+        cx={18}
+        cy={6}
+        r={3}
+        stroke={colors.text}
+        strokeWidth={1.8}
+      />
+      <Circle
+        cx={18}
+        cy={18}
+        r={3}
+        stroke={colors.text}
+        strokeWidth={1.8}
+      />
+      <Path
+        d="M8.5 10.5 L15.5 7.5 M8.5 13.5 L15.5 16.5"
+        stroke={colors.text}
+        strokeWidth={1.8}
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
+
+// ─── Styles ──────────────────────────────────────────────────────────
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: colors.bg,
+  },
+
+  // Header
+  header: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  headerTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  headerIconBtn: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerSummary: {
+    flex: 1,
+    paddingHorizontal: spacing.sm,
+    minWidth: 0,
+  },
+  routeText: {
+    ...typography.caption,
+    color: colors.textDim,
+  },
+  durationRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: spacing.sm,
+    marginTop: 2,
+    flexWrap: 'wrap',
+  },
+  duration: {
+    ...typography.monoLarge,
+    color: colors.text,
+  },
+  arrive: {
+    ...typography.tiny,
+    fontSize: 12,
+    color: colors.textDim,
+  },
+  transfersDim: {
+    ...typography.tiny,
+    color: colors.textMute,
+  },
+
+  // Mini-map
+  miniMap: {
+    marginTop: spacing.md,
+    height: 120,
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    overflow: 'hidden',
+  },
+  miniMapLabelLeft: {
+    position: 'absolute',
+    left: 12,
+    bottom: 8,
+    ...typography.tiny,
+    fontFamily: typography.fontFamily.mono,
+    fontSize: 10,
+    color: colors.textMute,
+    letterSpacing: 0.5,
+  },
+  miniMapLabelRight: {
+    position: 'absolute',
+    right: 12,
+    bottom: 8,
+    ...typography.tiny,
+    fontFamily: typography.fontFamily.mono,
+    fontSize: 10,
+    color: colors.accent,
+    letterSpacing: 0.5,
+  },
+
+  mapToggle: {
+    marginTop: spacing.sm,
+    paddingVertical: 4,
+    alignItems: 'center',
+  },
+  mapToggleText: {
+    ...typography.sectionHeader,
+    fontSize: 11,
+    color: colors.textMute,
+  },
+
+  // Body
+  body: {
+    flex: 1,
+  },
+  bodyContent: {
+    paddingTop: spacing.lg,
+    paddingHorizontal: spacing.lg,
+  },
+
+  errorBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorText: {
+    ...typography.caption,
+    color: colors.textDim,
+  },
+
+  // Timeline row
+  timelineRow: {
+    flexDirection: 'row',
+    gap: 14,
+  },
+  spine: {
+    position: 'relative',
+    width: 22,
+    flexShrink: 0,
+  },
+  spineConnector: {
+    position: 'absolute',
+    bottom: -2,
+    borderRadius: 2,
+  },
+  spineDot: {
+    position: 'absolute',
+    top: 4,
+    left: 4,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 3,
+  },
+  rowBody: {
+    flex: 1,
+    minWidth: 0,
+  },
+
+  // Endpoint
+  endpointLabel: {
+    ...typography.bodyEmphasis,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  endpointTime: {
+    ...typography.tiny,
+    fontFamily: typography.fontFamily.mono,
+    color: colors.textDim,
+    marginTop: 2,
+  },
+
+  // Walk
+  walkRow: {
+    paddingVertical: 4,
+  },
+  walkHeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  walkPrimary: {
+    ...typography.caption,
+    fontWeight: '500',
+    color: colors.text,
+  },
+  walkSecondary: {
+    ...typography.tiny,
+    fontFamily: typography.fontFamily.mono,
+    color: colors.textMute,
+  },
+  walkDestination: {
+    ...typography.tiny,
+    fontSize: 12,
+    color: colors.textDim,
+    marginTop: 3,
+  },
+
+  // Transit card
+  transitCard: {
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    overflow: 'hidden',
+  },
+  transitHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.sm,
+  },
+  transitArrow: {
+    ...typography.caption,
+    color: colors.textDim,
+  },
+  transitHeadsign: {
+    flex: 1,
+    ...typography.caption,
+    fontWeight: '500',
+    color: colors.text,
+  },
+  transitStopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+  },
+  transitStopMain: {
+    flex: 1,
+    minWidth: 0,
+  },
+  transitStopName: {
+    ...typography.body,
+    fontWeight: '500',
+    color: colors.text,
+    marginTop: 2,
+  },
+  transitTimeBlock: {
+    alignItems: 'flex-end',
+  },
+  transitTime: {
+    ...typography.monoMedium,
+    color: colors.text,
+  },
+  transitSubtle: {
+    ...typography.tiny,
+    color: colors.textDim,
+    marginTop: 2,
+  },
+  transitSectionLabel: {
+    ...typography.sectionHeader,
+    fontSize: 11,
+    color: colors.textMute,
+  },
+  transitDuration: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 10,
+    backgroundColor: 'rgba(255,255,255,0.02)',
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: colors.border,
+  },
+  transitDurationText: {
+    ...typography.tiny,
+    fontSize: 12,
+    color: colors.textDim,
+    flex: 1,
+  },
+
+  // Mode fallback (no LineBadge match)
+  modeFallback: {
+    paddingHorizontal: 8,
+    height: 26,
+    borderRadius: 6,
+    backgroundColor: '#6b7280',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeFallbackText: {
+    color: '#0a0a0a',
+    fontWeight: '700',
+    fontSize: 12,
+    letterSpacing: -0.16,
+  },
+
+  // Bottom action bar
+  bottomBar: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.bg,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  startBtn: {
+    flex: 1,
+    height: 52,
+    borderRadius: radii.md,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  startBtnText: {
+    ...typography.bodyEmphasis,
+    color: '#0a0a0a',
+    fontWeight: '600',
+    fontSize: 15,
+  },
+  iconChip: {
+    width: 52,
+    height: 52,
+    borderRadius: radii.md,
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

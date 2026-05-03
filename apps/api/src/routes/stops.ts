@@ -18,6 +18,12 @@ app.get("/", async (c) => {
   }
   const { lat, lon, radius, limit } = parsed.data;
 
+  // Exclude synthetic parent stations (location_type=1). The GTFS
+  // enrichment script adds those so MOTIS treats clustered poles as one
+  // logical station for transfer purposes — they share their averaged
+  // location with their member poles, but have NO stop_times rows. If
+  // we surface them in the nearby list, the user sees a stop with zero
+  // upcoming departures and the home screen renders empty.
   const stops = await sql`
     SELECT
       stop_id,
@@ -31,6 +37,7 @@ app.get("/", async (c) => {
       ) AS distance_m
     FROM stops
     WHERE ST_DWithin(geom, ST_MakePoint(${lon}, ${lat})::geography, ${radius})
+      AND COALESCE(location_type, 0) = 0
     ORDER BY distance_m
     LIMIT ${limit}
   `;

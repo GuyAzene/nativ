@@ -499,7 +499,16 @@ export default function ResultsScreen() {
               <ItineraryCard
                 item={item}
                 label={cardLabels.get(idOf(item)) ?? null}
-                onPress={() => console.log('[itinerary tap]', item)}
+                onPress={() =>
+                  router.push({
+                    pathname: '/trip',
+                    params: {
+                      data: JSON.stringify(item.representative),
+                      fromLabel: params.from.label,
+                      toLabel: params.to.label,
+                    },
+                  })
+                }
               />
             )}
           />
