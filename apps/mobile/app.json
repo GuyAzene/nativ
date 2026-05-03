@@ -22,7 +22,8 @@
         {
           "locationWhenInUsePermission": "Nativ uses your location to find nearby transit stops."
         }
-      ]
+      ],
+      "@react-native-community/datetimepicker"
     ],
     "experiments": {
       "typedRoutes": true

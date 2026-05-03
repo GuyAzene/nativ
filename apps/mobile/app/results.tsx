@@ -1,0 +1,944 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import Svg, { Path } from 'react-native-svg';
+import { colors, radii, spacing, typography } from '@/lib/design';
+import {
+  plan,
+  scoreItinerary,
+  type Itinerary,
+  type PlanLeg,
+} from '@/lib/api';
+import { formatDuration, formatTimeRange } from '@/lib/format';
+import { Chevron } from '@/components/Chevron';
+import { LineBadge } from '@/components/LineBadge';
+import { ModeIcon } from '@/components/ModeIcon';
+import { LINE_COLORS } from '@/lib/design';
+
+// Cap how many distinct itinerary shapes we display. MOTIS frequently
+// returns 15-20 raw itineraries spanning 2-3 hours of departures; after
+// aggregation that's still 8-12 cards, mostly variants the user
+// doesn't care about. Five is the Moovit-style sweet spot.
+const MAX_VISIBLE_CARDS = 5;
+
+// Drop any itinerary that departs more than this far past the requested
+// time (or "now" if no time was set). Tightened from 60→30 min per the
+// Israeli-context research: peak headways are 10-20 min, so a 30 min
+// window already includes the next 1-2 alternatives per shape.
+const MAX_DEPART_DELAY_MS = 30 * 60 * 1000;
+
+// Hard drop itineraries longer than this. Most Tel Aviv-area transit
+// trips are <60 min; anything beyond 90 min for an urban OD is almost
+// certainly a synthesizer/Pareto edge case (e.g., the "Line 62 4-hour"
+// card). Per OTP2's transitGeneralizedCostLimit semantics + R5's
+// max_trip_duration default of 2h.
+const MAX_TOTAL_DURATION_SEC = 90 * 60;
+
+// Jaccard threshold for grouping near-identical itinerary shapes
+// (OTP2 groupSimilarityKeepThree default). Within a group, keep only
+// the lowest-scoring one.
+const DIVERSITY_JACCARD_THRESHOLD = 0.68;
+
+// Two itineraries with the same sequence of (mode, from-stop, to-stop)
+// tuples are the "same route" — we merge them into one card, collecting
+// the distinct route_short_names per leg position. The earliest
+// occurrence becomes the representative (so its start/end times are the
+// next departure of this route).
+type AggregatedItinerary = {
+  representative: Itinerary;
+  // Same length as representative.legs; transit legs hold the unique
+  // line numbers seen across all merged itineraries, walk legs are [].
+  linesByLeg: string[][];
+};
+
+function legSignature(l: PlanLeg): string {
+  const fromKey = l.from.stop_id ?? `${l.from.lat.toFixed(4)},${l.from.lon.toFixed(4)}`;
+  const toKey = l.to.stop_id ?? `${l.to.lat.toFixed(4)},${l.to.lon.toFixed(4)}`;
+  return `${l.mode.toUpperCase()}|${fromKey}|${toKey}`;
+}
+
+function itinerarySignature(it: Itinerary): string {
+  return it.legs.map(legSignature).join('::');
+}
+
+// Sort line numbers naturally — pure-numeric ascending, then anything
+// non-numeric (e.g. "LR1") lexically. So "24, 25, 125, 126" not
+// "125, 126, 24, 25".
+function sortLines(lines: string[]): string[] {
+  return [...lines].sort((a, b) => {
+    const na = Number(a);
+    const nb = Number(b);
+    const aIsNum = !Number.isNaN(na);
+    const bIsNum = !Number.isNaN(nb);
+    if (aIsNum && bIsNum) return na - nb;
+    if (aIsNum) return -1;
+    if (bIsNum) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+// Pull every line associated with a transit leg: the one MOTIS picked
+// for this specific itinerary, plus the server-attached alternates that
+// also serve the same stop pair.
+function legAllLines(l: PlanLeg): string[] {
+  const set = new Set<string>();
+  if (l.route_short_name) set.add(l.route_short_name);
+  for (const alt of l.alternate_lines ?? []) set.add(alt);
+  return Array.from(set);
+}
+
+function aggregate(
+  itineraries: Itinerary[],
+  requestedTimeIso: string | undefined,
+): AggregatedItinerary[] {
+  // Filter out itineraries that depart absurdly late relative to what
+  // the user asked for. MOTIS returns a wide search window; we only
+  // surface options near the requested departure. Also drop anything
+  // whose total duration is implausible — kills the "Line 62 4h" bug
+  // and similar synthesizer/Pareto edge cases.
+  const requestedMs = requestedTimeIso
+    ? new Date(requestedTimeIso).getTime()
+    : Date.now();
+  const cutoffMs = requestedMs + MAX_DEPART_DELAY_MS;
+  const inWindow = itineraries.filter(
+    (it) =>
+      new Date(it.start_time).getTime() <= cutoffMs &&
+      it.duration_seconds <= MAX_TOTAL_DURATION_SEC,
+  );
+
+  // Sort raw itineraries by start_time first so the earliest occurrence
+  // of each shape becomes the representative — the user wants "next
+  // departure of this route", not whichever MOTIS happened to return
+  // first.
+  const sorted = [...inWindow].sort(
+    (a, b) =>
+      new Date(a.start_time).getTime() - new Date(b.start_time).getTime(),
+  );
+  const groups = new Map<string, AggregatedItinerary>();
+  for (const it of sorted) {
+    const sig = itinerarySignature(it);
+    const existing = groups.get(sig);
+    if (!existing) {
+      groups.set(sig, {
+        representative: it,
+        linesByLeg: it.legs.map(legAllLines),
+      });
+      continue;
+    }
+    it.legs.forEach((l, i) => {
+      const slot = existing.linesByLeg[i];
+      for (const line of legAllLines(l)) {
+        if (!slot.includes(line)) slot.push(line);
+      }
+    });
+  }
+  return Array.from(groups.values()).map((g) => ({
+    ...g,
+    linesByLeg: g.linesByLeg.map(sortLines),
+  }));
+}
+
+// ─── Sort modes + diversity ──────────────────────────────────────────
+
+export type SortMode = 'best' | 'fastest' | 'fewest_transfers' | 'least_walking';
+
+function totalWalkSec(it: Itinerary): number {
+  let s = 0;
+  for (const l of it.legs) {
+    if (l.mode.toUpperCase() === 'WALK') s += l.duration_seconds;
+  }
+  return s;
+}
+
+function sortByMode(
+  items: AggregatedItinerary[],
+  mode: SortMode,
+): AggregatedItinerary[] {
+  const cloned = [...items];
+  switch (mode) {
+    case 'best':
+      cloned.sort(
+        (a, b) =>
+          scoreItinerary(a.representative) - scoreItinerary(b.representative),
+      );
+      break;
+    case 'fastest':
+      cloned.sort(
+        (a, b) =>
+          a.representative.duration_seconds - b.representative.duration_seconds,
+      );
+      break;
+    case 'fewest_transfers':
+      cloned.sort((a, b) => {
+        const xferDiff = a.representative.transfers - b.representative.transfers;
+        if (xferDiff !== 0) return xferDiff;
+        return (
+          a.representative.duration_seconds - b.representative.duration_seconds
+        );
+      });
+      break;
+    case 'least_walking':
+      cloned.sort(
+        (a, b) => totalWalkSec(a.representative) - totalWalkSec(b.representative),
+      );
+      break;
+  }
+  return cloned;
+}
+
+// Set of leg-shape tokens for Jaccard similarity. We compare against
+// transit legs only — walks aren't structurally distinguishing.
+function legShapeTokens(it: Itinerary): Set<string> {
+  const tokens = new Set<string>();
+  for (const leg of it.legs) {
+    if (leg.mode.toUpperCase() === 'WALK') continue;
+    tokens.add(legSignature(leg));
+  }
+  return tokens;
+}
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 && b.size === 0) return 1;
+  let intersect = 0;
+  for (const x of a) if (b.has(x)) intersect++;
+  const union = a.size + b.size - intersect;
+  return union === 0 ? 0 : intersect / union;
+}
+
+// ─── Per-card labels ─────────────────────────────────────────────────
+//
+// Priority order (per research synthesis): RECOMMENDED, FASTEST,
+// FEWEST_XFERS, LEAST_WALK, EARLIEST. One label per card max. Each
+// label has a uniqueness gate so we don't show "Fastest" on the
+// Recommended card (redundant); thresholds prevent micro-differences
+// from triggering boasty labels.
+
+export type CardLabel =
+  | 'RECOMMENDED'
+  | 'FASTEST'
+  | 'FEWEST_XFERS'
+  | 'LEAST_WALK'
+  | 'EARLIEST';
+
+function idOf(it: AggregatedItinerary): string {
+  return itinerarySignature(it.representative);
+}
+
+export function computeLabels(
+  visibleSet: AggregatedItinerary[],
+): Map<string, CardLabel> {
+  const labels = new Map<string, CardLabel>();
+  if (visibleSet.length === 0) return labels;
+
+  // Recommended = lowest score in visible set.
+  const byScore = [...visibleSet].sort(
+    (a, b) =>
+      scoreItinerary(a.representative) - scoreItinerary(b.representative),
+  );
+  const rec = byScore[0];
+  labels.set(idOf(rec), 'RECOMMENDED');
+
+  // Fastest: must be ≥ 8% faster than Recommended.
+  const fastest = [...visibleSet].sort(
+    (a, b) =>
+      a.representative.duration_seconds - b.representative.duration_seconds,
+  )[0];
+  if (fastest !== rec) {
+    const speedup =
+      (rec.representative.duration_seconds -
+        fastest.representative.duration_seconds) /
+      rec.representative.duration_seconds;
+    if (speedup >= 0.08 && !labels.has(idOf(fastest))) {
+      labels.set(idOf(fastest), 'FASTEST');
+    }
+  }
+
+  // Fewest transfers: uniquely fewest AND fewer than Recommended.
+  const minXfers = Math.min(
+    ...visibleSet.map((it) => it.representative.transfers),
+  );
+  const fewestCandidates = visibleSet.filter(
+    (it) => it.representative.transfers === minXfers,
+  );
+  if (
+    fewestCandidates.length === 1 &&
+    minXfers < rec.representative.transfers &&
+    !labels.has(idOf(fewestCandidates[0]))
+  ) {
+    labels.set(idOf(fewestCandidates[0]), 'FEWEST_XFERS');
+  }
+
+  // Least walking: ≤ 70% of Recommended's walk and uniquely so.
+  const recWalk = totalWalkSec(rec.representative);
+  if (recWalk > 0) {
+    const byWalk = [...visibleSet].sort(
+      (a, b) =>
+        totalWalkSec(a.representative) - totalWalkSec(b.representative),
+    );
+    const leastWalk = byWalk[0];
+    const leastWalkSec = totalWalkSec(leastWalk.representative);
+    const tied = visibleSet.filter(
+      (it) => totalWalkSec(it.representative) === leastWalkSec,
+    );
+    if (
+      leastWalk !== rec &&
+      tied.length === 1 &&
+      leastWalkSec <= 0.7 * recWalk &&
+      !labels.has(idOf(leastWalk))
+    ) {
+      labels.set(idOf(leastWalk), 'LEAST_WALK');
+    }
+  }
+
+  // Earliest arrival: ≥ 5 min earlier than Recommended.
+  const byArr = [...visibleSet].sort(
+    (a, b) =>
+      new Date(a.representative.end_time).getTime() -
+      new Date(b.representative.end_time).getTime(),
+  );
+  const earliest = byArr[0];
+  const recArr = new Date(rec.representative.end_time).getTime();
+  const earlArr = new Date(earliest.representative.end_time).getTime();
+  if (
+    earliest !== rec &&
+    recArr - earlArr >= 5 * 60 * 1000 &&
+    !labels.has(idOf(earliest))
+  ) {
+    labels.set(idOf(earliest), 'EARLIEST');
+  }
+
+  return labels;
+}
+
+function diversityFilter(
+  sorted: AggregatedItinerary[],
+  target: number,
+): AggregatedItinerary[] {
+  const kept: AggregatedItinerary[] = [];
+  const keptTokens: Set<string>[] = [];
+  for (const cand of sorted) {
+    const tokens = legShapeTokens(cand.representative);
+    let dominated = false;
+    for (const seen of keptTokens) {
+      if (jaccard(tokens, seen) >= DIVERSITY_JACCARD_THRESHOLD) {
+        dominated = true;
+        break;
+      }
+    }
+    if (dominated) continue;
+    kept.push(cand);
+    keptTokens.push(tokens);
+    if (kept.length >= target) break;
+  }
+  return kept;
+}
+
+type ParsedParams = {
+  from: { lat: number; lon: number; label: string };
+  to: { lat: number; lon: number; label: string };
+};
+
+export default function ResultsScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const raw = useLocalSearchParams<{
+    fromLat: string;
+    fromLon: string;
+    fromLabel: string;
+    toLat: string;
+    toLon: string;
+    toLabel: string;
+    time?: string;
+  }>();
+
+  const params = parseParams(raw);
+
+  const [itineraries, setItineraries] = useState<Itinerary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+  const [sortMode, setSortMode] = useState<SortMode>('best');
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Pipeline: aggregate (filter + group + lines) → sort by mode →
+  // diversity filter → take top N. Labels are computed against the
+  // visible set so they reflect what the user actually sees.
+  const visibleCards = useMemo(() => {
+    if (!itineraries) return [];
+    const grouped = aggregate(itineraries, raw.time);
+    const sorted = sortByMode(grouped, sortMode);
+    return diversityFilter(sorted, MAX_VISIBLE_CARDS);
+  }, [itineraries, raw.time, sortMode]);
+
+  const cardLabels = useMemo(
+    () => computeLabels(visibleCards),
+    [visibleCards],
+  );
+
+  // Fetch the plan whenever the params or retry counter change. Aborts
+  // any in-flight request on unmount or re-trigger.
+  useEffect(() => {
+    if (!params) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setItineraries(null);
+    setError(null);
+
+    plan(
+      {
+        from: { lat: params.from.lat, lon: params.from.lon },
+        to: { lat: params.to.lat, lon: params.to.lon },
+        time: raw.time,
+      },
+      controller.signal,
+    )
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setItineraries(result);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error('[results] plan failed:', err);
+        setError(err instanceof Error ? err.message : 'Unknown error');
+      })
+      .finally(() => {
+        if (abortRef.current === controller) abortRef.current = null;
+      });
+
+    return () => {
+      controller.abort();
+    };
+    // params is derived from `raw` which is stable for a given URL; the
+    // retry counter is the explicit re-fetch trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    raw.fromLat,
+    raw.fromLon,
+    raw.toLat,
+    raw.toLon,
+    raw.time,
+    retryTick,
+  ]);
+
+  const onRetry = useCallback(() => setRetryTick((t) => t + 1), []);
+
+  if (!params) {
+    return (
+      <View style={[styles.root, { paddingTop: insets.top }]}>
+        <Header
+          title="Plan a trip"
+          onBack={() => router.back()}
+        />
+        <View style={styles.statusBox}>
+          <Text style={styles.statusText}>Missing trip parameters</Text>
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      <Header
+        title={`${params.from.label} → ${params.to.label}`}
+        onBack={() => router.back()}
+      />
+
+      {itineraries === null && !error && (
+        <View style={styles.statusBox}>
+          <ActivityIndicator color={colors.accent} />
+          <Text style={styles.statusText}>Finding routes…</Text>
+        </View>
+      )}
+
+      {error && (
+        <View style={styles.statusBox}>
+          <Text style={styles.statusText}>Couldn&apos;t plan a route</Text>
+          <Pressable
+            onPress={onRetry}
+            style={({ pressed }) => [
+              styles.retryButton,
+              pressed && { opacity: 0.7 },
+            ]}
+          >
+            <Text style={styles.retryButtonText}>Try again</Text>
+          </Pressable>
+        </View>
+      )}
+
+      {itineraries !== null && itineraries.length === 0 && !error && (
+        <View style={styles.statusBox}>
+          <Text style={styles.statusText}>No routes found</Text>
+        </View>
+      )}
+
+      {itineraries && itineraries.length > 0 && (
+        <>
+          <SortBar value={sortMode} onChange={setSortMode} />
+          <FlatList
+            style={styles.list}
+            contentContainerStyle={{
+              paddingHorizontal: spacing.lg,
+              paddingTop: spacing.sm,
+              paddingBottom: insets.bottom + spacing.xl,
+              gap: spacing.md,
+            }}
+            data={visibleCards}
+            keyExtractor={(item, index) =>
+              `${itinerarySignature(item.representative)}-${index}`
+            }
+            renderItem={({ item }) => (
+              <ItineraryCard
+                item={item}
+                label={cardLabels.get(idOf(item)) ?? null}
+                onPress={() => console.log('[itinerary tap]', item)}
+              />
+            )}
+          />
+        </>
+      )}
+    </View>
+  );
+}
+
+// ─── Sort bar ────────────────────────────────────────────────────────
+
+const SORT_OPTIONS: Array<{ id: SortMode; label: string }> = [
+  { id: 'best', label: 'Best' },
+  { id: 'fastest', label: 'Fastest' },
+  { id: 'fewest_transfers', label: 'Fewest changes' },
+  { id: 'least_walking', label: 'Less walking' },
+];
+
+function SortBar({
+  value,
+  onChange,
+}: {
+  value: SortMode;
+  onChange: (v: SortMode) => void;
+}) {
+  return (
+    <View style={styles.sortBar}>
+      <FlatList
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyExtractor={(item) => item.id}
+        data={SORT_OPTIONS}
+        contentContainerStyle={styles.sortBarContent}
+        renderItem={({ item }) => {
+          const active = item.id === value;
+          return (
+            <Pressable
+              onPress={() => onChange(item.id)}
+              style={({ pressed }) => [
+                styles.sortPill,
+                active && styles.sortPillActive,
+                pressed && { opacity: 0.7 },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.sortPillText,
+                  active && styles.sortPillTextActive,
+                ]}
+              >
+                {item.label}
+              </Text>
+            </Pressable>
+          );
+        }}
+      />
+    </View>
+  );
+}
+
+// ─── Itinerary card ──────────────────────────────────────────────────
+
+const LABEL_TEXT: Record<CardLabel, string> = {
+  RECOMMENDED: 'Recommended',
+  FASTEST: 'Fastest',
+  FEWEST_XFERS: 'Fewest changes',
+  LEAST_WALK: 'Less walking',
+  EARLIEST: 'Earliest arrival',
+};
+
+function ItineraryCard({
+  item,
+  label,
+  onPress,
+}: {
+  item: AggregatedItinerary;
+  label: CardLabel | null;
+  onPress: () => void;
+}) {
+  const itinerary = item.representative;
+  const transferLabel =
+    itinerary.transfers === 0
+      ? null
+      : itinerary.transfers === 1
+      ? '1 transfer'
+      : `${itinerary.transfers} transfers`;
+
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.card,
+        pressed && { backgroundColor: colors.panelHi },
+      ]}
+    >
+      {label && (
+        <View
+          style={[
+            styles.cardBadge,
+            label === 'RECOMMENDED' && styles.cardBadgeRecommended,
+          ]}
+        >
+          <Text
+            style={[
+              styles.cardBadgeText,
+              label === 'RECOMMENDED' && styles.cardBadgeTextRecommended,
+            ]}
+          >
+            {LABEL_TEXT[label]}
+          </Text>
+        </View>
+      )}
+      <View style={styles.cardTop}>
+        <View style={styles.cardTopMain}>
+          <Text style={styles.duration}>
+            {formatDuration(itinerary.duration_seconds)}
+          </Text>
+          <Text style={styles.timeRange}>
+            {formatTimeRange(itinerary.start_time, itinerary.end_time)}
+          </Text>
+          {transferLabel && (
+            <Text style={styles.transfers}>{transferLabel}</Text>
+          )}
+        </View>
+        <Chevron size={16} />
+      </View>
+
+      <LegStrip legs={itinerary.legs} linesByLeg={item.linesByLeg} />
+    </Pressable>
+  );
+}
+
+// ─── Leg stripline ───────────────────────────────────────────────────
+
+function LegStrip({
+  legs,
+  linesByLeg,
+}: {
+  legs: PlanLeg[];
+  linesByLeg: string[][];
+}) {
+  return (
+    <View style={styles.legStrip}>
+      {legs.map((leg, i) => (
+        <View key={i} style={styles.legGroup}>
+          <LegGlyph leg={leg} lines={linesByLeg[i] ?? []} />
+          {i < legs.length - 1 && <Text style={styles.legSeparator}>›</Text>}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function LegGlyph({ leg, lines }: { leg: PlanLeg; lines: string[] }) {
+  const mode = leg.mode.toUpperCase();
+
+  if (mode === 'WALK') {
+    return (
+      <View style={styles.walkGlyph}>
+        <ModeIcon kind="walk" size={16} color={colors.textDim} />
+      </View>
+    );
+  }
+
+  // Transit: when the merged route is served by multiple lines (same
+  // shape, different bus numbers), render as one combined pill so the
+  // strip stays compact: "25/1255".
+  if (lines.length === 1) {
+    return <LineBadge id={lines[0]} size={22} />;
+  }
+  if (lines.length > 1) {
+    return <MultiLineBadge lines={lines} />;
+  }
+
+  // No line metadata at all — fall back to a kind-appropriate ModeIcon.
+  const fallbackKind: 'bus' | 'rail' | 'lightRail' =
+    mode === 'RAIL' || mode === 'TRAIN'
+      ? 'rail'
+      : mode === 'TRAM' || mode === 'LIGHT_RAIL'
+      ? 'lightRail'
+      : 'bus';
+  return (
+    <View style={styles.walkGlyph}>
+      <ModeIcon kind={fallbackKind} size={16} color={colors.text} />
+    </View>
+  );
+}
+
+function MultiLineBadge({ lines }: { lines: string[] }) {
+  // Use the first known line's color for the combined pill; default to
+  // the gray fallback if none of the lines are in our static palette.
+  const firstKnown = lines.find((l) => LINE_COLORS[l]);
+  const bg = firstKnown ? LINE_COLORS[firstKnown].color : '#6b7280';
+  return (
+    <View style={[styles.multiBadge, { backgroundColor: bg }]}>
+      <Text style={styles.multiBadgeText}>{lines.join('/')}</Text>
+    </View>
+  );
+}
+
+// ─── Header ──────────────────────────────────────────────────────────
+
+function Header({ title, onBack }: { title: string; onBack: () => void }) {
+  return (
+    <View style={styles.header}>
+      <Pressable
+        onPress={onBack}
+        hitSlop={12}
+        style={({ pressed }) => [
+          styles.backButton,
+          pressed && { opacity: 0.6 },
+        ]}
+      >
+        <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+          <Path
+            d="M15 18 L9 12 L15 6"
+            stroke={colors.text}
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </Svg>
+      </Pressable>
+      <Text style={styles.headerTitle} numberOfLines={1}>
+        {title}
+      </Text>
+      <View style={styles.backButton} />
+    </View>
+  );
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────
+
+function parseParams(raw: {
+  fromLat?: string;
+  fromLon?: string;
+  fromLabel?: string;
+  toLat?: string;
+  toLon?: string;
+  toLabel?: string;
+}): ParsedParams | null {
+  const fromLat = parseFloat(raw.fromLat ?? '');
+  const fromLon = parseFloat(raw.fromLon ?? '');
+  const toLat = parseFloat(raw.toLat ?? '');
+  const toLon = parseFloat(raw.toLon ?? '');
+  if (
+    !Number.isFinite(fromLat) ||
+    !Number.isFinite(fromLon) ||
+    !Number.isFinite(toLat) ||
+    !Number.isFinite(toLon)
+  ) {
+    return null;
+  }
+  return {
+    from: { lat: fromLat, lon: fromLon, label: raw.fromLabel ?? 'From' },
+    to: { lat: toLat, lon: toLon, label: raw.toLabel ?? 'To' },
+  };
+}
+
+// ─── Styles ──────────────────────────────────────────────────────────
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: colors.bg,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  backButton: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerTitle: {
+    flex: 1,
+    textAlign: 'center',
+    ...typography.bodyEmphasis,
+    color: colors.text,
+    paddingHorizontal: spacing.sm,
+  },
+
+  // List + states
+  list: {
+    flex: 1,
+  },
+  statusBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.md,
+    paddingHorizontal: spacing.xl,
+  },
+  statusText: {
+    ...typography.caption,
+    color: colors.textDim,
+    textAlign: 'center',
+  },
+  retryButton: {
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radii.sm,
+    backgroundColor: colors.accentDim,
+  },
+  retryButtonText: {
+    ...typography.bodyEmphasis,
+    fontSize: 13,
+    color: colors.accent,
+  },
+
+  // Sort bar
+  sortBar: {
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.xs,
+  },
+  sortBarContent: {
+    paddingHorizontal: spacing.lg,
+    gap: spacing.sm,
+  },
+  sortPill: {
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.full,
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  sortPillActive: {
+    backgroundColor: colors.accentDim,
+    borderColor: colors.accent,
+  },
+  sortPillText: {
+    ...typography.bodyEmphasis,
+    fontSize: 13,
+    color: colors.textDim,
+  },
+  sortPillTextActive: {
+    color: colors.accent,
+  },
+
+  // Card
+  card: {
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    padding: spacing.lg,
+    gap: spacing.md,
+  },
+  cardBadge: {
+    alignSelf: 'flex-start',
+    paddingVertical: 3,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg,
+    borderWidth: 1,
+    borderColor: colors.borderHi,
+  },
+  cardBadgeRecommended: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
+  cardBadgeText: {
+    ...typography.tiny,
+    fontSize: 10.5,
+    fontWeight: '600',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    color: colors.textDim,
+  },
+  cardBadgeTextRecommended: {
+    color: '#0a0a0a',
+  },
+  cardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  cardTopMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: spacing.sm,
+    flexWrap: 'wrap',
+  },
+  duration: {
+    ...typography.monoLarge,
+    color: colors.text,
+  },
+  timeRange: {
+    ...typography.caption,
+    color: colors.textDim,
+  },
+  transfers: {
+    ...typography.tiny,
+    color: colors.textMute,
+  },
+
+  // Leg stripline
+  legStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+  },
+  legGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  walkGlyph: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  legSeparator: {
+    ...typography.caption,
+    color: colors.textMute,
+    marginHorizontal: spacing.xs,
+  },
+  multiBadge: {
+    minWidth: 22,
+    height: 22,
+    paddingHorizontal: 7,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  multiBadgeText: {
+    color: '#0a0a0a',
+    fontWeight: '700',
+    fontSize: 11,
+    letterSpacing: -0.16,
+    includeFontPadding: false,
+  },
+});

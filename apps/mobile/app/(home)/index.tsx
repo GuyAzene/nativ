@@ -17,6 +17,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/convex/_generated/api';
 import { authClient } from '@/lib/auth-client';
@@ -527,10 +528,11 @@ function GreetingHeader({ name, initial }: { name: string; initial: string }) {
 // ─── SearchBar ───────────────────────────────────────────────────────
 
 function SearchBar() {
+  const router = useRouter();
   return (
     <View style={styles.searchWrap}>
       <Pressable
-        onPress={() => console.log('search tapped')}
+        onPress={() => router.push('/search')}
         style={({ pressed }) => [
           styles.searchBar,
           pressed && { backgroundColor: colors.panelHi },
