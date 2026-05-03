@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import { sql } from "../db";
 import { motisPlan } from "../motis";
 import { extractStopId } from "../motis-helpers";
 import { coordSchema } from "../schemas";
@@ -34,6 +35,75 @@ type MotisLeg = {
   headsign?: string;
 };
 
+// Convert an ISO timestamp to a calendar date in Asia/Jerusalem (the
+// timezone of the GTFS feed). Used to pick the correct calendar.txt row.
+function dateInJerusalem(iso: string | undefined): string {
+  const d = iso ? new Date(iso) : new Date();
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jerusalem",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+// For each (from_stop, to_stop) pair, return every distinct
+// route_short_name that operates a trip visiting from→to (with
+// from earlier in the trip's stop_sequence) on the given date. The
+// MOTIS planner picks one specific line for its proposed itinerary,
+// but the user expects to see ALL interchangeable alternatives that
+// physically serve the same hop — even those whose schedule wasn't
+// optimal for the requested time. (e.g. MOTIS picks 25, but 24/125/126
+// also run the same A→B segment).
+async function fetchAlternateLines(
+  pairs: Array<{ fromId: string; toId: string }>,
+  date: string,
+): Promise<Map<string, string[]>> {
+  if (pairs.length === 0) return new Map();
+  const fromIds = pairs.map((p) => p.fromId);
+  const toIds = pairs.map((p) => p.toId);
+
+  const rows = (await sql`
+    WITH active_services AS (
+      SELECT service_id FROM calendar
+      WHERE ${date}::date BETWEEN start_date AND end_date
+        AND CASE EXTRACT(DOW FROM ${date}::date)::int
+              WHEN 0 THEN sunday
+              WHEN 1 THEN monday
+              WHEN 2 THEN tuesday
+              WHEN 3 THEN wednesday
+              WHEN 4 THEN thursday
+              WHEN 5 THEN friday
+              WHEN 6 THEN saturday
+            END = 1
+    )
+    SELECT DISTINCT p.idx::int AS idx, r.route_short_name
+    FROM unnest(${fromIds}::text[], ${toIds}::text[])
+      WITH ORDINALITY AS p(from_stop, to_stop, idx)
+    JOIN stop_times st1 ON st1.stop_id = p.from_stop
+    JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+      AND st2.stop_id = p.to_stop
+      AND st2.stop_sequence > st1.stop_sequence
+    JOIN trips t ON t.trip_id = st1.trip_id
+      AND t.service_id IN (SELECT service_id FROM active_services)
+    JOIN routes r ON r.route_id = t.route_id
+    WHERE r.route_short_name IS NOT NULL
+  `) as Array<{ idx: number; route_short_name: string }>;
+
+  const byKey = new Map<string, string[]>();
+  for (const row of rows) {
+    const pair = pairs[row.idx - 1];
+    if (!pair) continue;
+    const key = `${pair.fromId}|${pair.toId}`;
+    const list = byKey.get(key) ?? [];
+    list.push(row.route_short_name);
+    byKey.set(key, list);
+  }
+  return byKey;
+}
+
 app.post("/", async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = planRequest.safeParse(body);
@@ -62,7 +132,10 @@ app.post("/", async (c) => {
     );
   }
 
-  const itineraries = (result.itineraries ?? []).map((it) => ({
+  // First pass: shape the legs and collect the unique (from, to) stop
+  // pairs of every transit leg so we can fetch their alternate lines in
+  // a single batched query.
+  const shapedItineraries = (result.itineraries ?? []).map((it) => ({
     duration_seconds: it.duration,
     start_time: it.startTime,
     end_time: it.endTime,
@@ -88,7 +161,47 @@ app.post("/", async (c) => {
       route_short_name: leg.routeShortName,
       route_long_name: leg.routeLongName,
       headsign: leg.headsign,
+      alternate_lines: undefined as string[] | undefined,
     })),
+  }));
+
+  const pairKeys = new Set<string>();
+  const pairs: Array<{ fromId: string; toId: string }> = [];
+  for (const it of shapedItineraries) {
+    for (const leg of it.legs) {
+      if (leg.mode.toUpperCase() === "WALK") continue;
+      if (!leg.from.stop_id || !leg.to.stop_id) continue;
+      const key = `${leg.from.stop_id}|${leg.to.stop_id}`;
+      if (pairKeys.has(key)) continue;
+      pairKeys.add(key);
+      pairs.push({ fromId: leg.from.stop_id, toId: leg.to.stop_id });
+    }
+  }
+
+  // Best-effort enrichment — if the SQL fails for any reason (DB blip,
+  // long query) we still want to ship MOTIS's results. Just log.
+  let alternateMap = new Map<string, string[]>();
+  try {
+    alternateMap = await fetchAlternateLines(
+      pairs,
+      dateInJerusalem(time ?? new Date().toISOString()),
+    );
+  } catch (err) {
+    console.error("[plan] alternate-lines lookup failed:", err);
+  }
+
+  const itineraries = shapedItineraries.map((it) => ({
+    ...it,
+    legs: it.legs.map((leg) => {
+      if (leg.mode.toUpperCase() === "WALK") return leg;
+      if (!leg.from.stop_id || !leg.to.stop_id) return leg;
+      const alts = alternateMap.get(
+        `${leg.from.stop_id}|${leg.to.stop_id}`,
+      );
+      return alts && alts.length > 0
+        ? { ...leg, alternate_lines: alts }
+        : leg;
+    }),
   }));
 
   return c.json({
