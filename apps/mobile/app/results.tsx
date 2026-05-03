@@ -26,14 +26,17 @@ import { LINE_COLORS } from '@/lib/design';
 // Cap how many distinct itinerary shapes we display. MOTIS frequently
 // returns 15-20 raw itineraries spanning 2-3 hours of departures; after
 // aggregation that's still 8-12 cards, mostly variants the user
-// doesn't care about. Five is the Moovit-style sweet spot.
-const MAX_VISIBLE_CARDS = 5;
+// doesn't care about. Seven leaves room for both fastest-bus and
+// next-train shapes — five was edging trains out for inter-city OD
+// pairs where the fastest is always a direct bus.
+const MAX_VISIBLE_CARDS = 7;
 
 // Drop any itinerary that departs more than this far past the requested
-// time (or "now" if no time was set). Tightened from 60→30 min per the
-// Israeli-context research: peak headways are 10-20 min, so a 30 min
-// window already includes the next 1-2 alternatives per shape.
-const MAX_DEPART_DELAY_MS = 30 * 60 * 1000;
+// time (or "now" if no time was set). 60 min covers ~one full headway
+// for inter-city corridors (TLV-Jerusalem trains run every ~30 min);
+// 30 was too tight and clipped the next-train option whenever the
+// fastest was a direct bus.
+const MAX_DEPART_DELAY_MS = 60 * 60 * 1000;
 
 // Hard drop itineraries longer than this. Most Tel Aviv-area transit
 // trips are <60 min; anything beyond 90 min for an urban OD is almost
