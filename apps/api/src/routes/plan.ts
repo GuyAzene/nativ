@@ -62,46 +62,42 @@ async function fetchAlternateLines(
   date: string,
 ): Promise<Map<string, string[]>> {
   if (pairs.length === 0) return new Map();
-  const fromIds = pairs.map((p) => p.fromId);
-  const toIds = pairs.map((p) => p.toId);
 
-  const rows = (await sql`
-    WITH active_services AS (
-      SELECT service_id FROM calendar
-      WHERE ${date}::date BETWEEN start_date AND end_date
-        AND CASE EXTRACT(DOW FROM ${date}::date)::int
-              WHEN 0 THEN sunday
-              WHEN 1 THEN monday
-              WHEN 2 THEN tuesday
-              WHEN 3 THEN wednesday
-              WHEN 4 THEN thursday
-              WHEN 5 THEN friday
-              WHEN 6 THEN saturday
-            END = 1
-    )
-    SELECT DISTINCT p.idx::int AS idx, r.route_short_name
-    FROM unnest(${fromIds}::text[], ${toIds}::text[])
-      WITH ORDINALITY AS p(from_stop, to_stop, idx)
-    JOIN stop_times st1 ON st1.stop_id = p.from_stop
-    JOIN stop_times st2 ON st2.trip_id = st1.trip_id
-      AND st2.stop_id = p.to_stop
-      AND st2.stop_sequence > st1.stop_sequence
-    JOIN trips t ON t.trip_id = st1.trip_id
-      AND t.service_id IN (SELECT service_id FROM active_services)
-    JOIN routes r ON r.route_id = t.route_id
-    WHERE r.route_short_name IS NOT NULL
-  `) as Array<{ idx: number; route_short_name: string }>;
+  // One indexed query per pair, all running in parallel against the
+  // Postgres connection pool. Wall-clock is dominated by the slowest
+  // single query (~150ms with the existing indexes), not the sum.
+  const results = await Promise.all(
+    pairs.map(async (pair) => {
+      const rows = (await sql`
+        SELECT DISTINCT r.route_short_name
+        FROM stop_times st1
+        JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+          AND st2.stop_id = ${pair.toId}
+          AND st2.stop_sequence > st1.stop_sequence
+        JOIN trips t ON t.trip_id = st1.trip_id
+        JOIN routes r ON r.route_id = t.route_id
+        JOIN calendar c ON c.service_id = t.service_id
+        WHERE st1.stop_id = ${pair.fromId}
+          AND ${date}::date BETWEEN c.start_date AND c.end_date
+          AND CASE EXTRACT(DOW FROM ${date}::date)::int
+                WHEN 0 THEN c.sunday
+                WHEN 1 THEN c.monday
+                WHEN 2 THEN c.tuesday
+                WHEN 3 THEN c.wednesday
+                WHEN 4 THEN c.thursday
+                WHEN 5 THEN c.friday
+                WHEN 6 THEN c.saturday
+              END = 1
+          AND r.route_short_name IS NOT NULL
+      `) as Array<{ route_short_name: string }>;
+      return {
+        key: `${pair.fromId}|${pair.toId}`,
+        lines: rows.map((r) => r.route_short_name),
+      };
+    }),
+  );
 
-  const byKey = new Map<string, string[]>();
-  for (const row of rows) {
-    const pair = pairs[row.idx - 1];
-    if (!pair) continue;
-    const key = `${pair.fromId}|${pair.toId}`;
-    const list = byKey.get(key) ?? [];
-    list.push(row.route_short_name);
-    byKey.set(key, list);
-  }
-  return byKey;
+  return new Map(results.map((r) => [r.key, r.lines]));
 }
 
 app.post("/", async (c) => {
