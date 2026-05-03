@@ -295,6 +295,12 @@ type ShapedItinerary = {
 // and shifting the access walk before it. Subsequent legs keep their
 // MOTIS times — any gap shows up as wait at the transfer stop, which
 // the client-side ranker will penalize via transfer-wait reluctance.
+// Don't synthesize an itinerary whose alt-arrival creates a transfer
+// wait longer than this. Even if the client-side ranker correctly
+// penalizes it, a 50+ min wait at a transfer stop is not a usable
+// alternative the user would choose.
+const MAX_SYNTHETIC_TRANSFER_WAIT_SEC = 15 * 60;
+
 function synthesizeEarlierItineraries(
   shaped: ShapedItinerary[],
   earliestMap: Map<string, EarliestTrip>,
@@ -336,6 +342,19 @@ function synthesizeEarlierItineraries(
       new Date(altDepIso).getTime() >=
       new Date(motisFirst.start_time).getTime()
     ) {
+      continue;
+    }
+
+    // Skip if the alt arrives so much earlier than MOTIS's transit
+    // arrival that the user would wait absurdly long at the transfer.
+    // motisFirst.end_time is when MOTIS's bus alights at the transfer
+    // stop; altArrIso is when our synthetic bus alights. The gap is
+    // dead time at the transfer stop the user can't avoid.
+    const transferWaitSec =
+      (new Date(motisFirst.end_time).getTime() -
+        new Date(altArrIso).getTime()) /
+      1000;
+    if (transferWaitSec > MAX_SYNTHETIC_TRANSFER_WAIT_SEC) {
       continue;
     }
 
