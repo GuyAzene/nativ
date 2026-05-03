@@ -49,6 +49,53 @@ function dateInJerusalem(iso: string | undefined): string {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
+function timeInJerusalem(iso: string): string {
+  const d = new Date(iso);
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jerusalem",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+  return `${get("hour")}:${get("minute")}:${get("second")}`;
+}
+
+// Convert "HH:MM:SS" Jerusalem-local-wall-time on `dateYmd` to a UTC
+// ISO timestamp. GTFS lets HH go past 24 to represent the rolling
+// service day; we shift the date forward accordingly.
+function hmsToIsoUtc(hms: string, dateYmd: string): string {
+  const [hRaw, mRaw, sRaw] = hms.split(":").map((p) => Number(p));
+  const h = hRaw ?? 0;
+  const m = mRaw ?? 0;
+  const s = sRaw ?? 0;
+  const dayShift = Math.floor(h / 24);
+  const wallH = h % 24;
+
+  const base = new Date(`${dateYmd}T12:00:00Z`);
+  base.setUTCDate(base.getUTCDate() + dayShift);
+  const y = base.getUTCFullYear();
+  const mo = String(base.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(base.getUTCDate()).padStart(2, "0");
+  const targetYmd = `${y}-${mo}-${d}`;
+
+  // Detect the Israel offset (IST=+02 / IDT=+03) for that day.
+  const probe = new Date(`${targetYmd}T12:00:00Z`);
+  const tzParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jerusalem",
+    timeZoneName: "shortOffset",
+  }).formatToParts(probe);
+  const tzName = tzParts.find((p) => p.type === "timeZoneName")?.value;
+  const match = tzName?.match(/GMT([+-])(\d+)/);
+  const offset = match
+    ? `${match[1]}${match[2].padStart(2, "0")}:00`
+    : "+02:00";
+
+  const wallTime = `${targetYmd}T${String(wallH).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}${offset}`;
+  return new Date(wallTime).toISOString();
+}
+
 // For each (from_stop, to_stop) pair, return every distinct
 // route_short_name that operates a trip visiting from→to (with
 // from earlier in the trip's stop_sequence) on the given date. The
@@ -121,6 +168,213 @@ async function fetchAlternateLines(
     byKey.set(key, list);
   }
   return byKey;
+}
+
+type EarliestTrip = {
+  from_stop: string;
+  to_stop: string;
+  trip_id: string;
+  route_short_name: string;
+  route_long_name: string | null;
+  trip_headsign: string | null;
+  dep_time: string; // HH:MM:SS, possibly >= 24
+  arr_time: string;
+};
+
+// For each (from_stop, to_stop) pair, find the earliest scheduled trip
+// departing at or after `afterHms` on the given date. This lets us
+// surface departures MOTIS Pareto-pruned away — e.g. MOTIS picks
+// 90→347 at 08:39 and discards the 25→347 at 08:32 even though the
+// 25 leaves earlier and arrives only 4 min later. We synthesize an
+// itinerary using this earlier trip and let client-side aggregation
+// pick the earliest as the representative for that route shape.
+async function fetchEarliestPerPair(
+  pairs: Array<{ fromId: string; toId: string }>,
+  afterHms: string,
+  date: string,
+): Promise<Map<string, EarliestTrip>> {
+  if (pairs.length === 0) return new Map();
+  const fromIds = Array.from(new Set(pairs.map((p) => p.fromId)));
+  const toIds = Array.from(new Set(pairs.map((p) => p.toId)));
+  const wanted = new Set(pairs.map((p) => `${p.fromId}|${p.toId}`));
+
+  const rows = (await sql`
+    WITH active_services AS (
+      SELECT service_id FROM calendar
+      WHERE ${date}::date BETWEEN start_date AND end_date
+        AND CASE EXTRACT(DOW FROM ${date}::date)::int
+              WHEN 0 THEN sunday
+              WHEN 1 THEN monday
+              WHEN 2 THEN tuesday
+              WHEN 3 THEN wednesday
+              WHEN 4 THEN thursday
+              WHEN 5 THEN friday
+              WHEN 6 THEN saturday
+            END = 1
+    ),
+    matched AS (
+      SELECT
+        st1.stop_id AS from_stop,
+        st2.stop_id AS to_stop,
+        st1.trip_id,
+        r.route_short_name,
+        r.route_long_name,
+        t.trip_headsign,
+        st1.departure_time AS dep_time,
+        st2.arrival_time AS arr_time,
+        ROW_NUMBER() OVER (
+          PARTITION BY st1.stop_id, st2.stop_id
+          ORDER BY st1.departure_time
+        ) AS rn
+      FROM stop_times st1
+      JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+        AND st2.stop_sequence > st1.stop_sequence
+      JOIN trips t ON t.trip_id = st1.trip_id
+        AND t.service_id IN (SELECT service_id FROM active_services)
+      JOIN routes r ON r.route_id = t.route_id
+      WHERE st1.stop_id IN ${sql(fromIds)}
+        AND st2.stop_id IN ${sql(toIds)}
+        AND st1.departure_time >= ${afterHms}
+        AND r.route_short_name IS NOT NULL
+    )
+    SELECT * FROM matched WHERE rn = 1
+  `) as Array<EarliestTrip>;
+
+  const byKey = new Map<string, EarliestTrip>();
+  for (const row of rows) {
+    const key = `${row.from_stop}|${row.to_stop}`;
+    // Drop cross-product matches the requester didn't ask for.
+    if (!wanted.has(key)) continue;
+    byKey.set(key, row);
+  }
+  return byKey;
+}
+
+type ShapedItinerary = {
+  duration_seconds: number;
+  start_time: string;
+  end_time: string;
+  transfers: number;
+  legs: Array<{
+    mode: string;
+    from: { name: string; lat: number; lon: number; stop_id?: string };
+    to: { name: string; lat: number; lon: number; stop_id?: string };
+    start_time: string;
+    end_time: string;
+    duration_seconds: number;
+    distance_m?: number;
+    route_short_name?: string;
+    route_long_name?: string;
+    headsign?: string;
+    alternate_lines?: string[];
+  }>;
+};
+
+// For each first-transit-leg signature MOTIS returned, look up the
+// earliest scheduled trip serving the same (from, to) pair within the
+// search window. If it's earlier than MOTIS's dep, build a synthetic
+// itinerary by replacing the first transit leg with the earlier trip
+// and shifting the access walk before it. Subsequent legs keep their
+// MOTIS times — any gap shows up as wait at the transfer stop, which
+// the client-side ranker will penalize via transfer-wait reluctance.
+function synthesizeEarlierItineraries(
+  shaped: ShapedItinerary[],
+  earliestMap: Map<string, EarliestTrip>,
+  date: string,
+): ShapedItinerary[] {
+  const synthetic: ShapedItinerary[] = [];
+
+  // Group MOTIS itineraries by first-transit-leg signature, keep the
+  // one with the earliest start_time as the rep we'll clone.
+  const repBySig = new Map<string, ShapedItinerary>();
+  for (const it of shaped) {
+    const idx = it.legs.findIndex(
+      (l) => l.mode.toUpperCase() !== "WALK",
+    );
+    if (idx === -1) continue;
+    const fl = it.legs[idx];
+    if (!fl.from.stop_id || !fl.to.stop_id) continue;
+    const sig = `${fl.from.stop_id}|${fl.to.stop_id}`;
+    const existing = repBySig.get(sig);
+    if (!existing || new Date(it.start_time) < new Date(existing.start_time)) {
+      repBySig.set(sig, it);
+    }
+  }
+
+  for (const [sig, rep] of repBySig) {
+    const earliest = earliestMap.get(sig);
+    if (!earliest) continue;
+
+    const firstTransitIdx = rep.legs.findIndex(
+      (l) => l.mode.toUpperCase() !== "WALK",
+    );
+    const motisFirst = rep.legs[firstTransitIdx];
+
+    const altDepIso = hmsToIsoUtc(earliest.dep_time, date);
+    const altArrIso = hmsToIsoUtc(earliest.arr_time, date);
+
+    // Skip if the DB earliest isn't actually earlier than MOTIS.
+    if (
+      new Date(altDepIso).getTime() >=
+      new Date(motisFirst.start_time).getTime()
+    ) {
+      continue;
+    }
+
+    const shiftMs =
+      new Date(motisFirst.start_time).getTime() -
+      new Date(altDepIso).getTime();
+
+    const newLegs = rep.legs.map((leg, i) => {
+      if (i < firstTransitIdx) {
+        // Pre-transit walk — slide earlier so it lines up with the alt.
+        return {
+          ...leg,
+          start_time: new Date(
+            new Date(leg.start_time).getTime() - shiftMs,
+          ).toISOString(),
+          end_time: new Date(
+            new Date(leg.end_time).getTime() - shiftMs,
+          ).toISOString(),
+        };
+      }
+      if (i === firstTransitIdx) {
+        const altDur =
+          (new Date(altArrIso).getTime() -
+            new Date(altDepIso).getTime()) /
+          1000;
+        return {
+          ...leg,
+          start_time: altDepIso,
+          end_time: altArrIso,
+          duration_seconds: altDur,
+          route_short_name:
+            earliest.route_short_name ?? leg.route_short_name,
+          route_long_name:
+            earliest.route_long_name ?? leg.route_long_name,
+          headsign: earliest.trip_headsign ?? leg.headsign,
+        };
+      }
+      // Post-transit legs unchanged — gap between alt arr and next leg
+      // start is real "wait at transfer" time the user would experience.
+      return leg;
+    });
+
+    const newStart = newLegs[0].start_time;
+    const newEnd = newLegs[newLegs.length - 1].end_time;
+    const newDuration =
+      (new Date(newEnd).getTime() - new Date(newStart).getTime()) / 1000;
+
+    synthetic.push({
+      ...rep,
+      start_time: newStart,
+      end_time: newEnd,
+      duration_seconds: newDuration,
+      legs: newLegs,
+    });
+  }
+
+  return synthetic;
 }
 
 app.post("/", async (c) => {
@@ -209,19 +463,78 @@ app.post("/", async (c) => {
     console.error("[plan] alternate-lines lookup failed:", err);
   }
 
-  const itineraries = shapedItineraries.map((it) => ({
-    ...it,
-    legs: it.legs.map((leg) => {
-      if (leg.mode.toUpperCase() === "WALK") return leg;
-      if (!leg.from.stop_id || !leg.to.stop_id) return leg;
-      const alts = alternateMap.get(
-        `${leg.from.stop_id}|${leg.to.stop_id}`,
-      );
-      return alts && alts.length > 0
-        ? { ...leg, alternate_lines: alts }
-        : leg;
+  const enrichedItineraries: ShapedItinerary[] = shapedItineraries.map(
+    (it) => ({
+      ...it,
+      legs: it.legs.map((leg) => {
+        if (leg.mode.toUpperCase() === "WALK") return leg;
+        if (!leg.from.stop_id || !leg.to.stop_id) return leg;
+        const alts = alternateMap.get(
+          `${leg.from.stop_id}|${leg.to.stop_id}`,
+        );
+        return alts && alts.length > 0
+          ? { ...leg, alternate_lines: alts }
+          : leg;
+      }),
     }),
-  }));
+  );
+
+  // Synthesize earlier-departing itineraries for shapes MOTIS Pareto-
+  // pruned. Builds one extra itinerary per first-leg pair; the client
+  // aggregator collapses them with their MOTIS-returned counterparts.
+  const requestedTimeIso = time ?? new Date().toISOString();
+  const requestedDate = dateInJerusalem(requestedTimeIso);
+  const requestedHms = timeInJerusalem(requestedTimeIso);
+  const firstLegPairKeys = new Set<string>();
+  const firstLegPairs: Array<{ fromId: string; toId: string }> = [];
+  for (const it of enrichedItineraries) {
+    const idx = it.legs.findIndex(
+      (l) => l.mode.toUpperCase() !== "WALK",
+    );
+    if (idx === -1) continue;
+    const fl = it.legs[idx];
+    if (!fl.from.stop_id || !fl.to.stop_id) continue;
+    const key = `${fl.from.stop_id}|${fl.to.stop_id}`;
+    if (firstLegPairKeys.has(key)) continue;
+    firstLegPairKeys.add(key);
+    firstLegPairs.push({
+      fromId: fl.from.stop_id,
+      toId: fl.to.stop_id,
+    });
+  }
+
+  let synthetic: ShapedItinerary[] = [];
+  try {
+    const earliestMap = await fetchEarliestPerPair(
+      firstLegPairs,
+      requestedHms,
+      requestedDate,
+    );
+    // Re-run alternate-lines enrichment for the synthetic legs (same
+    // data we already have in alternateMap; reuse).
+    const tagged = synthesizeEarlierItineraries(
+      enrichedItineraries,
+      earliestMap,
+      requestedDate,
+    );
+    synthetic = tagged.map((it) => ({
+      ...it,
+      legs: it.legs.map((leg) => {
+        if (leg.mode.toUpperCase() === "WALK") return leg;
+        if (!leg.from.stop_id || !leg.to.stop_id) return leg;
+        const alts = alternateMap.get(
+          `${leg.from.stop_id}|${leg.to.stop_id}`,
+        );
+        return alts && alts.length > 0
+          ? { ...leg, alternate_lines: alts }
+          : leg;
+      }),
+    }));
+  } catch (err) {
+    console.error("[plan] earliest-trip synthesis failed:", err);
+  }
+
+  const itineraries = [...enrichedItineraries, ...synthetic];
 
   return c.json({
     realtime: false,
