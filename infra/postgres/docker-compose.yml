@@ -1,5 +1,4 @@
 name: nativ-postgres
-
 services:
   postgres:
     build: .
@@ -15,3 +14,10 @@ services:
       - ./pgdata:/var/lib/postgresql/data
       - ./init:/docker-entrypoint-initdb.d:ro
     shm_size: 1gb
+    networks:
+      - nativ
+
+networks:
+  nativ:
+    external: true
+    name: nativ-network
