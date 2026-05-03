@@ -922,6 +922,71 @@ async function fetchAlternateFirstLegsForTrain(opts: {
   return rows;
 }
 
+type TrainTripRow = {
+  trip_id: string;
+  route_short_name: string | null;
+  route_long_name: string | null;
+  trip_headsign: string | null;
+  dep_hms: string;
+  arr_hms: string;
+  dep_sec: number;
+  arr_sec: number;
+};
+
+// Fetch every train trip on a corridor (rail_from → rail_to) within a
+// time window. We can't rely on MOTIS's anchors alone — its Pareto
+// front prunes later trains when an earlier one is faster, but a
+// later train may be exactly what makes a slower bus catchable.
+async function fetchTrainTripsInWindow(opts: {
+  railFromStopId: string;
+  railToStopId: string;
+  earliestSec: number;
+  latestSec: number;
+  date: string;
+}): Promise<TrainTripRow[]> {
+  const rows = (await sql`
+    WITH active_today AS (
+      SELECT service_id FROM calendar
+      WHERE ${opts.date}::date BETWEEN start_date AND end_date
+        AND CASE EXTRACT(DOW FROM ${opts.date}::date)::int
+              WHEN 0 THEN sunday WHEN 1 THEN monday WHEN 2 THEN tuesday
+              WHEN 3 THEN wednesday WHEN 4 THEN thursday
+              WHEN 5 THEN friday WHEN 6 THEN saturday
+            END = 1
+    )
+    SELECT
+      st1.trip_id,
+      r.route_short_name,
+      r.route_long_name,
+      t.trip_headsign,
+      st1.departure_time AS dep_hms,
+      st2.arrival_time AS arr_hms,
+      (SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
+       + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
+       + SPLIT_PART(st1.departure_time, ':', 3)::int) AS dep_sec,
+      (SPLIT_PART(st2.arrival_time, ':', 1)::int * 3600
+       + SPLIT_PART(st2.arrival_time, ':', 2)::int * 60
+       + SPLIT_PART(st2.arrival_time, ':', 3)::int) AS arr_sec
+    FROM stop_times st1
+    JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+      AND st2.stop_id = ${opts.railToStopId}
+      AND st2.stop_sequence > st1.stop_sequence
+    JOIN trips t ON t.trip_id = st1.trip_id
+      AND t.service_id IN (SELECT service_id FROM active_today)
+    JOIN routes r ON r.route_id = t.route_id
+    WHERE st1.stop_id = ${opts.railFromStopId}
+      AND r.route_type = 2
+      AND (
+        SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
+        + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
+        + SPLIT_PART(st1.departure_time, ':', 3)::int
+      ) BETWEEN ${opts.earliestSec} AND ${opts.latestSec}
+    ORDER BY st1.departure_time
+    LIMIT 30
+  `) as TrainTripRow[];
+  return rows;
+}
+
 async function synthesizeAlternateBusToTrain(
   itineraries: ShapedItinerary[],
   fromLat: number,
@@ -929,114 +994,114 @@ async function synthesizeAlternateBusToTrain(
   requestTimeIso: string,
   date: string,
 ): Promise<ShapedItinerary[]> {
-  // Find every distinct (rail_board, train_dep) the existing set
-  // already uses; we'll synthesise alternative first-leg buses for
-  // each, paired with that same train trip.
-  type RailAnchor = {
+  // Group MOTIS rail legs by corridor (rail_board → rail_dest). The
+  // exemplar leg supplies stop names + final-walk shape; the actual
+  // train trip used by each synthesised itinerary comes from the DB
+  // pre-fetch — this is what lets us pair "61 leaves home at 20:05"
+  // with "next train at 20:30" even when MOTIS's response only had
+  // earlier trains.
+  type Corridor = {
     railBoardStopId: string;
     railBoardLat: number;
     railBoardLon: number;
     railBoardName: string;
-    trainLeg: ShapedItinerary["legs"][number];
+    railDestStopId: string;
     finalWalkLeg: ShapedItinerary["legs"][number] | null;
+    exemplarTrainLeg: ShapedItinerary["legs"][number];
+    excludedLines: Set<string>;
   };
-  const anchors = new Map<string, RailAnchor>();
-  // Lines already used as the FIRST transit leg of any itinerary
-  // reaching this rail anchor — exclude from synthesis to avoid
-  // duplicating MOTIS's own picks.
-  const excludedByAnchor = new Map<string, Set<string>>();
+  const corridors = new Map<string, Corridor>();
   for (const it of itineraries) {
     for (let i = 0; i < it.legs.length; i++) {
       const leg = it.legs[i];
       const m = leg.mode.toUpperCase();
       if (m !== "RAIL" && m !== "REGIONAL_RAIL") continue;
-      if (!leg.from.stop_id) continue;
-      const key = `${leg.from.stop_id}|${leg.start_time}`;
-      if (!anchors.has(key)) {
+      if (!leg.from.stop_id || !leg.to.stop_id) continue;
+      const key = `${leg.from.stop_id}|${leg.to.stop_id}`;
+      if (!corridors.has(key)) {
         const finalWalk =
           i + 1 < it.legs.length &&
           it.legs[i + 1].mode.toUpperCase() === "WALK"
             ? it.legs[i + 1]
             : null;
-        anchors.set(key, {
+        corridors.set(key, {
           railBoardStopId: leg.from.stop_id,
           railBoardLat: leg.from.lat,
           railBoardLon: leg.from.lon,
           railBoardName: leg.from.name,
-          trainLeg: leg,
+          railDestStopId: leg.to.stop_id,
           finalWalkLeg: finalWalk,
+          exemplarTrainLeg: leg,
+          excludedLines: new Set(),
         });
-        excludedByAnchor.set(key, new Set());
       }
-      const firstBus = it.legs.find(
-        (l) => l.mode.toUpperCase() === "BUS",
-      );
+      const firstBus = it.legs.find((l) => l.mode.toUpperCase() === "BUS");
       if (firstBus?.route_short_name) {
-        excludedByAnchor.get(key)!.add(firstBus.route_short_name);
+        corridors.get(key)!.excludedLines.add(firstBus.route_short_name);
       }
     }
   }
-  if (anchors.size === 0) return [];
+  if (corridors.size === 0) return [];
 
   const requestSec = hmsToSeconds(timeInJerusalem(requestTimeIso));
   const requestMs = new Date(requestTimeIso).getTime();
-  const synthesised: ShapedItinerary[] = [];
-  const seenLineAtAnchor = new Set<string>();
+  // Search up to 90 min ahead of the request — covers ~one full headway
+  // beyond the depart-delay filter the client uses, so the user
+  // genuinely sees "the next train you can catch with this bus" even
+  // when the next bus on that line leaves a bit later than the fastest
+  // direct option.
+  const SYNTHESIS_WINDOW_SEC = 90 * 60;
 
-  // Process every rail anchor in parallel. Capping was needed before
-  // because lookups ran sequentially; with Promise.all the wall time
-  // is bounded by the slowest single query (~1-2s). Capping made the
-  // synthesizer miss the user's preferred bus when the next viable
-  // trip on that line could only catch a *later* train than the top
-  // few anchors. Inter-city responses have ≤8 unique anchors in
-  // practice, so unlimited fan-out is safe.
-  const sortedAnchors = Array.from(anchors.entries()).sort(
-    (a, b) =>
-      new Date(a[1].trainLeg.start_time).getTime() -
-      new Date(b[1].trainLeg.start_time).getTime(),
-  );
-
-  const candidatesByAnchor = await Promise.all(
-    sortedAnchors.map(async ([anchorKey, anchor]) => {
-      const trainDepSec = hmsToSeconds(
-        timeInJerusalem(anchor.trainLeg.start_time),
-      );
-      const earliestBusDepSec = Math.max(0, requestSec - 60);
-      const latestBusArrSec = trainDepSec - 60;
-      if (latestBusArrSec <= earliestBusDepSec) {
-        return { anchorKey, anchor, rows: [] as AlternateFirstLegRow[] };
-      }
-      try {
-        const rows = await fetchAlternateFirstLegsForTrain({
+  const corridorWork = await Promise.all(
+    Array.from(corridors.values()).map(async (corridor) => {
+      const [trainTrips, busCandidates] = await Promise.all([
+        fetchTrainTripsInWindow({
+          railFromStopId: corridor.railBoardStopId,
+          railToStopId: corridor.railDestStopId,
+          earliestSec: Math.max(0, requestSec - 60),
+          latestSec: requestSec + SYNTHESIS_WINDOW_SEC,
+          date,
+        }).catch((err) => {
+          console.error("[plan] train-trips fetch failed:", err);
+          return [] as TrainTripRow[];
+        }),
+        fetchAlternateFirstLegsForTrain({
           fromLat,
           fromLon,
-          railBoardStopId: anchor.railBoardStopId,
-          earliestBusDepSec,
-          latestBusArrSec,
+          railBoardStopId: corridor.railBoardStopId,
+          earliestBusDepSec: Math.max(0, requestSec - 60),
+          // Loose upper bound — JS pairs each candidate with a specific
+          // DB train; the SQL just needs to return all viable buses.
+          latestBusArrSec: requestSec + SYNTHESIS_WINDOW_SEC,
           date,
-          excludedLineNames: Array.from(excludedByAnchor.get(anchorKey)!),
-        });
-        return { anchorKey, anchor, rows };
-      } catch (err) {
-        console.error("[plan] alt bus→train lookup failed:", err);
-        return { anchorKey, anchor, rows: [] as AlternateFirstLegRow[] };
-      }
+          excludedLineNames: Array.from(corridor.excludedLines),
+        }).catch((err) => {
+          console.error("[plan] alt bus→train lookup failed:", err);
+          return [] as AlternateFirstLegRow[];
+        }),
+      ]);
+      return { corridor, trainTrips, busCandidates };
     }),
   );
 
-  for (const { anchor, rows } of candidatesByAnchor) {
-    const candidates = rows;
-    for (const c of candidates) {
-      // Cross-anchor dedupe: the same (line, origin, near_rail) showing
-      // up against two different rail anchors only deserves one synthetic
-      // itinerary (the earliest train pairing). Keyed loosely on line —
-      // anchors generally share the same physical platform.
-      const dedupeKey = `${c.route_short_name}|${c.origin_stop_id}|${c.rail_near_stop_id}`;
-      if (seenLineAtAnchor.has(dedupeKey)) continue;
-      seenLineAtAnchor.add(dedupeKey);
+  const synthesised: ShapedItinerary[] = [];
+  const seenLine = new Set<string>();
+
+  for (const { corridor, trainTrips, busCandidates } of corridorWork) {
+    if (trainTrips.length === 0) continue;
+    for (const c of busCandidates) {
+      if (seenLine.has(c.route_short_name)) continue;
+      const railWalkSec = Math.max(60, Math.ceil(c.rail_walk_m / 1.2));
+      const busArrSec = hmsToSeconds(c.bus_arr_hms);
+      const earliestBoardSec = busArrSec + railWalkSec;
+      // Pair this bus with the EARLIEST train it can still catch.
+      const trainTrip = trainTrips.find(
+        (t) => t.dep_sec >= earliestBoardSec,
+      );
+      if (!trainTrip) continue;
+      seenLine.add(c.route_short_name);
 
       const originWalkSec = Math.max(60, Math.ceil(c.origin_walk_m / 1.2));
-      const railWalkSec = Math.max(60, Math.ceil(c.rail_walk_m / 1.2));
       const busDepIso = hmsToIsoUtc(c.bus_dep_hms, date);
       const busArrIso = hmsToIsoUtc(c.bus_arr_hms, date);
       const originWalkStartIso = new Date(
@@ -1045,19 +1110,21 @@ async function synthesizeAlternateBusToTrain(
       const railWalkEndIso = new Date(
         new Date(busArrIso).getTime() + railWalkSec * 1000,
       ).toISOString();
-
-      // Hard constraints: the user must actually be able to start the
-      // walk now-or-later, and must arrive at the rail platform before
-      // the train departs.
       if (new Date(originWalkStartIso).getTime() < requestMs - 60_000) {
         continue;
       }
+
+      const trainDepIso = hmsToIsoUtc(trainTrip.dep_hms, date);
+      const trainArrIso = hmsToIsoUtc(trainTrip.arr_hms, date);
       if (
         new Date(railWalkEndIso).getTime() >
-        new Date(anchor.trainLeg.start_time).getTime()
+        new Date(trainDepIso).getTime()
       ) {
         continue;
       }
+      const trainDurationSec =
+        (new Date(trainArrIso).getTime() - new Date(trainDepIso).getTime()) /
+        1000;
 
       const legs: ShapedItinerary["legs"] = [
         {
@@ -1106,19 +1173,42 @@ async function synthesizeAlternateBusToTrain(
             stop_id: c.rail_near_stop_id,
           },
           to: {
-            name: anchor.railBoardName,
-            lat: anchor.railBoardLat,
-            lon: anchor.railBoardLon,
-            stop_id: anchor.railBoardStopId,
+            name: corridor.railBoardName,
+            lat: corridor.railBoardLat,
+            lon: corridor.railBoardLon,
+            stop_id: corridor.railBoardStopId,
           },
           start_time: busArrIso,
           end_time: railWalkEndIso,
           duration_seconds: railWalkSec,
           distance_m: c.rail_walk_m,
         },
-        { ...anchor.trainLeg },
+        // Reuse the corridor's exemplar leg shape but swap in the
+        // matched-from-DB train trip's actual times + route info.
+        {
+          ...corridor.exemplarTrainLeg,
+          start_time: trainDepIso,
+          end_time: trainArrIso,
+          duration_seconds: trainDurationSec,
+          route_short_name:
+            trainTrip.route_short_name ??
+            corridor.exemplarTrainLeg.route_short_name,
+          route_long_name:
+            trainTrip.route_long_name ??
+            corridor.exemplarTrainLeg.route_long_name,
+          headsign:
+            trainTrip.trip_headsign ?? corridor.exemplarTrainLeg.headsign,
+        },
       ];
-      if (anchor.finalWalkLeg) legs.push({ ...anchor.finalWalkLeg });
+      // Slide the final walk to anchor at the new train arrival.
+      if (corridor.finalWalkLeg) {
+        const fw = corridor.finalWalkLeg;
+        const newStart = trainArrIso;
+        const newEnd = new Date(
+          new Date(newStart).getTime() + fw.duration_seconds * 1000,
+        ).toISOString();
+        legs.push({ ...fw, start_time: newStart, end_time: newEnd });
+      }
 
       const startTime = legs[0].start_time;
       const endTime = legs[legs.length - 1].end_time;
