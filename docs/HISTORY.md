@@ -135,6 +135,76 @@ why things are the way they are without reading the full chat archive.
   relative-path quirk: enabling it is essentially free and gives us a
   no-cost dev tool for sanity-checking routing results.
 
+- **K8s / orchestration considered → rejected**: At one point operational
+  visibility felt rough enough to think about k3s or Nomad. The actual
+  problem was "I can't remember which folder runs which `docker compose`",
+  not "I need a control plane." Solved by a root `Makefile` that wraps the
+  common operations and `docker ps --filter` for status. Orchestration
+  would have added a control plane, a vocabulary, and a failure mode
+  without solving the actual issue.
+
+## Phase 3 (in progress)
+
+### Step 1-4: TS API skeleton
+- Scaffolded `apps/api/` as Bun + Hono + Zod. Initial monolith was a single
+  `src/index.ts`; broke it into per-domain route modules
+  (`src/routes/{health,stops,plan}.ts`) once it became clear there'd be more
+  than one or two endpoints. Shared bits (`db.ts`, `motis.ts`,
+  `motis-helpers.ts`, `schemas.ts`) live next to the route modules.
+- Five endpoints landed: `/health`, `/stops`, `/stops/:id`,
+  `/stops/:id/upcoming`, `POST /plan`. The `/upcoming` endpoint is the
+  interesting one — it's the calendar/dow join from `RUNBOOK.md` lifted
+  into a parameterized SQL string.
+- All responses include `realtime: false`. Schema-stable surface for when
+  SIRI lands; mobile reads the field today and only the value flips later.
+
+### Step 5: Containerized API and shared Docker network
+- Wrote `apps/api/Dockerfile` (`oven/bun:1.2-alpine`) and
+  `infra/api/docker-compose.yml`.
+- Created an external network `nativ-network`; postgres, motis, and api
+  all join it. API now talks to `postgres:5432` and `motis:8080` directly,
+  no host hop. Cleaner config, lower latency, and Postgres/MOTIS no longer
+  need host ports exposed at all.
+- Deployed to guy-cloud, reachable via Tailscale at `http://guy-cloud:3000`.
+
+### Bugs hit during Phase 3 deployment
+
+1. **Open WebUI was on port 3000**, conflicting with the API on guy-cloud.
+   Stopped Open WebUI; port 3000 is now reserved for `nativ-api`.
+2. **Bun 1.1 doesn't have `bun:sql`** — added in 1.2. Dockerfile pinned to
+   `oven/bun:1.2-alpine`. Don't downgrade.
+3. **Random base64 passwords broke `DATABASE_URL` parsing.** Special chars
+   confused URL parsing. Switched from URL to discrete `PGHOST`/`PGPORT`/
+   `PGDATABASE`/`PGUSER`/`PGPASSWORD` env vars. `db.ts` uses `Bun.SQL` with
+   an options object, not a URL.
+4. **Container bound to `127.0.0.1` wasn't reachable via Tailscale.** Made
+   the host bind configurable via `API_HOST_BIND`. Mac stays on `127.0.0.1`,
+   guy-cloud sets `0.0.0.0`. Same env-driven pattern as `MOTIS_UID`.
+5. **`motis config` silently keeps existing `config.yml`** (carryover from
+   Phase 2). `setup.sh` already handles this; `refresh.sh` intentionally
+   removes the index dir but not the config.
+
+### Phase 2 retroactive fix: MOTIS nightly refresh
+- Phase 2 left a real gap: MOTIS was built once and frozen, while Postgres
+  refreshed nightly. After ~10 days the GTFS validity window in the static
+  index would expire and MOTIS would silently start serving empty
+  itineraries. Caught when reasoning about cron symmetry with Postgres.
+- Wrote `infra/motis/refresh.sh` mirroring the Postgres refresh pattern
+  (verify prereqs, copy fresh GTFS, remove old index, `motis import`,
+  restart container, re-symlink UI, health-check). Cron at 23:45 Israel
+  time, 15 min after the Postgres refresh at 23:30.
+- Refresh times: ~30s on M4 Pro, ~78s on A1 ARM. Both well under 5 min.
+
+### Operational tooling: root Makefile
+- Lost track of which folder runs which `docker compose`. Added a root
+  `Makefile` wrapping the common operations (`status`, `logs`, `up`,
+  `down`, `restart`, `db-refresh`, `motis-refresh`, `api-deploy`,
+  `shell-pg`, `shell-api`, `help`). Same targets work on Mac and
+  guy-cloud since infra paths are identical.
+- This is operational tooling, not orchestration. No service discovery,
+  no rolling deploys, no health checks beyond what `docker compose` and
+  `curl` already give us. The Makefile is a memo to future-me, nothing more.
+
 ## In-flight: SIRI-SM access request
 
 Emailed MoT to request API access to the SIRI-SM (Stop Monitoring) feed for
@@ -143,14 +213,16 @@ lives in `docs/ARCHITECTURE.md` ("Forward-looking: SIRI-SM live data"); not
 blocking Phase 3 since the schedule-based routing already works and the API
 response shape will reserve a `realtime: false` field for later population.
 
-## Phase 3 plan (future)
+## Phase 3 plan (next)
 
-TypeScript API:
-- `apps/api/` with Bun + Hono
-- Endpoints: `/stops?bbox=`, `/plan` (proxies MOTIS), `/stops/:id/upcoming`
-- Auth via Better Auth
-- Talks to Postgres directly for stop/route queries
-- Talks to MOTIS for trip planning
+Steps 1-5 are done (TS API + Docker network + nightly MOTIS refresh +
+Makefile). Remaining:
+
+- **Step 6: Better Auth.** Wire auth into the API. Guy has prior experience
+  from Pourlog/HopSession.
+- **Step 7: Convex.** Stand up Convex for user data (saved trips, search
+  history, settings). Mobile will read it directly; the API only touches
+  Convex when it needs server-authoritative writes.
 
 ## Phase 4 plan (future)
 

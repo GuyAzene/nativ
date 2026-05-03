@@ -63,28 +63,93 @@ For our 24 GB shared guy-cloud box, MOTIS's lower memory is meaningful. OTP woul
 work but would cost us headroom for everything else (Postgres, n8n, Open WebUI,
 Vaultwarden, eventually the API container).
 
-## Cross-platform Docker (the UID gotcha)
+## TS API (deployed)
 
-MOTIS surfaced a problem that any community image with bind-mounted volumes
-will hit on Linux: container UID ≠ host UID, and the container can't write to
-the mounted directory.
+The Bun + Hono + Zod API is now running on both Mac and guy-cloud. Five
+endpoints today:
 
-The MOTIS image runs as `motis` (uid 100). guy-cloud's `data/` is owned by
-the host user (uid 1002). On Linux, the container silently fails to write
-the mount; on Mac, Docker Desktop's VirtioFS sharing papers over the
-mismatch, so the bug is invisible during local dev.
+- `GET /health` — no backend, container liveness
+- `GET /stops?lat=&lon=&radius=&limit=` — Postgres + PostGIS spatial query
+- `GET /stops/:id` — single stop by id
+- `GET /stops/:id/upcoming?minutes=&limit=` — calendar/dow join, schedule-only
+- `POST /plan` — proxies MOTIS, transforms response shape
 
-The fix is a per-machine `.env` that maps the container user to the host
-user, gitignored, generated on first run by `setup.sh` from `id -u` /
-`id -g`:
+Deliberate choices that show up in the code:
+
+- **`bun:sql` over an ORM.** Tagged template literals are good enough at our
+  query complexity, parameterization is automatic, and we avoid pulling in
+  Prisma/Drizzle for a five-endpoint surface.
+- **Zod at the edge.** Every endpoint validates input with a Zod schema; the
+  rest of the code can assume well-typed values. Shared schemas
+  (`coordSchema`, etc.) live in `src/schemas.ts`.
+- **Per-domain route modules.** `src/routes/health.ts`, `stops.ts`, `plan.ts`.
+  No "controllers" or "services" layer — just route handlers calling Postgres
+  or MOTIS directly. Easy to introduce abstractions when there are six route
+  modules; premature with three.
+- **`realtime: false` on every relevant response.** Schema-stable surface for
+  when SIRI lands; mobile and any future client read the field today and only
+  the value flips later.
+
+## Container networking
+
+All three services (`postgres`, `motis`, `api`) join an external Docker
+network named `nativ-network`. They reach each other by service name:
+the API talks to `postgres:5432` and `motis:8080` directly, no host hop.
+
+Why this beats the obvious alternative (publish ports, talk via the host):
+
+- **Lower latency.** Container-to-container is one network hop; via the host
+  it's two, plus the host's userland-proxy overhead per packet.
+- **Cleaner config.** `MOTIS_URL=http://motis:8080` in `infra/api/.env` reads
+  the same on Mac and guy-cloud. No `host.docker.internal` vs Linux gymnastics.
+- **Security.** Postgres and MOTIS bind only to `127.0.0.1` on the host (or
+  not at all), so nothing on the LAN can reach them. The API is the single
+  ingress, gated by `API_HOST_BIND`.
+- **Forward-compatible.** When we eventually split services across machines,
+  the seam is the network name, not a pile of `localhost`s scattered through
+  config.
+
+The network is `external: true` in each compose file, created once per
+machine (`docker network create nativ-network`). Each service joins
+independently, so any one can be brought up/down without touching the others.
+
+## Cross-platform Docker user mapping (and bind addresses)
+
+Two patterns generalize from MOTIS and the API:
+
+**UID mapping.** Any container with bind-mounted volumes hits container-UID ≠
+host-UID on Linux: the container silently fails to write. The MOTIS image
+runs as `motis` (uid 100); guy-cloud's `data/` is uid 1002. On Mac, Docker
+Desktop's VirtioFS sharing papers over the mismatch, so the bug is invisible
+in dev.
+
+The fix is a per-machine `.env` that maps container user to host user,
+gitignored, generated on first run by `setup.sh` from `id -u` / `id -g`:
 
 ```yaml
 user: "${MOTIS_UID:-0}:${MOTIS_GID:-0}"
 ```
 
-This pattern applies to anything else we containerize from a community image
-with bind-mounted volumes. (Postgres dodged it because we extend an official
-image where the data dir is a named uid 999 with its own ownership rules.)
+(Postgres dodged this because we extend an official image where the data
+dir has uid 999 with its own ownership rules.)
+
+**Configurable bind address.** Any container that should be reachable over
+Tailscale needs its host port bind to be configurable, not hard-coded to
+`127.0.0.1`. The API does this via:
+
+```yaml
+ports:
+  - "${API_HOST_BIND:-127.0.0.1}:3000:3000"
+```
+
+Mac leaves it loopback. guy-cloud sets `API_HOST_BIND=0.0.0.0` so Tailscale
+clients can hit the API. Postgres and MOTIS stay loopback-only on guy-cloud
+because the API is the only thing that should reach them from outside the
+Docker network.
+
+Both patterns are the same shape: a per-machine `.env` value drives a
+docker-compose interpolation, with a safe default in the compose file so
+new contributors aren't broken on first run.
 
 ## Why not Navitia
 
@@ -116,23 +181,26 @@ When to upgrade this model:
 We use Bun as the API *runtime* (fast, good DX). Different concern from package
 management.
 
-## Future state diagram
+## State diagram (current + future)
 
 ```
-Mobile (Expo)
+Mobile (Expo)              [Phase 4, future]
     ↓
-TS API (Bun + Hono) ← Convex (user state)
-    ↓                   ↓
-MOTIS routing        (mobile reads Convex directly too)
+TS API (Bun + Hono + Zod) ← Convex (user state)   [API: live; Convex: Phase 3.7]
+    ↓                       ↓
+MOTIS routing            (mobile will read Convex directly too)
     ↓
-Postgres (GTFS data)
+Postgres + PostGIS (GTFS data)
     ↑
-Nightly cron pulls MoT GTFS feed
+Nightly cron pulls MoT GTFS feed → also rebuilds MOTIS index 15 min later
 ```
 
-The mobile app talks to Convex *directly* for user state (saves a hop), and to
-the TS API for everything that needs server-side compute (routing, search,
-geocoding). The TS API talks to MOTIS, Postgres, and Google Places.
+Live today: Postgres, MOTIS, and the TS API, all on `nativ-network`. The TS
+API is reachable on guy-cloud via Tailscale at `http://guy-cloud:3000`.
+
+Future: the mobile app will talk to Convex *directly* for user state (saves
+a hop), and to the TS API for everything that needs server-side compute
+(routing, search, geocoding). The TS API will also talk to Google Places.
 
 ## Forward-looking: SIRI-SM live data
 
@@ -157,8 +225,14 @@ Until then:
 
 - **Realtime**: SIRI-SM API access requested from MoT, awaiting response.
   See "Forward-looking: SIRI-SM live data" above for the integration plan.
-- **Atomic refresh**: Current refresh has ~90s window where queries fail. When
-  there's a real API on top, upgrade to staging-schema swap pattern.
+- **Atomic refresh**: Both Postgres and MOTIS have nightly downtime windows
+  now. Postgres: ~30-90s while the schema gets dropped/reloaded; MOTIS: ~30s
+  on Mac, ~78s on A1, while the container restarts to pick up the rebuilt
+  index. Upgrade paths: staging-schema swap for Postgres
+  (load into a sibling schema, then `ALTER SCHEMA ... RENAME` atomically);
+  blue-green for MOTIS (build a fresh index in a sidecar container, then
+  swap which one the API points at). Worth doing once we have real users
+  noticing the gap.
 - **Translations**: `translations.txt` not yet imported. Add when mobile UI
   needs EN/AR names.
 - **Walking graph quality**: Raw OSM is decent for Israel but missing some

@@ -2,18 +2,45 @@
 
 Common operational tasks, in one place.
 
+## Makefile cheat sheet
+
+The root `Makefile` collects the day-to-day operations. Same targets work
+on Mac and guy-cloud (paths inside the repo are identical):
+
+| Target              | What it does                                    |
+| ------------------- | ----------------------------------------------- |
+| `make status`       | List all running nativ containers               |
+| `make logs`         | Tail logs from all services                     |
+| `make up`           | Bring up postgres + motis + api                 |
+| `make down`         | Stop all nativ services                         |
+| `make restart`      | Restart all services                            |
+| `make db-refresh`   | Run the Postgres GTFS refresh                   |
+| `make motis-refresh`| Rebuild the MOTIS routing index                 |
+| `make api-deploy`   | Rebuild and restart the API container           |
+| `make shell-pg`     | `psql` into Postgres                            |
+| `make shell-api`    | `sh` into the API container                     |
+| `make help`         | List all targets                                |
+
+Prefer `make` for everything below; raw `docker compose` commands are kept
+as a "what does make do under the hood" reference.
+
 ## Local dev (Mac)
 
 Start fresh:
 ```bash
-cd ~/Developer/nativ/infra/postgres
-docker compose up -d --build
-./refresh.sh
+cd ~/Developer/nativ
+make up           # starts postgres, motis, api
+make db-refresh   # populate Postgres from MoT feed (~90s on M4 Pro)
+make motis-refresh  # rebuild MOTIS index (~30s on M4 Pro)
 ```
+
+Under the hood, `make up` runs `docker compose up -d` in each of
+`infra/postgres`, `infra/motis`, and `infra/api`.
 
 Connect to local DB:
 ```bash
-docker exec -it nativ-pg psql -U nativ -d nativ
+make shell-pg
+# under the hood: docker exec -it nativ-pg psql -U nativ -d nativ
 ```
 
 Wipe and rebuild local DB from scratch:
@@ -22,7 +49,7 @@ cd ~/Developer/nativ/infra/postgres
 docker compose down
 sudo rm -rf pgdata
 docker compose up -d
-./refresh.sh
+cd ~/Developer/nativ && make db-refresh
 ```
 
 ## Deploy to guy-cloud
@@ -34,7 +61,8 @@ ssh guy-cloud "cd ~/nativ && git pull"
 
 If the change requires rebuilding a container (e.g. Dockerfile change):
 ```bash
-ssh guy-cloud "cd ~/nativ/infra/postgres && docker compose up -d --build"
+ssh guy-cloud "cd ~/nativ && make api-deploy"        # API code changes
+ssh guy-cloud "cd ~/nativ/infra/postgres && docker compose up -d --build"  # Postgres image changes
 ```
 
 ## MOTIS
@@ -66,15 +94,63 @@ curl -s 'http://localhost:8080/api/v1/plan?fromPlace=32.0853,34.7818&toPlace=32.
 
 Open the bundled web UI: http://localhost:8080/
 
+Rebuild the index against the latest GTFS (cron does this nightly at 23:45;
+manual run if you've just refreshed Postgres mid-day):
+```bash
+make motis-refresh
+# under the hood: infra/motis/refresh.sh — copies fresh GTFS from
+# infra/postgres/data/, removes data/data/, runs `motis import`,
+# restarts the container, re-symlinks UI, health-checks via curl.
+```
+
+## TS API
+
+Run locally (production-ish, in container):
+```bash
+make api-deploy
+# under the hood: docker compose up -d --build in infra/api/
+```
+
+Run locally with hot-reload for active development:
+```bash
+cd apps/api
+pnpm dev   # bun --watch src/index.ts
+```
+
+Health check:
+```bash
+curl -s http://localhost:3000/health
+# from another Tailscale machine:
+curl -s http://guy-cloud:3000/health
+```
+
+Test the five endpoints:
+```bash
+# /stops nearby (Tel Aviv center)
+curl -s 'http://localhost:3000/stops?lat=32.0853&lon=34.7818&radius=300&limit=10' | jq .
+
+# single stop
+curl -s 'http://localhost:3000/stops/<stop_id>' | jq .
+
+# upcoming departures from a stop
+curl -s 'http://localhost:3000/stops/<stop_id>/upcoming?minutes=60&limit=20' | jq .
+
+# plan a trip (POST)
+curl -s -X POST http://localhost:3000/plan \
+  -H 'content-type: application/json' \
+  -d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":32.0668,"lon":34.7647},"time":"2026-05-03T08:00"}' | jq .
+```
+
 ## Manual GTFS refresh
 
 On either machine:
 ```bash
-~/.../nativ/infra/postgres/refresh.sh
-tail -20 ~/.../nativ/infra/postgres/refresh.log
+make db-refresh
+tail -20 infra/postgres/refresh.log
 ```
 
-Cron on guy-cloud handles this automatically at 23:30 Israel time.
+Cron on guy-cloud handles this automatically at 23:30 Israel time, and the
+MOTIS index rebuild runs at 23:45.
 
 ## Common queries
 
@@ -151,6 +227,25 @@ Check `infra/motis/setup.log` for the failed step and re-run.
 **Walking transfers feel unrealistic in MOTIS results**: confirm
 `osr_footpath: true` in `infra/motis/data/config.yml`. If it's `false`,
 re-run `setup.sh` (which fixes it as part of the config-generation step).
+
+**API container restart-loops with `TypeError` on SQL**: Bun version is
+below 1.2 in `apps/api/Dockerfile`. `bun:sql` was added in 1.2; pin
+`oven/bun:1.2-alpine` (or newer) and rebuild.
+
+**API container restart-loops with URL parsing error**: Something is
+trying to use `DATABASE_URL`. Random base64 passwords contain characters
+that break URL parsing. The API uses discrete `PGHOST`/`PGPORT`/
+`PGDATABASE`/`PGUSER`/`PGPASSWORD` env vars (passed to `Bun.SQL` as an
+options object). Check `infra/api/.env` and `apps/api/src/db.ts`.
+
+**API not reachable from Mac (or another Tailscale machine)**: On guy-cloud,
+the API container needs `API_HOST_BIND=0.0.0.0` in `infra/api/.env`. If it's
+unset (defaults to `127.0.0.1`), the port is loopback-only and Tailscale
+can't reach it.
+
+**Port 3000 conflict on guy-cloud**: Some other service grabbed it. Port 3000
+is reserved for `nativ-api`; move the other service. (Open WebUI was the
+recurring offender.)
 
 ## When to upgrade infrastructure
 

@@ -21,8 +21,12 @@ Single idempotent setup script brings the engine up from any state. Routing
 queries return real itineraries with realistic walking transfers and Hebrew
 stop names preserved end-to-end. ~60-150ms per query.
 
-**Phase 3 — NEXT.** TypeScript API (Bun + Hono) that proxies MOTIS for routing
-and Postgres for stop/route queries.
+**Phase 3 — IN PROGRESS.** TypeScript API (Bun + Hono + Zod) deployed on both
+Mac and guy-cloud, reachable on guy-cloud via Tailscale at `http://guy-cloud:3000`.
+Five endpoints (`/health`, `/stops`, `/stops/:id`, `/stops/:id/upcoming`,
+`POST /plan`) backed by Postgres + MOTIS. All responses include
+`realtime: false` for forward-compat with SIRI. Steps 1-5 done; Better Auth
+(Step 6) and Convex (Step 7) remaining.
 
 **Phase 4 — Future.** Expo + React Native mobile app with Google Maps SDK.
 
@@ -30,13 +34,19 @@ and Postgres for stop/route queries.
 
 ```
 nativ/  (this repo)
-├── apps/                    → Phase 3+ code lives here (api, mobile)
+├── Makefile                 → unified ops shortcuts (status, logs, refresh, ...)
+├── apps/
+│   └── api/                 → ✅ DONE — Phase 3 TS API (Bun + Hono + Zod)
 ├── packages/                → shared TypeScript types (Phase 3+)
 ├── infra/
 │   ├── postgres/            → ✅ DONE — Phase 1 database
-│   └── motis/               → ✅ DONE — Phase 2 routing engine
+│   ├── motis/               → ✅ DONE — Phase 2 routing engine
+│   └── api/                 → ✅ DONE — Phase 3 API deploy config
 └── docs/
 ```
+
+All three services share an external Docker network `nativ-network` so they
+talk by service name (`postgres`, `motis`, `api`) rather than via the host.
 
 Two environments, identical software, different roles:
 
@@ -126,6 +136,41 @@ Code flows Mac → GitHub → guy-cloud. Never edit files directly on guy-cloud.
 No Dockerfile: we use the upstream `ghcr.io/motis-project/motis:latest` image
 directly.
 
+## Files in `apps/api/`
+
+- `Dockerfile` — `oven/bun:1.2-alpine`. Bun 1.2 is a hard floor: `bun:sql`
+  (the Postgres client we use) was added in 1.2.
+- `.dockerignore` — keeps `node_modules`, `.env`, etc. out of the image
+- `.env` / `.env.example` — discrete `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/
+  `PGPASSWORD` plus `MOTIS_URL`. Not `DATABASE_URL` — random base64 passwords
+  break URL parsing.
+- `package.json`, `tsconfig.json` — Bun + TypeScript
+- `src/index.ts` — bootstrap, mounts the route modules
+- `src/db.ts` — `bun:sql` client, takes the discrete env vars as an options
+  object
+- `src/motis.ts` — MOTIS HTTP client (`motisPlan`, `motisGeocode`)
+- `src/motis-helpers.ts` — `extractStopId` and similar small helpers
+- `src/schemas.ts` — shared Zod schemas (e.g. `coordSchema`)
+- `src/routes/health.ts` — `GET /health` (no backend)
+- `src/routes/stops.ts` — `GET /`, `GET /:id`, `GET /:id/upcoming`
+  (Postgres + PostGIS spatial query and the calendar/dow join)
+- `src/routes/plan.ts` — `POST /` (proxies MOTIS, transforms response shape)
+
+Conventions inside the API: every endpoint validates input with Zod, uses
+parameterized SQL via tagged template literals (`bun:sql`), and returns
+snake_case JSON with a `realtime: false` field everywhere live data will
+eventually slot in.
+
+## Files in `infra/api/`
+
+- `docker-compose.yml` — runs the image built from `apps/api/`, joins the
+  external `nativ-network`, exposes the port via
+  `${API_HOST_BIND:-127.0.0.1}:3000:3000` (Mac stays loopback,
+  guy-cloud sets `API_HOST_BIND=0.0.0.0` so Tailscale clients can reach it)
+- `.env` — gitignored, per-machine. Holds `API_HOST_BIND` and the discrete
+  `PG*` vars passed into the container
+- `.gitignore` — excludes `.env`
+
 ## What the MoT feed actually contains
 
 Six tables imported, stored counts:
@@ -142,13 +187,21 @@ These get added when their consumer arrives.
 
 ## Refresh pipeline
 
-`infra/postgres/refresh.sh` runs on guy-cloud nightly via cron (23:30 Israel time).
-Manual runs anywhere. Takes ~90s on M4 Pro, ~3min on A1.
+`infra/postgres/refresh.sh` runs on guy-cloud nightly via cron (23:30 Israel
+time), then `infra/motis/refresh.sh` runs 15 minutes later (23:45) to rebuild
+the MOTIS routing index against the freshly-imported GTFS. Manual runs anywhere.
+Postgres takes ~90s on M4 Pro and ~3min on A1; MOTIS refresh takes ~30s on
+M4 Pro and ~78s on A1.
 
 Crontab on guy-cloud:
 ```
 30 23 * * * /home/guy/nativ/infra/postgres/refresh.sh >> /home/guy/nativ/infra/postgres/refresh-cron.log 2>&1
+45 23 * * * /home/guy/nativ/infra/motis/refresh.sh    >> /home/guy/nativ/infra/motis/refresh-cron.log    2>&1
 ```
+
+Without the second cron, MOTIS would silently start serving empty itineraries
+~10 days after the last manual rebuild, when the GTFS validity window
+expired in the static index.
 
 ## Things to NOT do
 
@@ -162,14 +215,38 @@ Crontab on guy-cloud:
 - Don't suggest editing `infra/motis/data/config.yml` directly on running systems.
   The `setup.sh` script regenerates it correctly. If config needs to change,
   edit `setup.sh` and re-run.
+- Don't downgrade Bun below 1.2 in `apps/api/Dockerfile`. `bun:sql` (our
+  Postgres client) was added in 1.2; older versions break the API at startup.
+- Don't introduce a `DATABASE_URL` for the API. Random base64 passwords contain
+  characters that break URL parsing. The API uses discrete `PGHOST`/`PGPORT`/
+  `PGDATABASE`/`PGUSER`/`PGPASSWORD` env vars, consumed by `Bun.SQL` as an
+  options object.
+- Don't put new services on host port 3000 on guy-cloud. It's reserved for
+  `nativ-api`. (Open WebUI lost a fight here.)
 
 ## How to operate
 
-- Always read `infra/postgres/refresh.log` if anything DB-related fails.
-- Use `docker exec -it nativ-pg psql -U nativ -d nativ` to run ad-hoc queries.
-- For running services: `cd infra/<service>/ && docker compose up -d --build`.
-- For changes to take effect on guy-cloud: `ssh guy-cloud "cd ~/nativ && git pull"`.
-- To bring up MOTIS from any state: `cd infra/motis && ./setup.sh`. Read
-  `infra/motis/setup.log` if it fails.
+Day-to-day operations go through the root `Makefile`. Same targets work on
+Mac and guy-cloud since the infra paths are identical:
+
+- `make status` — show all running nativ containers
+- `make logs` — tail logs from all services
+- `make up` / `make down` / `make restart` — control everything
+- `make db-refresh` — run the Postgres GTFS refresh
+- `make motis-refresh` — rebuild the MOTIS routing index
+- `make api-deploy` — rebuild and restart the API container
+- `make shell-pg` — `psql` into Postgres
+- `make shell-api` — `sh` into the API container
+- `make help` — list all targets
+
+Other:
+- Read `infra/postgres/refresh.log` / `infra/motis/refresh.log` /
+  `apps/api/` container logs if anything fails.
+- For changes to take effect on guy-cloud: `ssh guy-cloud "cd ~/nativ && git pull"`,
+  then the relevant `make` target (`api-deploy` for API code, `db-refresh` for
+  schema/import changes, etc.).
 - MOTIS API health check:
   `curl -s 'http://localhost:8080/api/v1/geocode?text=Tel%20Aviv'`
+- TS API health check:
+  `curl -s http://localhost:3000/health` (locally) or
+  `curl -s http://guy-cloud:3000/health` (over Tailscale).
