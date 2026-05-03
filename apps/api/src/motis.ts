@@ -27,14 +27,36 @@ export async function motisPlan(req: PlanRequest): Promise<unknown> {
   return res.json();
 }
 
-export async function motisGeocode(text: string): Promise<unknown> {
-  const params = new URLSearchParams({ text });
-  const url = `${motisUrl}/api/v1/geocode?${params}`;
-  const res = await fetch(url);
+type GeocodeRequest = {
+  text: string;
+  lat?: number;
+  lon?: number;
+};
 
-  if (!res.ok) {
-    throw new Error(`MOTIS geocode failed: ${res.status} ${res.statusText}`);
+const GEOCODE_TIMEOUT_MS = 5_000;
+
+export async function motisGeocode(req: GeocodeRequest): Promise<unknown> {
+  const params = new URLSearchParams({ text: req.text, language: "he" });
+  if (req.lat != null && req.lon != null) {
+    params.set("place_bias", `${req.lat},${req.lon}`);
   }
 
-  return res.json();
+  const url = `${motisUrl}/api/v1/geocode?${params}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GEOCODE_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`MOTIS geocode failed: ${res.status} ${res.statusText}`);
+    }
+    return await res.json();
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(`MOTIS geocode timed out after ${GEOCODE_TIMEOUT_MS}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
