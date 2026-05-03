@@ -63,11 +63,18 @@ async function fetchAlternateLines(
 ): Promise<Map<string, string[]>> {
   if (pairs.length === 0) return new Map();
 
-  // One batched query for all pairs. Pass the pair list as a JS array
-  // and let Bun.SQL handle the jsonb encoding — JSON.stringify-then-bind
-  // double-encodes (you get a JSON string-of-a-string, not an array,
-  // and jsonb_to_recordset rejects "non-array").
-  const pairsArr = pairs.map((p) => ({ f: p.fromId, t: p.toId }));
+  // One batched query: scan stop_times for any row where stop_id is in
+  // EITHER the from-set OR the to-set, then self-join on trip_id to pair
+  // them up. Postgres-side filter on `(stop_id, stop_id) IN any of our
+  // requested pairs` would be ideal, but Bun.SQL's bindings for jsonb /
+  // unnest of pair tuples through template literals don't reliably wire
+  // up to Postgres' typed parameter system. Querying with `ANY(${arr})`
+  // bindings (which Bun.SQL handles correctly) and post-filtering in JS
+  // is robust and still fast — the cross-product gets pruned by Postgres
+  // because the trip_id self-join is the dominant filter.
+  const fromIds = Array.from(new Set(pairs.map((p) => p.fromId)));
+  const toIds = Array.from(new Set(pairs.map((p) => p.toId)));
+  const wantedPairs = new Set(pairs.map((p) => `${p.fromId}|${p.toId}`));
 
   const rows = (await sql`
     WITH active_services AS (
@@ -83,16 +90,19 @@ async function fetchAlternateLines(
               WHEN 6 THEN saturday
             END = 1
     )
-    SELECT DISTINCT p.f AS from_stop, p.t AS to_stop, r.route_short_name
-    FROM jsonb_to_recordset(${pairsArr}::jsonb) AS p(f text, t text)
-    JOIN stop_times st1 ON st1.stop_id = p.f
+    SELECT DISTINCT
+      st1.stop_id AS from_stop,
+      st2.stop_id AS to_stop,
+      r.route_short_name
+    FROM stop_times st1
     JOIN stop_times st2 ON st2.trip_id = st1.trip_id
-      AND st2.stop_id = p.t
       AND st2.stop_sequence > st1.stop_sequence
     JOIN trips t ON t.trip_id = st1.trip_id
       AND t.service_id IN (SELECT service_id FROM active_services)
     JOIN routes r ON r.route_id = t.route_id
-    WHERE r.route_short_name IS NOT NULL
+    WHERE st1.stop_id = ANY(${fromIds})
+      AND st2.stop_id = ANY(${toIds})
+      AND r.route_short_name IS NOT NULL
   `) as Array<{
     from_stop: string;
     to_stop: string;
@@ -102,6 +112,10 @@ async function fetchAlternateLines(
   const byKey = new Map<string, string[]>();
   for (const row of rows) {
     const key = `${row.from_stop}|${row.to_stop}`;
+    // Drop cross-product matches the requester didn't ask for (e.g.
+    // fromIds[0] paired with toIds[3] when only fromIds[0]→toIds[0] was
+    // a real leg).
+    if (!wantedPairs.has(key)) continue;
     const list = byKey.get(key) ?? [];
     list.push(row.route_short_name);
     byKey.set(key, list);
