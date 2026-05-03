@@ -8,10 +8,14 @@ services:
     container_name: nativ-api
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${API_HOST_PORT:-3000}:3000"
     environment:
       PORT: 3000
-      DATABASE_URL: postgresql://nativ:${POSTGRES_PASSWORD}@postgres:5432/nativ
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: nativ
+      PGUSER: nativ
+      PGPASSWORD: ${POSTGRES_PASSWORD}
       MOTIS_URL: http://motis:8080
     networks:
       - nativ
