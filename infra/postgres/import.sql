@@ -18,5 +18,12 @@ SELECT service_id, sunday, monday, tuesday, wednesday, thursday, friday, saturda
        to_date(start_date, 'YYYYMMDD'), to_date(end_date, 'YYYYMMDD')
 FROM calendar_raw;
 
-COPY trips      FROM '/tmp/gtfs/trips.txt'      WITH (FORMAT csv, HEADER true);
+-- The MoT feed embeds literal ASCII " inside trip_headsign without CSV
+-- quoting (e.g. אוניברסיטת ת"א). Standard FORMAT csv interprets that as
+-- the start of a quoted field and swallows several following rows until
+-- the next stray ", corrupting ~4% of trip_headsign values. Setting QUOTE
+-- to a byte that never appears in real text disables quoting entirely so
+-- the bare " is treated as ordinary content. trips.txt is the only file
+-- in the feed that contains stray quotes — the others stay on defaults.
+COPY trips      FROM '/tmp/gtfs/trips.txt'      WITH (FORMAT csv, HEADER true, QUOTE E'\b');
 COPY stop_times FROM '/tmp/gtfs/stop_times.txt' WITH (FORMAT csv, HEADER true);
