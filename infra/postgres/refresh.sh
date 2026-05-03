@@ -65,4 +65,12 @@ if [ "$ACTIVE" != "t" ]; then
   log "WARNING: today's date is outside the calendar window — feed may be stale"
 fi
 
+# Synthesize parent_station + transfers.txt so MOTIS treats clustered
+# bus poles as one logical station (eliminates spurious double-transfer
+# itineraries like "66 → walk → 7 → walk → 347" where 13721 and 13722
+# are physically adjacent poles). The MoT feed never populates these.
+log "Enriching GTFS zip with synthetic parent_station + transfers.txt..."
+"${SCRIPT_DIR}/../gtfs-enrich/run.sh" "${DATA_DIR}/israel-public-transportation.zip" \
+  >> "$LOG" 2>&1
+
 log "=== Refresh complete ==="

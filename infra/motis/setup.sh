@@ -83,6 +83,15 @@ if [ ! -f "${DATA_DIR}/config.yml" ]; then
   log "Enabling osr_footpath for realistic walking transfers"
   sed_inplace 's/osr_footpath: false/osr_footpath: true/' "${DATA_DIR}/config.yml"
 
+  log "Enabling extend_missing_footpaths + use_osm_stop_coordinates"
+  # extend_missing_footpaths: synthesizes walk edges between nearby
+  # stops up to 100m (capped by motis #1525, Aug 2025). Pairs with our
+  # gtfs-enrich preprocessing to give MOTIS a richer transfer graph.
+  # use_osm_stop_coordinates: snap GTFS stop coords to OSM ways for
+  # better matching when MoT feed coords are slightly off-network.
+  sed_inplace 's/extend_missing_footpaths: false/extend_missing_footpaths: true/' "${DATA_DIR}/config.yml"
+  sed_inplace 's/use_osm_stop_coordinates: false/use_osm_stop_coordinates: true/' "${DATA_DIR}/config.yml"
+
   log "Adding server stanza for UI"
   cat >> "${DATA_DIR}/config.yml" <<EOF
 

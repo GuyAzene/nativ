@@ -9,21 +9,25 @@ type PlanRequest = {
   arriveBy?: boolean;
 };
 
-// MOTIS defaults to a single best journey (timetableView=false) over a
-// narrow window. That collapses the Pareto front to one point per
-// transfer count, dropping near-Pareto alternatives that share the same
-// shape but use different lines (e.g., 25→347 gets dropped when 90→347
-// is 7 min faster from a closer stop, even though 25 leaves 7 min
-// sooner). Switching to timetableView=true runs the full range-RAPTOR
-// sweep which keeps the depart-vs-arrive trade-off front intact, and a
-// 90 min window with 40 itineraries gives the sweep enough room to
-// surface line-distinct alternatives. (Per MOTIS openapi.yaml +
-// research synthesis: this is the closest server-side knob to OTP2's
-// relaxGeneralizedCostAtDestination, which MOTIS V1 doesn't expose.)
-const PLAN_NUM_ITINERARIES = 40;
-const PLAN_SEARCH_WINDOW_SECONDS = 5400; // 90 min
-const PLAN_MAX_PRE_TRANSIT_TIME = 900; // 15 min walk to first stop
-const PLAN_MAX_POST_TRANSIT_TIME = 900; // 15 min walk from last stop
+// MOTIS V1 has no McRAPTOR / generalized-cost relaxation knobs (issue
+// #635 in motis-project/motis), so we widen the Pareto front the only
+// way we can: bigger window, more itineraries, longer first/last-mile
+// budget. Values from the second research synthesis (TLR;DR: stay on
+// MOTIS, tune aggressively, fix data, build a sidecar enumerator).
+//
+//   timetableView=true       → range-RAPTOR sweep, keeps depart/arrive trade-off
+//   numItineraries=60        → larger keep set
+//   searchWindow=7200 (2h)   → enough room for time-distinct alternatives
+//   maxPreTransitTime=1200   → 1.2 km walks → wider boarding-stop catchment
+//   maxPostTransitTime=1200  → same on the dest side
+//   maxTransfers=2           → cap; with our parent_station fix collapsing
+//                              spurious intra-station hops, anything beyond
+//                              2 is junk
+const PLAN_NUM_ITINERARIES = 60;
+const PLAN_SEARCH_WINDOW_SECONDS = 7200;
+const PLAN_MAX_PRE_TRANSIT_TIME = 1200;
+const PLAN_MAX_POST_TRANSIT_TIME = 1200;
+const PLAN_MAX_TRANSFERS = 2;
 
 export async function motisPlan(req: PlanRequest): Promise<unknown> {
   const params = new URLSearchParams({
@@ -35,6 +39,7 @@ export async function motisPlan(req: PlanRequest): Promise<unknown> {
     searchWindow: String(PLAN_SEARCH_WINDOW_SECONDS),
     maxPreTransitTime: String(PLAN_MAX_PRE_TRANSIT_TIME),
     maxPostTransitTime: String(PLAN_MAX_POST_TRANSIT_TIME),
+    maxTransfers: String(PLAN_MAX_TRANSFERS),
     ...(req.arriveBy ? { arriveBy: "true" } : {}),
   });
 
