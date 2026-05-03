@@ -16,7 +16,13 @@
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Nativ uses your location to find nearby transit stops."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

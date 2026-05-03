@@ -1,135 +1,353 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
-  View,
-  Text,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
+  Text,
+  View,
 } from 'react-native';
 import Animated, {
-  useSharedValue,
   useAnimatedStyle,
+  useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import Svg, { Path, Circle, Rect } from 'react-native-svg';
+import Svg, { Circle, Path } from 'react-native-svg';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from 'convex/react';
 import { api } from '../../../convex/convex/_generated/api';
 import { authClient } from '@/lib/auth-client';
-import { colors, spacing, radii, typography } from '@/lib/design';
-import { Card } from '@/components/Card';
+import { colors, radii, spacing, typography } from '@/lib/design';
+import {
+  fetchNearbyStops,
+  fetchUpcoming,
+  minutesUntil,
+  type NearbyStop as ApiStop,
+  type UpcomingDeparture,
+} from '@/lib/api';
+import { useDeviceLocation } from '@/lib/location';
 import { Chevron } from '@/components/Chevron';
 import { LineBadge } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
-import { PulseDot } from '@/components/PulseDot';
 import { SectionHeader } from '@/components/SectionHeader';
 
-// ─── Fake data (Phase 4 mockup; wired to real API in a later phase) ──
+const STOPS_RADIUS_M = 500;
+const STOPS_LIMIT = 3;
+const ARRIVALS_PER_LINE = 3;
 
-type StopKind = 'bus' | 'rail' | 'lightRail';
-
-type Departure = {
+// One row per route_short_name, with up to N nearest minute counts.
+type DepartureGroup = {
   line: string;
-  dest: string;
-  min: number;
-  live: boolean;
-  note?: string;
+  headsign: string | null;
+  minutes: number[];
 };
 
-type StopData = {
-  id: string;
-  name: string;
-  kind: StopKind;
-  distance: string;
-  lines: string[];
-  alert: boolean;
-  departures: Departure[];
-};
+// MoT GTFS encodes headsigns as "city_station" (e.g. "תל אביב יפו_רכבת מרכז").
+// Some are just a station name with no city. Split on the first underscore
+// only — station segment may itself contain spaces or other characters.
+//
+// Defensive cleanup: a subset of rows in the live feed contain leaked
+// CSV row data (commas + \r\n + extra columns) inside trip_headsign, e.g.
+// "אוניברסיטת תא,1,125315,1\r\n16077,22664,...". Truncate at the first
+// comma or line break before parsing so the visible label stays clean.
+// The proper fix lives in infra/postgres/import.sql (CSV quoting), but
+// until then we render only the meaningful prefix.
+function cleanHeadsign(text: string): string {
+  const cutAt = text.search(/[,\r\n]/);
+  return (cutAt === -1 ? text : text.slice(0, cutAt)).trim();
+}
 
-const STOPS_DATA: StopData[] = [
-  {
-    id: 's1',
-    name: 'כיכר דיזנגוף/ריינס',
-    kind: 'bus',
-    distance: '120 m',
-    lines: ['61', '480', '249'],
-    alert: false,
-    departures: [
-      { line: '61', dest: 'תל אביב יפו · רכבת מרכז', min: 2, live: true },
-      { line: '61', dest: 'תל אביב יפו · רכבת מרכז', min: 8, live: true },
-      { line: '480', dest: 'ירושלים · תחנה מרכזית', min: 5, live: true, note: 'אחרון לפני הפסקת חצות' },
-      { line: '249', dest: 'בת ים · ירדן', min: 14, live: false },
-    ],
-  },
-  {
-    id: 's2',
-    name: 'דיזנגוף סנטר/דיזנגוף',
-    kind: 'lightRail',
-    distance: '320 m',
-    lines: ['LR1', '5'],
-    alert: false,
-    departures: [
-      { line: 'LR1', dest: 'פתח תקווה · קרית אריה', min: 3, live: true },
-      { line: '5', dest: 'חיפה · מרכז השמונה', min: 7, live: true },
-    ],
-  },
-  {
-    id: 's3',
-    name: 'ארלוזורוב/בלוך',
-    kind: 'bus',
-    distance: '480 m',
-    lines: ['480', '249'],
-    alert: true,
-    departures: [
-      { line: '480', dest: 'ירושלים · תחנה מרכזית', min: 4, live: true },
-      { line: '249', dest: 'בת ים · ירדן', min: 11, live: false, note: 'תדירות מופחתת' },
-    ],
-  },
-];
+function parseHeadsign(text: string | null | undefined): {
+  city: string | null;
+  station: string;
+} {
+  if (!text) return { city: null, station: '' };
+  const cleaned = cleanHeadsign(text);
+  const idx = cleaned.indexOf('_');
+  if (idx === -1) return { city: null, station: cleaned };
+  return {
+    city: cleaned.slice(0, idx).trim(),
+    station: cleaned.slice(idx + 1).trim(),
+  };
+}
+
+// Group sorted-asc departures by line; keep the headsign of the next
+// arrival as the group's display headsign.
+function groupByLine(deps: UpcomingDeparture[]): DepartureGroup[] {
+  const groups = new Map<string, DepartureGroup>();
+  for (const d of deps) {
+    const line = d.route_short_name;
+    if (!line) continue;
+    const min = minutesUntil(d.departure_time);
+    let group = groups.get(line);
+    if (!group) {
+      group = { line, headsign: d.trip_headsign, minutes: [] };
+      groups.set(line, group);
+    }
+    if (group.minutes.length < ARRIVALS_PER_LINE) {
+      group.minutes.push(min);
+    }
+  }
+  // Sort groups by their nearest arrival.
+  return Array.from(groups.values()).sort(
+    (a, b) => (a.minutes[0] ?? Infinity) - (b.minutes[0] ?? Infinity),
+  );
+}
 
 // ─── Screen ───────────────────────────────────────────────────────────
+
+type DeparturesEntry = 'loading' | 'error' | UpcomingDeparture[];
 
 export default function HomeTab() {
   const user = useQuery(api.auth.getCurrentUser);
   const displayName = user?.name ?? user?.email ?? 'there';
   const initial = (displayName[0] ?? '?').toUpperCase();
+  const insets = useSafeAreaInsets();
 
-  const [expandedStop, setExpandedStop] = useState<string | null>('s1');
+  const location = useDeviceLocation();
+
+  const [stops, setStops] = useState<ApiStop[] | null>(null);
+  const [stopsError, setStopsError] = useState<string | null>(null);
+  const [stopsRetryTick, setStopsRetryTick] = useState(0);
+
+  const [expandedStopId, setExpandedStopId] = useState<string | null>(null);
+  const [departuresByStopId, setDeparturesByStopId] = useState<
+    Record<string, DeparturesEntry>
+  >({});
+  // Tracks which stop IDs currently have an in-flight upcoming fetch, so
+  // rapid toggles don't kick off duplicates.
+  const inflightUpcomingRef = useRef<Set<string>>(new Set());
+
+  // Fetch nearby stops once we have coords. Re-runs on retry.
+  useEffect(() => {
+    if (location.status !== 'granted' || !location.coords) return;
+
+    let cancelled = false;
+    setStops(null);
+    setStopsError(null);
+
+    fetchNearbyStops(location.coords.lat, location.coords.lon, STOPS_RADIUS_M)
+      .then((result) => {
+        if (cancelled) return;
+        setStops(result.slice(0, STOPS_LIMIT));
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : 'Unknown error';
+        console.error('[stops] fetch failed:', err);
+        setStopsError(message);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [location.coords, location.status, stopsRetryTick]);
+
+  const loadUpcoming = useCallback((stopId: string) => {
+    if (inflightUpcomingRef.current.has(stopId)) return;
+    inflightUpcomingRef.current.add(stopId);
+    setDeparturesByStopId((prev) => ({ ...prev, [stopId]: 'loading' }));
+
+    fetchUpcoming(stopId)
+      .then((deps) => {
+        setDeparturesByStopId((prev) => ({ ...prev, [stopId]: deps }));
+      })
+      .catch((err: unknown) => {
+        console.error('[upcoming] fetch failed for', stopId, err);
+        setDeparturesByStopId((prev) => ({ ...prev, [stopId]: 'error' }));
+      })
+      .finally(() => {
+        inflightUpcomingRef.current.delete(stopId);
+      });
+  }, []);
+
+  const onToggleStop = useCallback(
+    (stopId: string) => {
+      const isExpanding = expandedStopId !== stopId;
+      setExpandedStopId(isExpanding ? stopId : null);
+      if (isExpanding && departuresByStopId[stopId] === undefined) {
+        loadUpcoming(stopId);
+      }
+    },
+    [expandedStopId, departuresByStopId, loadUpcoming],
+  );
+
+  // As soon as nearby stops arrive, fire upcoming for each so line badges
+  // and the "X lines" count appear on collapsed cards immediately. The
+  // dedupe ref inside loadUpcoming + the undefined check below keep this
+  // idempotent. departuresByStopId intentionally not in deps — we don't
+  // want to re-fire after every individual load completes.
+  useEffect(() => {
+    if (!stops) return;
+    for (const s of stops) {
+      if (departuresByStopId[s.stop_id] === undefined) {
+        loadUpcoming(s.stop_id);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stops, loadUpcoming]);
+
+  const retryStops = useCallback(() => {
+    setStopsRetryTick((t) => t + 1);
+  }, []);
+
+  const retryDepartures = useCallback(
+    (stopId: string) => {
+      setDeparturesByStopId((prev) => {
+        const next = { ...prev };
+        delete next[stopId];
+        return next;
+      });
+      loadUpcoming(stopId);
+    },
+    [loadUpcoming],
+  );
 
   return (
     <ScrollView
       style={styles.scroll}
-      contentContainerStyle={styles.scrollContent}
+      contentContainerStyle={[
+        styles.scrollContent,
+        { paddingTop: insets.top + spacing.sm },
+      ]}
       showsVerticalScrollIndicator={false}
     >
       <GreetingHeader name={displayName} initial={initial} />
       <SearchBar />
 
       <View style={styles.gap} />
-      <SectionHeader label="Saved" />
-      <SavedRoutes />
+      <SectionHeader label="Nearby" />
 
-      <View style={styles.gap} />
-      <ServiceAlertChip />
-
-      <View style={styles.gap} />
-      <SectionHeader
-        label="Nearby"
-        trailing={<Text style={styles.trailingMono}>Refresh</Text>}
-      />
       <View style={styles.stopsList}>
-        {STOPS_DATA.map((stop) => (
-          <NearbyStop
-            key={stop.id}
-            stop={stop}
-            expanded={expandedStop === stop.id}
-            onToggle={() =>
-              setExpandedStop(expandedStop === stop.id ? null : stop.id)
-            }
-          />
-        ))}
+        <NearbyContent
+          location={location}
+          stops={stops}
+          stopsError={stopsError}
+          onRetryStops={retryStops}
+          expandedStopId={expandedStopId}
+          onToggle={onToggleStop}
+          departuresByStopId={departuresByStopId}
+          onRetryDepartures={retryDepartures}
+        />
       </View>
     </ScrollView>
+  );
+}
+
+// ─── NearbyContent (state machine) ───────────────────────────────────
+
+function NearbyContent({
+  location,
+  stops,
+  stopsError,
+  onRetryStops,
+  expandedStopId,
+  onToggle,
+  departuresByStopId,
+  onRetryDepartures,
+}: {
+  location: ReturnType<typeof useDeviceLocation>;
+  stops: ApiStop[] | null;
+  stopsError: string | null;
+  onRetryStops: () => void;
+  expandedStopId: string | null;
+  onToggle: (id: string) => void;
+  departuresByStopId: Record<string, DeparturesEntry>;
+  onRetryDepartures: (id: string) => void;
+}) {
+  if (location.status === 'idle' || location.status === 'requesting') {
+    return <StatusMessage spinner label="Getting your location" />;
+  }
+
+  if (location.status === 'denied') {
+    const onPress = location.permanentlyDenied
+      ? () => Linking.openSettings()
+      : location.retry;
+    const buttonLabel = location.permanentlyDenied ? 'Open Settings' : 'Try again';
+    return (
+      <StatusMessage
+        label="Location access needed to find nearby stops"
+        actionLabel={buttonLabel}
+        onAction={onPress}
+      />
+    );
+  }
+
+  if (location.status === 'error') {
+    return (
+      <StatusMessage
+        label={location.error ?? "Couldn't get your location"}
+        actionLabel="Try again"
+        onAction={location.retry}
+      />
+    );
+  }
+
+  if (stopsError) {
+    return (
+      <StatusMessage
+        label="Couldn't load nearby stops"
+        actionLabel="Try again"
+        onAction={onRetryStops}
+      />
+    );
+  }
+
+  if (stops === null) {
+    return <StatusMessage spinner label="Finding nearby stops" />;
+  }
+
+  if (stops.length === 0) {
+    return (
+      <StatusMessage label="No transit stops nearby. Try moving to a different area." />
+    );
+  }
+
+  return (
+    <>
+      {stops.map((stop) => (
+        <NearbyStop
+          key={stop.stop_id}
+          stop={stop}
+          expanded={expandedStopId === stop.stop_id}
+          onToggle={() => onToggle(stop.stop_id)}
+          departures={departuresByStopId[stop.stop_id]}
+          onRetryDepartures={() => onRetryDepartures(stop.stop_id)}
+        />
+      ))}
+    </>
+  );
+}
+
+function StatusMessage({
+  label,
+  spinner,
+  actionLabel,
+  onAction,
+}: {
+  label: string;
+  spinner?: boolean;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <View style={styles.statusBox}>
+      {spinner && <ActivityIndicator color={colors.accent} />}
+      <Text style={styles.statusText}>{label}</Text>
+      {actionLabel && onAction && (
+        <Pressable
+          onPress={onAction}
+          style={({ pressed }) => [
+            styles.statusButton,
+            pressed && { opacity: 0.7 },
+          ]}
+        >
+          <Text style={styles.statusButtonText}>{actionLabel}</Text>
+        </Pressable>
+      )}
+    </View>
   );
 }
 
@@ -194,114 +412,61 @@ function SearchBar() {
   );
 }
 
-// ─── SavedRoutes ─────────────────────────────────────────────────────
-
-type SavedRoute = {
-  id: string;
-  label: string;
-  sub: string;
-  icon: 'home' | 'work';
-  eta: string;
-  etaUnit: string;
-  line: string;
-};
-
-const SAVED_ROUTES: SavedRoute[] = [
-  { id: 'home', label: 'Home', sub: 'via 61 · 18 min', icon: 'home', eta: '4', etaUnit: 'min', line: '61' },
-  { id: 'work', label: 'Work', sub: 'via 480', icon: 'work', eta: '12', etaUnit: 'min', line: '480' },
-];
-
-function SavedRoutes() {
-  return (
-    <View style={styles.savedGrid}>
-      {SAVED_ROUTES.map((it) => (
-        <Card
-          key={it.id}
-          padding={spacing.md}
-          style={styles.savedCard}
-          onPress={() => console.log('saved tapped:', it.id)}
-        >
-          <View style={styles.savedTop}>
-            <View style={styles.savedIconBox}>
-              {it.icon === 'home' ? (
-                <HomeIcon size={14} color={colors.text} />
-              ) : (
-                <WorkIcon size={14} color={colors.text} />
-              )}
-            </View>
-            <Text style={styles.savedLabel} numberOfLines={1}>
-              {it.label}
-            </Text>
-            <LineBadge id={it.line} size={18} />
-          </View>
-          <View>
-            <View style={styles.savedEtaRow}>
-              <Text style={styles.savedEta}>{it.eta}</Text>
-              <Text style={styles.savedEtaUnit}>{it.etaUnit}</Text>
-              <Text style={styles.savedLeaveNow}>leave now</Text>
-            </View>
-            <Text style={styles.savedSub}>{it.sub}</Text>
-          </View>
-        </Card>
-      ))}
-    </View>
-  );
-}
-
-// ─── ServiceAlertChip ───────────────────────────────────────────────
-
-function ServiceAlertChip() {
-  return (
-    <Pressable
-      onPress={() => console.log('alert tapped')}
-      style={({ pressed }) => [
-        styles.alertChip,
-        pressed && { opacity: 0.7 },
-      ]}
-    >
-      <View style={styles.alertDot} />
-      <Text style={styles.alertText}>
-        <Text style={styles.alertTextHi}>5 </Text>
-        running with delays · weekend works
-      </Text>
-      <Chevron size={12} />
-    </Pressable>
-  );
-}
-
 // ─── NearbyStop ─────────────────────────────────────────────────────
 
 function NearbyStop({
   stop,
   expanded,
   onToggle,
+  departures,
+  onRetryDepartures,
 }: {
-  stop: StopData;
+  stop: ApiStop;
   expanded: boolean;
   onToggle: () => void;
+  departures: DeparturesEntry | undefined;
+  onRetryDepartures: () => void;
 }) {
+  // Until we add a /lines endpoint, derive distinct lines for this stop
+  // from whatever departures we've already loaded. Empty before expansion.
+  const lines = useMemo(() => {
+    if (!Array.isArray(departures)) return [];
+    return Array.from(
+      new Set(
+        departures
+          .map((d) => d.route_short_name)
+          .filter((n): n is string => Boolean(n)),
+      ),
+    );
+  }, [departures]);
+
+  const distanceText = `${Math.round(Number(stop.distance_m))} m`;
+
   return (
     <View style={styles.stopCard}>
       <Pressable onPress={onToggle} style={styles.stopHeader}>
         <View style={styles.stopIconCircle}>
-          <ModeIcon kind={stop.kind} size={16} color={colors.text} />
+          <ModeIcon kind="bus" size={16} color={colors.text} />
         </View>
         <View style={styles.stopMain}>
           <View style={styles.stopNameRow}>
             <Text style={styles.stopName} numberOfLines={1}>
-              {stop.name}
+              {stop.stop_name}
             </Text>
-            {stop.alert && <View style={styles.stopAlertDot} />}
           </View>
           <View style={styles.stopMetaRow}>
-            <Text style={styles.stopMeta}>{stop.distance}</Text>
-            <Text style={[styles.stopMeta, { opacity: 0.5 }]}>·</Text>
-            <Text style={styles.stopMeta}>{stop.lines.length} lines</Text>
+            <Text style={styles.stopMeta}>{distanceText}</Text>
+            {lines.length > 0 && (
+              <>
+                <Text style={[styles.stopMeta, { opacity: 0.5 }]}>·</Text>
+                <Text style={styles.stopMeta}>{lines.length} lines</Text>
+              </>
+            )}
           </View>
         </View>
         <View style={styles.stopRight}>
           <View style={styles.stopBadges}>
-            {stop.lines.slice(0, 3).map((l) => (
+            {lines.slice(0, 3).map((l) => (
               <LineBadge key={l} id={l} size={20} />
             ))}
           </View>
@@ -311,22 +476,61 @@ function NearbyStop({
 
       {expanded && (
         <View style={styles.stopBody}>
-          {stop.departures.map((d, i) => (
-            <DepartureRow
-              key={i}
-              departure={d}
-              isLast={i === stop.departures.length - 1}
-            />
-          ))}
-          <Pressable
-            onPress={() => console.log('all departures:', stop.id)}
-            style={styles.allDeparturesBtn}
-          >
-            <Text style={styles.allDeparturesText}>All departures →</Text>
-          </Pressable>
+          <DeparturesList
+            departures={departures}
+            onRetry={onRetryDepartures}
+          />
         </View>
       )}
     </View>
+  );
+}
+
+function DeparturesList({
+  departures,
+  onRetry,
+}: {
+  departures: DeparturesEntry | undefined;
+  onRetry: () => void;
+}) {
+  if (departures === undefined || departures === 'loading') {
+    return (
+      <View style={styles.departuresLoading}>
+        <ActivityIndicator color={colors.textDim} />
+      </View>
+    );
+  }
+
+  if (departures === 'error') {
+    return (
+      <Pressable onPress={onRetry} style={styles.departuresError}>
+        <Text style={styles.departuresErrorText}>
+          Couldn&apos;t load departures · Tap to retry
+        </Text>
+      </Pressable>
+    );
+  }
+
+  if (departures.length === 0) {
+    return (
+      <View style={styles.departuresLoading}>
+        <Text style={styles.statusText}>No upcoming departures</Text>
+      </View>
+    );
+  }
+
+  const groups = groupByLine(departures);
+
+  return (
+    <>
+      {groups.map((g, i) => (
+        <DepartureRow
+          key={g.line}
+          group={g}
+          isLast={i === groups.length - 1}
+        />
+      ))}
+    </>
   );
 }
 
@@ -349,70 +553,71 @@ function RotatingChevron({ expanded }: { expanded: boolean }) {
 }
 
 function DepartureRow({
-  departure,
+  group,
   isLast,
 }: {
-  departure: Departure;
+  group: DepartureGroup;
   isLast: boolean;
 }) {
-  const { line, dest, min, live, note } = departure;
-  const isNow = min === 0;
+  const { city, station } = parseHeadsign(group.headsign);
+  const [first, ...rest] = group.minutes;
+  const isNow = first === 0;
 
   return (
     <View style={[styles.departureRow, !isLast && styles.departureRowDivider]}>
-      <LineBadge id={line} size={22} />
+      <LineBadge id={group.line} size={22} />
+
+      {/* Destination column. Reserves the same vertical room whether we
+          render two stacked lines (city + station) or one centered line. */}
       <View style={styles.departureMain}>
-        <Text style={styles.departureDest} numberOfLines={1}>
-          {dest}
-        </Text>
-        {note && <Text style={styles.departureNote}>{note}</Text>}
+        {city ? (
+          <>
+            <Text style={styles.departureCity} numberOfLines={1}>
+              {city}
+            </Text>
+            <Text style={styles.departureStation} numberOfLines={1}>
+              {station}
+            </Text>
+          </>
+        ) : (
+          <Text style={styles.departureStationOnly} numberOfLines={1}>
+            {station}
+          </Text>
+        )}
       </View>
+
+      {/* ETA cluster: nearest big, next two small trailing. */}
       <View style={styles.departureEta}>
-        {live && <PulseDot color={colors.ok} />}
-        <Text
-          style={[
-            styles.departureMin,
-            { color: isNow ? colors.accent : colors.text },
-            live && { marginLeft: 6 },
-          ]}
-        >
-          {isNow ? 'now' : min}
-        </Text>
-        {!isNow && <Text style={styles.departureMinUnit}>min</Text>}
+        <View style={styles.departureEtaPrimary}>
+          <Text
+            style={[
+              styles.departureMin,
+              { color: isNow ? colors.accent : colors.text },
+            ]}
+          >
+            {isNow ? 'now' : first}
+          </Text>
+          {!isNow && first !== undefined && (
+            <Text style={styles.departureMinUnit}>min</Text>
+          )}
+        </View>
+        {rest.length > 0 && (
+          <Text style={styles.departureEtaTrail} numberOfLines={1}>
+            {rest.join(' · ')}
+          </Text>
+        )}
       </View>
     </View>
   );
 }
 
-// ─── Inline icons used only on this screen ──────────────────────────
+// ─── Inline icons ───────────────────────────────────────────────────
 
 function SearchIcon({ size, color }: { size: number; color: string }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
       <Circle cx="7" cy="7" r="4.5" stroke={color} strokeWidth={1.6} />
       <Path d="M10.5 10.5 L14 14" stroke={color} strokeWidth={1.6} strokeLinecap="round" />
-    </Svg>
-  );
-}
-
-function HomeIcon({ size, color }: { size: number; color: string }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-      <Path
-        d="M2.5 7 L8 2.5 L13.5 7 V13.5 H2.5 Z"
-        stroke={color}
-        strokeWidth={1.5}
-        strokeLinejoin="round"
-      />
-    </Svg>
-  );
-}
-
-function WorkIcon({ size, color }: { size: number; color: string }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-      <Rect x="2" y="5" width="12" height="9" rx="1" stroke={color} strokeWidth={1.5} />
-      <Path d="M6 5 V3 H10 V5" stroke={color} strokeWidth={1.5} />
     </Svg>
   );
 }
@@ -425,7 +630,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg,
   },
   scrollContent: {
-    paddingTop: spacing.md,
     paddingBottom: spacing.xxl,
   },
   gap: {
@@ -497,95 +701,28 @@ const styles = StyleSheet.create({
     color: colors.textDim,
   },
 
-  // Section trailing
-  trailingMono: {
-    ...typography.tiny,
-    fontFamily: typography.fontFamily.mono,
-    color: colors.textMute,
-  },
-
-  // Saved
-  savedGrid: {
-    paddingHorizontal: spacing.xl,
-    flexDirection: 'row',
-    gap: 10,
-  },
-  savedCard: {
-    flex: 1,
-    gap: spacing.sm,
-  },
-  savedTop: {
-    flexDirection: 'row',
+  // Status / empty / error
+  statusBox: {
+    paddingVertical: spacing.xxl,
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: spacing.md,
   },
-  savedIconBox: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  savedLabel: {
-    ...typography.bodyEmphasis,
-    fontSize: 14,
-    color: colors.text,
-    flexShrink: 1,
-  },
-  savedEtaRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 4,
-  },
-  savedEta: {
-    ...typography.monoLarge,
-    color: colors.text,
-  },
-  savedEtaUnit: {
-    ...typography.tiny,
-    fontSize: 12,
+  statusText: {
+    ...typography.caption,
     color: colors.textDim,
+    textAlign: 'center',
+    paddingHorizontal: spacing.xl,
   },
-  savedLeaveNow: {
-    marginLeft: 'auto',
-    ...typography.tiny,
-    color: colors.textMute,
-  },
-  savedSub: {
-    ...typography.tiny,
-    color: colors.textMute,
-    marginTop: 2,
-  },
-
-  // Service alert
-  alertChip: {
-    marginHorizontal: spacing.xl,
-    paddingVertical: 10,
-    paddingHorizontal: spacing.md,
-    backgroundColor: 'rgba(234,179,8,0.07)',
-    borderWidth: 1,
-    borderColor: 'rgba(234,179,8,0.20)',
+  statusButton: {
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.lg,
     borderRadius: radii.sm,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+    backgroundColor: colors.accentDim,
   },
-  alertDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.warn,
-  },
-  alertText: {
-    ...typography.tiny,
-    fontSize: 12,
-    color: colors.text,
-    flex: 1,
-  },
-  alertTextHi: {
-    color: colors.warn,
-    fontWeight: '600',
+  statusButtonText: {
+    ...typography.bodyEmphasis,
+    fontSize: 13,
+    color: colors.accent,
   },
 
   // Nearby stops
@@ -629,12 +766,6 @@ const styles = StyleSheet.create({
     color: colors.text,
     flexShrink: 1,
   },
-  stopAlertDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
-    backgroundColor: colors.warn,
-  },
   stopMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -666,6 +797,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.md,
     paddingVertical: 10,
+    // Tall enough to hold a stacked city+station; one-line stations center
+    // vertically inside this same height so all rows match.
+    minHeight: 56,
   },
   departureRowDivider: {
     borderBottomWidth: 1,
@@ -674,41 +808,59 @@ const styles = StyleSheet.create({
   departureMain: {
     flex: 1,
     minWidth: 0,
+    justifyContent: 'center',
   },
-  departureDest: {
-    ...typography.caption,
-    fontSize: 13,
-    fontWeight: '500',
+  departureCity: {
+    ...typography.tiny,
+    fontSize: 11,
+    color: colors.textDim,
+    marginBottom: 1,
+  },
+  departureStation: {
+    ...typography.bodyEmphasis,
+    fontSize: 14,
     color: colors.text,
   },
-  departureNote: {
-    ...typography.tiny,
-    fontSize: 10.5,
-    color: colors.textMute,
-    marginTop: 1,
+  departureStationOnly: {
+    ...typography.bodyEmphasis,
+    fontSize: 14,
+    color: colors.text,
   },
   departureEta: {
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    minWidth: 64,
+  },
+  departureEtaPrimary: {
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: 3,
   },
   departureMin: {
-    ...typography.monoMedium,
+    ...typography.monoLarge,
+    fontSize: 22,
   },
   departureMinUnit: {
     ...typography.tiny,
-    fontSize: 10.5,
+    fontSize: 11,
     color: colors.textDim,
   },
-  allDeparturesBtn: {
-    width: '100%',
-    marginTop: 4,
-    paddingVertical: 8,
+  departureEtaTrail: {
+    ...typography.monoSmall,
+    fontSize: 11,
+    color: colors.textMute,
+    marginTop: 2,
+  },
+  departuresLoading: {
+    paddingVertical: spacing.xl,
     alignItems: 'center',
   },
-  allDeparturesText: {
-    ...typography.bodyEmphasis,
-    fontSize: 12,
-    color: colors.accent,
+  departuresError: {
+    paddingVertical: spacing.lg,
+    alignItems: 'center',
+  },
+  departuresErrorText: {
+    ...typography.caption,
+    color: colors.warn,
   },
 });
