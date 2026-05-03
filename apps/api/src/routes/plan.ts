@@ -100,8 +100,8 @@ async function fetchAlternateLines(
     JOIN trips t ON t.trip_id = st1.trip_id
       AND t.service_id IN (SELECT service_id FROM active_services)
     JOIN routes r ON r.route_id = t.route_id
-    WHERE st1.stop_id = ANY(${fromIds})
-      AND st2.stop_id = ANY(${toIds})
+    WHERE st1.stop_id IN ${sql(fromIds)}
+      AND st2.stop_id IN ${sql(toIds)}
       AND r.route_short_name IS NOT NULL
   `) as Array<{
     from_stop: string;
