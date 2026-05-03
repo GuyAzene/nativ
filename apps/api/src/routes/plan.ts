@@ -368,6 +368,11 @@ async function fetchIntermediateStops(
     toId: string;
     line: string;
     depHms: string;
+    // Target seconds since midnight of the SERVICE DAY identified by
+    // `date`. For legs falling into rolling-tomorrow (e.g. requested
+    // at 23:50 with a leg at 00:30), caller adds 86400 so a HH≥24
+    // entry in today's service matches.
+    targetSec: number;
   }>,
   date: string,
 ): Promise<Map<string, IntermediateStop[]>> {
@@ -377,11 +382,25 @@ async function fetchIntermediateStops(
   const toIds = Array.from(new Set(legs.map((l) => l.toId)));
   const lines = Array.from(new Set(legs.map((l) => l.line)));
 
+  // Also pull yesterday's service trips with HH≥24 — those are physically
+  // early-morning trips that, in our requested-date frame, normalize to
+  // dep_sec - 86400 (so a Sunday "24:07:59" trip becomes 479 sec, which
+  // matches a Monday 00:07 leg with target 420).
   const candidates = (await sql`
-    WITH active_services AS (
+    WITH active_today AS (
       SELECT service_id FROM calendar
       WHERE ${date}::date BETWEEN start_date AND end_date
         AND CASE EXTRACT(DOW FROM ${date}::date)::int
+              WHEN 0 THEN sunday WHEN 1 THEN monday WHEN 2 THEN tuesday
+              WHEN 3 THEN wednesday WHEN 4 THEN thursday
+              WHEN 5 THEN friday WHEN 6 THEN saturday
+            END = 1
+    ),
+    active_yesterday AS (
+      SELECT service_id FROM calendar
+      WHERE (${date}::date - INTERVAL '1 day')::date
+              BETWEEN start_date AND end_date
+        AND CASE EXTRACT(DOW FROM (${date}::date - INTERVAL '1 day')::date)::int
               WHEN 0 THEN sunday WHEN 1 THEN monday WHEN 2 THEN tuesday
               WHEN 3 THEN wednesday WHEN 4 THEN thursday
               WHEN 5 THEN friday WHEN 6 THEN saturday
@@ -394,16 +413,29 @@ async function fetchIntermediateStops(
       st2.stop_id AS to_stop,
       st2.stop_sequence AS to_seq,
       r.route_short_name,
-      (
-        SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
-        + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
-        + SPLIT_PART(st1.departure_time, ':', 3)::int
-      ) AS dep_sec
+      CASE
+        WHEN t.service_id IN (SELECT service_id FROM active_today) THEN (
+          SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
+          + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
+          + SPLIT_PART(st1.departure_time, ':', 3)::int
+        )
+        ELSE (
+          SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
+          + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
+          + SPLIT_PART(st1.departure_time, ':', 3)::int
+        ) - 86400
+      END AS dep_sec
     FROM stop_times st1
     JOIN stop_times st2 ON st2.trip_id = st1.trip_id
       AND st2.stop_sequence > st1.stop_sequence
     JOIN trips t ON t.trip_id = st1.trip_id
-      AND t.service_id IN (SELECT service_id FROM active_services)
+      AND (
+        t.service_id IN (SELECT service_id FROM active_today)
+        OR (
+          t.service_id IN (SELECT service_id FROM active_yesterday)
+          AND SPLIT_PART(st1.departure_time, ':', 1)::int >= 24
+        )
+      )
     JOIN routes r ON r.route_id = t.route_id
     WHERE st1.stop_id IN ${sql(fromIds)}
       AND st2.stop_id IN ${sql(toIds)}
@@ -426,7 +458,6 @@ async function fetchIntermediateStops(
   };
   const picks: Pick[] = [];
   for (const leg of legs) {
-    const targetSec = hmsToSeconds(leg.depHms);
     let best: (typeof candidates)[number] | null = null;
     let bestDelta = Infinity;
     for (const c of candidates) {
@@ -437,7 +468,7 @@ async function fetchIntermediateStops(
       ) {
         continue;
       }
-      const delta = Math.abs(c.dep_sec - targetSec);
+      const delta = Math.abs(c.dep_sec - leg.targetSec);
       if (delta < bestDelta) {
         bestDelta = delta;
         best = c;
@@ -978,6 +1009,7 @@ app.post("/", async (c) => {
     toId: string;
     line: string;
     depHms: string;
+    targetSec: number;
   }> = [];
   const seenStopLookups = new Set<string>();
   for (const it of itineraries) {
@@ -986,7 +1018,15 @@ app.post("/", async (c) => {
       if (!leg.from.stop_id || !leg.to.stop_id || !leg.route_short_name) {
         continue;
       }
+      const legDate = dateInJerusalem(leg.start_time);
       const depHms = timeInJerusalem(leg.start_time);
+      // Express the leg's dep as seconds since midnight of the
+      // requested service day. Legs whose calendar date is the day
+      // AFTER the requested date are "rolling tomorrow" (e.g. user
+      // queries at 23:50, leg leaves at 00:30) and should match
+      // today's-service trips encoded as HH≥24.
+      let targetSec = hmsToSeconds(depHms);
+      if (legDate > requestedDate) targetSec += 86400;
       const key = `${leg.from.stop_id}|${leg.to.stop_id}|${leg.route_short_name}|${depHms}`;
       if (seenStopLookups.has(key)) continue;
       seenStopLookups.add(key);
@@ -995,6 +1035,7 @@ app.post("/", async (c) => {
         toId: leg.to.stop_id,
         line: leg.route_short_name,
         depHms,
+        targetSec,
       });
     }
   }
