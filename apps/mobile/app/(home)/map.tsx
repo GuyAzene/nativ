@@ -50,40 +50,6 @@ const INITIAL_LAT_DELTA = 0.009;
 const INITIAL_LON_DELTA = 0.005;
 
 
-// Pan boundaries: Israel + West Bank + Gaza + Golan Heights, with a
-// small breathing margin. We clamp manually in onRegionChangeComplete
-// because setMapBoundaries() isn't bridged by the react-native-maps
-// build that Expo Go ships with.
-const PAN_BOUNDS_NE = { latitude: 33.45, longitude: 36.0 };
-const PAN_BOUNDS_SW = { latitude: 29.4, longitude: 34.2 };
-
-// ~100m tolerance so a snap-back animation that lands at, say,
-// 33.4500003 (after rounding) doesn't trigger an immediate re-snap and
-// trap the user at the boundary.
-const BOUNDS_TOLERANCE = 0.001;
-
-function isOutsideBounds(region: Region): boolean {
-  return (
-    region.latitude < PAN_BOUNDS_SW.latitude - BOUNDS_TOLERANCE ||
-    region.latitude > PAN_BOUNDS_NE.latitude + BOUNDS_TOLERANCE ||
-    region.longitude < PAN_BOUNDS_SW.longitude - BOUNDS_TOLERANCE ||
-    region.longitude > PAN_BOUNDS_NE.longitude + BOUNDS_TOLERANCE
-  );
-}
-
-function clampToBounds(region: Region): Region {
-  return {
-    ...region,
-    latitude: Math.min(
-      PAN_BOUNDS_NE.latitude,
-      Math.max(PAN_BOUNDS_SW.latitude, region.latitude),
-    ),
-    longitude: Math.min(
-      PAN_BOUNDS_NE.longitude,
-      Math.max(PAN_BOUNDS_SW.longitude, region.longitude),
-    ),
-  };
-}
 
 // Equirectangular distance in meters. Accurate enough at non-polar
 // latitudes for sub-km checks.
@@ -210,13 +176,6 @@ export default function MapTab() {
 
   const onRegionChangeComplete = useCallback(
     (region: Region) => {
-      // Snap back if the user dragged outside the country box. The
-      // animation triggers another onRegionChangeComplete with the
-      // clamped region, which then proceeds normally.
-      if (isOutsideBounds(region) && mapRef.current) {
-        mapRef.current.animateToRegion(clampToBounds(region), 200);
-        return;
-      }
       if (debounceRef.current) clearTimeout(debounceRef.current);
       debounceRef.current = setTimeout(() => {
         performFetch(region);
@@ -298,10 +257,6 @@ export default function MapTab() {
         showsTraffic={false}
         showsIndoors={false}
         showsCompass={false}
-        // Cap how far the user can zoom out. Country/region scale is
-        // about as wide as is useful for transit; deeper zoom-out was
-        // crashing Apple Maps' tile renderer.
-        minZoomLevel={8}
         onMapReady={onMapReady}
         onRegionChangeComplete={onRegionChangeComplete}
       >
