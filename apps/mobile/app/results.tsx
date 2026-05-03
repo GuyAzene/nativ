@@ -344,6 +344,40 @@ function diversityFilter(
   return kept;
 }
 
+function itineraryHasRail(it: Itinerary): boolean {
+  for (const leg of it.legs) {
+    const m = leg.mode.toUpperCase();
+    if (
+      m === 'RAIL' ||
+      m === 'REGIONAL_RAIL' ||
+      m === 'TRAIN' ||
+      m === 'SUBWAY'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// MOTIS V1's Pareto front prunes on (arrival, transfers, dep_time) only —
+// no McRAPTOR / generalized cost. For OD pairs where a direct bus is
+// strictly faster, the rail option is dominated and never makes it past
+// our score-sorted top-N. Force-include the best-scoring rail option
+// from the post-sort set so a train suggestion always shows when one
+// exists for the requested time, even if every direct bus is faster.
+function ensureRailInVisible(
+  visible: AggregatedItinerary[],
+  sorted: AggregatedItinerary[],
+): AggregatedItinerary[] {
+  if (visible.some((c) => itineraryHasRail(c.representative))) return visible;
+  const railOption = sorted.find((c) => itineraryHasRail(c.representative));
+  if (!railOption) return visible;
+  // Append rather than replace — gives the user the original best-N
+  // ordering plus the rail card at the bottom. They can still pick
+  // the fastest bus if they want.
+  return [...visible, railOption];
+}
+
 type ParsedParams = {
   from: { lat: number; lon: number; label: string };
   to: { lat: number; lon: number; label: string };
@@ -371,13 +405,15 @@ export default function ResultsScreen() {
   const abortRef = useRef<AbortController | null>(null);
 
   // Pipeline: aggregate (filter + group + lines) → sort by mode →
-  // diversity filter → take top N. Labels are computed against the
-  // visible set so they reflect what the user actually sees.
+  // diversity filter → take top N → guarantee a rail option survives.
+  // Labels are computed against the visible set so they reflect what
+  // the user actually sees.
   const visibleCards = useMemo(() => {
     if (!itineraries) return [];
     const grouped = aggregate(itineraries, raw.time);
     const sorted = sortByMode(grouped, sortMode);
-    return diversityFilter(sorted, MAX_VISIBLE_CARDS);
+    const top = diversityFilter(sorted, MAX_VISIBLE_CARDS);
+    return ensureRailInVisible(top, sorted);
   }, [itineraries, raw.time, sortMode]);
 
   const cardLabels = useMemo(
@@ -598,6 +634,7 @@ function ItineraryCard({
       : itinerary.transfers === 1
       ? '1 transfer'
       : `${itinerary.transfers} transfers`;
+  const includesRail = itineraryHasRail(itinerary);
 
   return (
     <Pressable
@@ -607,21 +644,31 @@ function ItineraryCard({
         pressed && { backgroundColor: colors.panelHi },
       ]}
     >
-      {label && (
-        <View
-          style={[
-            styles.cardBadge,
-            label === 'RECOMMENDED' && styles.cardBadgeRecommended,
-          ]}
-        >
-          <Text
-            style={[
-              styles.cardBadgeText,
-              label === 'RECOMMENDED' && styles.cardBadgeTextRecommended,
-            ]}
-          >
-            {LABEL_TEXT[label]}
-          </Text>
+      {(label || includesRail) && (
+        <View style={styles.cardBadgeRow}>
+          {label && (
+            <View
+              style={[
+                styles.cardBadge,
+                label === 'RECOMMENDED' && styles.cardBadgeRecommended,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.cardBadgeText,
+                  label === 'RECOMMENDED' && styles.cardBadgeTextRecommended,
+                ]}
+              >
+                {LABEL_TEXT[label]}
+              </Text>
+            </View>
+          )}
+          {includesRail && (
+            <View style={styles.cardBadgeTrain}>
+              <ModeIcon kind="rail" size={12} color="#0a0a0a" />
+              <Text style={styles.cardBadgeTrainText}>Train</Text>
+            </View>
+          )}
         </View>
       )}
       <View style={styles.cardTop}>
@@ -885,6 +932,12 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     gap: spacing.md,
   },
+  cardBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    flexWrap: 'wrap',
+  },
   cardBadge: {
     alignSelf: 'flex-start',
     paddingVertical: 3,
@@ -893,6 +946,23 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg,
     borderWidth: 1,
     borderColor: colors.borderHi,
+  },
+  cardBadgeTrain: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 3,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.sm,
+    backgroundColor: '#3d8bff',
+  },
+  cardBadgeTrainText: {
+    color: '#0a0a0a',
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    includeFontPadding: false,
   },
   cardBadgeRecommended: {
     backgroundColor: colors.accent,
