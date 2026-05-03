@@ -23,13 +23,13 @@ import { LineBadge } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
 import { LINE_COLORS } from '@/lib/design';
 
-// Cap how many distinct itinerary shapes we display. MOTIS frequently
-// returns 15-20 raw itineraries spanning 2-3 hours of departures; after
-// aggregation that's still 8-12 cards, mostly variants the user
-// doesn't care about. Seven leaves room for both fastest-bus and
-// next-train shapes — five was edging trains out for inter-city OD
-// pairs where the fastest is always a direct bus.
-const MAX_VISIBLE_CARDS = 7;
+// Cap how many distinct itinerary shapes we display. With server-side
+// bus→train synthesis, inter-city queries can produce 8-12 distinct
+// shapes (multiple bus lines × multiple trains). Showing 10 lets the
+// user see their local bus → train option even when other bus lines
+// reach the platform with shorter walks and would otherwise rank
+// higher in score-based sort.
+const MAX_VISIBLE_CARDS = 10;
 
 // Drop any itinerary that departs more than this far past the requested
 // time (or "now" if no time was set). 60 min covers ~one full headway
@@ -362,20 +362,49 @@ function itineraryHasRail(it: Itinerary): boolean {
 // MOTIS V1's Pareto front prunes on (arrival, transfers, dep_time) only —
 // no McRAPTOR / generalized cost. For OD pairs where a direct bus is
 // strictly faster, the rail option is dominated and never makes it past
-// our score-sorted top-N. Force-include the best-scoring rail option
-// from the post-sort set so a train suggestion always shows when one
-// exists for the requested time, even if every direct bus is faster.
+// our score-sorted top-N. We also synthesise additional bus→train
+// options server-side (see synthesizeAlternateBusToTrain), but those
+// can rank below other train options when their walk time is longer.
+// Result: the user's local bus (55/61 with a 9-min walk to the
+// platform) gets edged out by 277/126/etc with 4-min walks.
+//
+// This guard ensures EVERY DISTINCT FIRST-BUS-LINE with a rail option
+// gets at least one card in the visible set. So if both 61→train and
+// 277→train exist, both render — the user can pick "their" line.
+function firstTransitLine(it: Itinerary): string | null {
+  const t = it.legs.find((l) => l.mode.toUpperCase() !== 'WALK');
+  return t?.route_short_name ?? null;
+}
 function ensureRailInVisible(
   visible: AggregatedItinerary[],
   sorted: AggregatedItinerary[],
 ): AggregatedItinerary[] {
-  if (visible.some((c) => itineraryHasRail(c.representative))) return visible;
-  const railOption = sorted.find((c) => itineraryHasRail(c.representative));
-  if (!railOption) return visible;
-  // Append rather than replace — gives the user the original best-N
-  // ordering plus the rail card at the bottom. They can still pick
-  // the fastest bus if they want.
-  return [...visible, railOption];
+  const visibleSigs = new Set(
+    visible.map((c) => itinerarySignature(c.representative)),
+  );
+  const visibleRailLines = new Set<string>();
+  for (const c of visible) {
+    if (!itineraryHasRail(c.representative)) continue;
+    const line = firstTransitLine(c.representative);
+    if (line) visibleRailLines.add(line);
+  }
+  const result = [...visible];
+  // Hard cap on additions so a wildly diverse city doesn't blow out
+  // the list; in practice we expect 1-3 extras max.
+  const ADDITION_CAP = 4;
+  let added = 0;
+  for (const cand of sorted) {
+    if (added >= ADDITION_CAP) break;
+    if (visibleSigs.has(itinerarySignature(cand.representative))) continue;
+    if (!itineraryHasRail(cand.representative)) continue;
+    const line = firstTransitLine(cand.representative);
+    if (!line || visibleRailLines.has(line)) continue;
+    visibleRailLines.add(line);
+    visibleSigs.add(itinerarySignature(cand.representative));
+    result.push(cand);
+    added++;
+  }
+  return result;
 }
 
 type ParsedParams = {
