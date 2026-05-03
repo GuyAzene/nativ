@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "Nativ",
+    "slug": "nativ",
+    "scheme": "nativ",
+    "version": "0.0.1",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "app.nativ.mobile"
+    },
+    "android": {
+      "package": "app.nativ.mobile"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
