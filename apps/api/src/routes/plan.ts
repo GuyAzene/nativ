@@ -701,7 +701,13 @@ app.post("/", async (c) => {
         walkSec += it.legs[i].duration_seconds;
       }
     }
-    const earliestArrivalMs = requestedMs + walkSec * 1000;
+    // Add a 60s buffer on top of the raw walk time. A 7-min walk to the
+    // stop with a bus departing 13 seconds after that walk's nominal end
+    // is practically impossible to make — the user has no margin for
+    // signal phases or pace variation. Pad the threshold so we only
+    // surface buses that are catchable with realistic walking.
+    const earliestArrivalMs =
+      requestedMs + walkSec * 1000 + 60 * 1000;
     const afterHms = timeInJerusalem(
       new Date(earliestArrivalMs).toISOString(),
     );
