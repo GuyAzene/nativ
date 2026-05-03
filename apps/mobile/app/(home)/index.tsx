@@ -4,6 +4,7 @@ import {
   Alert,
   Linking,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -41,6 +42,7 @@ const ARRIVALS_PER_LINE = 3;
 type DepartureGroup = {
   line: string;
   headsign: string | null;
+  routeLongName: string | null;
   minutes: number[];
 };
 
@@ -59,18 +61,73 @@ function cleanHeadsign(text: string): string {
   return (cutAt === -1 ? text : text.slice(0, cutAt)).trim();
 }
 
-function parseHeadsign(text: string | null | undefined): {
-  city: string | null;
-  station: string;
-} {
+// route_long_name format: "originStation-originCity<->destStation-destCity-variant"
+// Variant suffix is digits with an optional trailing # or Hebrew letter
+// (e.g. "20", "1#", "2ך"). Cities never contain hyphens; stations do.
+function parseRouteLongNameSide(
+  side: string,
+): { station: string; city: string } | null {
+  const parts = side.split('-');
+  if (parts.length < 2) return null;
+  const last = parts[parts.length - 1];
+  const looksLikeVariant = /^\d+[#ךא-תa-z]?$/i.test(last);
+  if (looksLikeVariant && parts.length >= 3) {
+    return {
+      station: parts.slice(0, -2).join('-').trim(),
+      city: parts[parts.length - 2].trim(),
+    };
+  }
+  return {
+    station: parts.slice(0, -1).join('-').trim(),
+    city: parts[parts.length - 1].trim(),
+  };
+}
+
+// When trip_headsign omits the city prefix, recover it from
+// route_long_name by matching the headsign's station words against each
+// endpoint's station; the side with the most shared 3+ char tokens is
+// the destination. Returns null when the match is too weak.
+function inferCityFromRouteLongName(
+  headsignStation: string,
+  routeLongName: string,
+): string | null {
+  const sides = routeLongName.split('<->');
+  if (sides.length !== 2) return null;
+
+  const tokens = headsignStation.split(/\s+/).filter((t) => t.length >= 3);
+  if (tokens.length === 0) return null;
+
+  let best: { city: string; score: number } | null = null;
+  for (const side of sides) {
+    const parsed = parseRouteLongNameSide(side);
+    if (!parsed) continue;
+    let score = 0;
+    for (const t of tokens) if (parsed.station.includes(t)) score++;
+    if (score > 0 && (!best || score > best.score)) {
+      best = { city: parsed.city, score };
+    }
+  }
+  return best?.city ?? null;
+}
+
+function parseHeadsign(
+  text: string | null | undefined,
+  routeLongName?: string | null,
+): { city: string | null; station: string } {
   if (!text) return { city: null, station: '' };
   const cleaned = cleanHeadsign(text);
   const idx = cleaned.indexOf('_');
-  if (idx === -1) return { city: null, station: cleaned };
-  return {
-    city: cleaned.slice(0, idx).trim(),
-    station: cleaned.slice(idx + 1).trim(),
-  };
+  if (idx !== -1) {
+    return {
+      city: cleaned.slice(0, idx).trim(),
+      station: cleaned.slice(idx + 1).trim(),
+    };
+  }
+  // No "_" in headsign — try inferring the city from route_long_name.
+  const inferred = routeLongName
+    ? inferCityFromRouteLongName(cleaned, routeLongName)
+    : null;
+  return { city: inferred, station: cleaned };
 }
 
 // Group sorted-asc departures by line; keep the headsign of the next
@@ -83,7 +140,12 @@ function groupByLine(deps: UpcomingDeparture[]): DepartureGroup[] {
     const min = minutesUntil(d.departure_time);
     let group = groups.get(line);
     if (!group) {
-      group = { line, headsign: d.trip_headsign, minutes: [] };
+      group = {
+        line,
+        headsign: d.trip_headsign,
+        routeLongName: d.route_long_name,
+        minutes: [],
+      };
       groups.set(line, group);
     }
     if (group.minutes.length < ARRIVALS_PER_LINE) {
@@ -145,10 +207,15 @@ export default function HomeTab() {
     };
   }, [location.coords, location.status, stopsRetryTick]);
 
-  const loadUpcoming = useCallback((stopId: string) => {
+  // `silent`: skip the 'loading' transition and don't blow away cached
+  // data on failure. Used by the 60s background refresh while a stop is
+  // expanded, so the user keeps reading the existing rows uninterrupted.
+  const loadUpcoming = useCallback((stopId: string, silent = false) => {
     if (inflightUpcomingRef.current.has(stopId)) return;
     inflightUpcomingRef.current.add(stopId);
-    setDeparturesByStopId((prev) => ({ ...prev, [stopId]: 'loading' }));
+    if (!silent) {
+      setDeparturesByStopId((prev) => ({ ...prev, [stopId]: 'loading' }));
+    }
 
     fetchUpcoming(stopId)
       .then((deps) => {
@@ -156,7 +223,9 @@ export default function HomeTab() {
       })
       .catch((err: unknown) => {
         console.error('[upcoming] fetch failed for', stopId, err);
-        setDeparturesByStopId((prev) => ({ ...prev, [stopId]: 'error' }));
+        if (!silent) {
+          setDeparturesByStopId((prev) => ({ ...prev, [stopId]: 'error' }));
+        }
       })
       .finally(() => {
         inflightUpcomingRef.current.delete(stopId);
@@ -205,34 +274,96 @@ export default function HomeTab() {
     [loadUpcoming],
   );
 
+  // Pull-to-refresh: re-fetch nearby stops with cached coords (no
+  // re-prompt), preserve the expanded stop's existing rows so the user
+  // keeps reading, and let the eager-load effect repopulate the rest as
+  // soon as the new stops list lands.
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = useCallback(async () => {
+    if (!location.coords) return;
+    setRefreshing(true);
+    try {
+      const result = await fetchNearbyStops(
+        location.coords.lat,
+        location.coords.lon,
+        STOPS_RADIUS_M,
+      );
+      const sliced = result.slice(0, STOPS_LIMIT);
+
+      // Drop every cached departures entry except the currently-expanded
+      // stop's, which we keep visible while a silent reload swaps in fresh
+      // data. New stops in `sliced` get fetched by the eager-load effect.
+      setDeparturesByStopId((prev) =>
+        expandedStopId && Array.isArray(prev[expandedStopId])
+          ? { [expandedStopId]: prev[expandedStopId] }
+          : {},
+      );
+      setStops(sliced);
+      setStopsError(null);
+
+      if (
+        expandedStopId &&
+        sliced.some((s) => s.stop_id === expandedStopId)
+      ) {
+        loadUpcoming(expandedStopId, true);
+      }
+    } catch (err) {
+      console.error('[stops] refresh failed:', err);
+      Alert.alert(
+        'Refresh failed',
+        err instanceof Error ? err.message : 'Unknown error',
+      );
+    } finally {
+      setRefreshing(false);
+    }
+  }, [location.coords, expandedStopId, loadUpcoming]);
+
+  // Only attach the control when we have coords to refresh against —
+  // a pull on the permission-denied or location-error screen does nothing
+  // useful.
+  const refreshControl =
+    location.status === 'granted' && location.coords ? (
+      <RefreshControl
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        tintColor={colors.accent}
+        colors={[colors.accent]}
+      />
+    ) : undefined;
+
   return (
-    <ScrollView
-      style={styles.scroll}
-      contentContainerStyle={[
-        styles.scrollContent,
-        { paddingTop: insets.top + spacing.sm },
-      ]}
-      showsVerticalScrollIndicator={false}
-    >
-      <GreetingHeader name={displayName} initial={initial} />
-      <SearchBar />
+    // Wrap the ScrollView in a safe-area padded View so the RefreshControl
+    // spinner appears below the notch instead of at y=0 (where it would
+    // sit under the dynamic island), and so the dark bg always fills the
+    // full screen even when the content is short.
+    <View style={[styles.screen, { paddingTop: insets.top }]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        refreshControl={refreshControl}
+      >
+        <GreetingHeader name={displayName} initial={initial} />
+        <SearchBar />
 
-      <View style={styles.gap} />
-      <SectionHeader label="Nearby" />
+        <View style={styles.gap} />
+        <SectionHeader label="Nearby" />
 
-      <View style={styles.stopsList}>
-        <NearbyContent
-          location={location}
-          stops={stops}
-          stopsError={stopsError}
-          onRetryStops={retryStops}
-          expandedStopId={expandedStopId}
-          onToggle={onToggleStop}
-          departuresByStopId={departuresByStopId}
-          onRetryDepartures={retryDepartures}
-        />
-      </View>
-    </ScrollView>
+        <View style={styles.stopsList}>
+          <NearbyContent
+            location={location}
+            stops={stops}
+            stopsError={stopsError}
+            onRetryStops={retryStops}
+            expandedStopId={expandedStopId}
+            onToggle={onToggleStop}
+            departuresByStopId={departuresByStopId}
+            onRetryDepartures={retryDepartures}
+            onSilentRefresh={loadUpcoming}
+          />
+        </View>
+      </ScrollView>
+    </View>
   );
 }
 
@@ -247,6 +378,7 @@ function NearbyContent({
   onToggle,
   departuresByStopId,
   onRetryDepartures,
+  onSilentRefresh,
 }: {
   location: ReturnType<typeof useDeviceLocation>;
   stops: ApiStop[] | null;
@@ -256,6 +388,7 @@ function NearbyContent({
   onToggle: (id: string) => void;
   departuresByStopId: Record<string, DeparturesEntry>;
   onRetryDepartures: (id: string) => void;
+  onSilentRefresh: (id: string, silent?: boolean) => void;
 }) {
   if (location.status === 'idle' || location.status === 'requesting') {
     return <StatusMessage spinner label="Getting your location" />;
@@ -315,6 +448,7 @@ function NearbyContent({
           onToggle={() => onToggle(stop.stop_id)}
           departures={departuresByStopId[stop.stop_id]}
           onRetryDepartures={() => onRetryDepartures(stop.stop_id)}
+          onSilentRefresh={onSilentRefresh}
         />
       ))}
     </>
@@ -420,13 +554,31 @@ function NearbyStop({
   onToggle,
   departures,
   onRetryDepartures,
+  onSilentRefresh,
 }: {
   stop: ApiStop;
   expanded: boolean;
   onToggle: () => void;
   departures: DeparturesEntry | undefined;
   onRetryDepartures: () => void;
+  onSilentRefresh: (id: string, silent?: boolean) => void;
 }) {
+  // While this stop is expanded:
+  //   - 30s tick forces a re-render so minutesUntil() recomputes against
+  //     the wall clock and the displayed counts decay live.
+  //   - 60s silent refetch swaps in fresh data without disturbing the UI.
+  // Both intervals stop on collapse and on unmount via the effect cleanup.
+  const [, tickClock] = useState(0);
+  useEffect(() => {
+    if (!expanded) return;
+    const tick = setInterval(() => tickClock((n) => n + 1), 30_000);
+    const refresh = setInterval(() => onSilentRefresh(stop.stop_id, true), 60_000);
+    return () => {
+      clearInterval(tick);
+      clearInterval(refresh);
+    };
+  }, [expanded, onSilentRefresh, stop.stop_id]);
+
   // Until we add a /lines endpoint, derive distinct lines for this stop
   // from whatever departures we've already loaded. Empty before expansion.
   const lines = useMemo(() => {
@@ -440,7 +592,7 @@ function NearbyStop({
     );
   }, [departures]);
 
-  const distanceText = `${Math.round(Number(stop.distance_m))} m`;
+  const idLabel = `#${stop.stop_id}`;
 
   return (
     <View style={styles.stopCard}>
@@ -455,7 +607,7 @@ function NearbyStop({
             </Text>
           </View>
           <View style={styles.stopMetaRow}>
-            <Text style={styles.stopMeta}>{distanceText}</Text>
+            <Text style={styles.stopMeta}>{idLabel}</Text>
             {lines.length > 0 && (
               <>
                 <Text style={[styles.stopMeta, { opacity: 0.5 }]}>·</Text>
@@ -559,7 +711,7 @@ function DepartureRow({
   group: DepartureGroup;
   isLast: boolean;
 }) {
-  const { city, station } = parseHeadsign(group.headsign);
+  const { city, station } = parseHeadsign(group.headsign, group.routeLongName);
   const [first, ...rest] = group.minutes;
   const isNow = first === 0;
 
@@ -625,11 +777,19 @@ function SearchIcon({ size, color }: { size: number; color: string }) {
 // ─── Styles ─────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
-  scroll: {
+  screen: {
     flex: 1,
     backgroundColor: colors.bg,
   },
+  scroll: {
+    flex: 1,
+  },
   scrollContent: {
+    // flexGrow ensures the inner content fills the visible scroll area
+    // even when the actual content is shorter — keeps the bg coherent and
+    // makes the pull-to-refresh gesture target the entire screen.
+    flexGrow: 1,
+    paddingTop: spacing.sm,
     paddingBottom: spacing.xxl,
   },
   gap: {
