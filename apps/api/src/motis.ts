@@ -9,13 +9,14 @@ type PlanRequest = {
   arriveBy?: boolean;
 };
 
-// MOTIS defaults to ~3-5 itineraries within a narrow search window. That
-// undercounts realistic alternatives — a query like "Tel Aviv → Reichman"
-// has 5+ structurally distinct routes (different first-mile lines, etc).
-// Asking for more candidates over a wider window lets the client-side
-// aggregator surface them as separate cards.
-const PLAN_NUM_ITINERARIES = 10;
+// MOTIS defaults to ~3-5 itineraries within a narrow search window and a
+// short first-mile walking radius. Both undercount realistic alternatives
+// — reference apps allow ~10min walks to reach a wider set of starting
+// stops, which materially changes the line set MOTIS can choose from.
+const PLAN_NUM_ITINERARIES = 20;
 const PLAN_SEARCH_WINDOW_SECONDS = 3600;
+const PLAN_MAX_PRE_TRANSIT_TIME = 900; // 15 min walk to first stop
+const PLAN_MAX_POST_TRANSIT_TIME = 900; // 15 min walk from last stop
 
 export async function motisPlan(req: PlanRequest): Promise<unknown> {
   const params = new URLSearchParams({
@@ -24,6 +25,8 @@ export async function motisPlan(req: PlanRequest): Promise<unknown> {
     time: req.time,
     numItineraries: String(PLAN_NUM_ITINERARIES),
     searchWindow: String(PLAN_SEARCH_WINDOW_SECONDS),
+    maxPreTransitTime: String(PLAN_MAX_PRE_TRANSIT_TIME),
+    maxPostTransitTime: String(PLAN_MAX_POST_TRANSIT_TIME),
     ...(req.arriveBy ? { arriveBy: "true" } : {}),
   });
 
