@@ -70,8 +70,19 @@ COPY (
   WHERE c.comp_id IN (SELECT comp_id FROM stations)
 ) TO '/tmp/members.csv' WITH (FORMAT csv);
 
+-- Two transfer sources unioned into transfers.csv:
+--   1) intra-cluster: every pair of poles in the same synthetic station,
+--      so MOTIS doesn't count an intra-station hop as a transfer.
+--   2) bus↔rail: every bus pole within 500 m of a heavy-rail platform
+--      (route_type=2). The MoT feed has no transfers.txt and our cluster
+--      threshold is 100 m, so without this entry MOTIS doesn't know you
+--      can walk from a bus stop near a station to the platform — which
+--      is why "61 → walk 270 m → train" never surfaces even though it's
+--      the obvious option. 500 m at 1.2 m/s is ~7 min, enough margin to
+--      cover real-world signage / station entrances without inviting
+--      absurd transfers across an interchange complex.
 COPY (
-  WITH pairs AS (
+  WITH cluster_pairs AS (
     SELECT
       a.stop_id AS u, b.stop_id AS v,
       GREATEST(60, CEIL(
@@ -82,6 +93,49 @@ COPY (
     JOIN stops a ON a.stop_id = ca.stop_id
     JOIN stops b ON b.stop_id = cb.stop_id
     WHERE ca.comp_id IN (SELECT comp_id FROM stations)
+  ),
+  rail_stops AS (
+    SELECT DISTINCT s.stop_id, s.geom
+    FROM stops s
+    WHERE COALESCE(s.location_type, 0) = 0
+      AND s.stop_id IN (
+        SELECT DISTINCT st.stop_id
+        FROM stop_times st
+        JOIN trips t ON t.trip_id = st.trip_id
+        JOIN routes r ON r.route_id = t.route_id
+        WHERE r.route_type = 2
+      )
+  ),
+  bus_stops AS (
+    SELECT DISTINCT s.stop_id, s.geom
+    FROM stops s
+    WHERE COALESCE(s.location_type, 0) = 0
+      AND s.stop_id IN (
+        SELECT DISTINCT st.stop_id
+        FROM stop_times st
+        JOIN trips t ON t.trip_id = st.trip_id
+        JOIN routes r ON r.route_id = t.route_id
+        WHERE r.route_type = 3
+      )
+  ),
+  bus_rail_pairs AS (
+    SELECT b.stop_id AS u, r.stop_id AS v,
+      GREATEST(60, CEIL(
+        ST_Distance(b.geom::geography, r.geom::geography) / 1.2
+      ))::int AS sec
+    FROM bus_stops b
+    JOIN rail_stops r
+      ON ST_DWithin(b.geom::geography, r.geom::geography, 500)
+    UNION ALL
+    SELECT r.stop_id AS u, b.stop_id AS v,
+      GREATEST(60, CEIL(
+        ST_Distance(b.geom::geography, r.geom::geography) / 1.2
+      ))::int AS sec
+    FROM bus_stops b
+    JOIN rail_stops r
+      ON ST_DWithin(b.geom::geography, r.geom::geography, 500)
   )
-  SELECT u, v, sec FROM pairs
+  SELECT u, v, sec FROM cluster_pairs
+  UNION ALL
+  SELECT u, v, sec FROM bus_rail_pairs
 ) TO '/tmp/transfers.csv' WITH (FORMAT csv);
