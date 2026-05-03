@@ -917,7 +917,7 @@ async function fetchAlternateFirstLegsForTrain(opts: {
         + SPLIT_PART(st2.arrival_time, ':', 2)::int * 60
         + SPLIT_PART(st2.arrival_time, ':', 3)::int
       ) <= ${opts.latestBusArrSec}
-    ORDER BY r.route_short_name, st1.departure_time DESC
+    ORDER BY r.route_short_name, st1.departure_time ASC
   `) as AlternateFirstLegRow[];
   return rows;
 }
