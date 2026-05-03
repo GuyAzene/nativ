@@ -344,11 +344,24 @@ type ShapedItinerary = {
   }>;
 };
 
+function hmsToSeconds(hms: string): number {
+  const [h, m, s] = hms.split(":").map(Number);
+  return (h ?? 0) * 3600 + (m ?? 0) * 60 + (s ?? 0);
+}
+
+// MOTIS rounds leg start_time to the nearest minute, but stop_times has
+// second precision (e.g. 23:27:59). An exact equality match would miss
+// the underlying GTFS row. Tolerate ±2 minutes when picking the trip;
+// in dense schedules that still uniquely identifies one trip because
+// headways are 5-15 min apart on most lines.
+const TRIP_MATCH_TOLERANCE_SEC = 120;
+
 // For each transit leg keyed by (from_stop, to_stop, route, dep_time),
 // return the stops the trip passes through between board and alight
-// (exclusive of both endpoints). One DISTINCT ON match per key —
-// trips at the same dep_time on the same route between the same two
-// stops share their intermediate pattern by construction.
+// (exclusive of both endpoints). Two-query approach: list candidate
+// trips for each (from, to, line) tuple, JS picks the closest dep_time
+// match per leg, then a second query expands picked trips to their
+// intermediate stops.
 async function fetchIntermediateStops(
   legs: Array<{
     fromId: string;
@@ -362,13 +375,9 @@ async function fetchIntermediateStops(
 
   const fromIds = Array.from(new Set(legs.map((l) => l.fromId)));
   const toIds = Array.from(new Set(legs.map((l) => l.toId)));
-  const depHmss = Array.from(new Set(legs.map((l) => l.depHms)));
   const lines = Array.from(new Set(legs.map((l) => l.line)));
-  const wantedKeys = new Set(
-    legs.map((l) => `${l.fromId}|${l.toId}|${l.line}|${l.depHms}`),
-  );
 
-  const rows = (await sql`
+  const candidates = (await sql`
     WITH active_services AS (
       SELECT service_id FROM calendar
       WHERE ${date}::date BETWEEN start_date AND end_date
@@ -377,48 +386,89 @@ async function fetchIntermediateStops(
               WHEN 3 THEN wednesday WHEN 4 THEN thursday
               WHEN 5 THEN friday WHEN 6 THEN saturday
             END = 1
-    ),
-    chosen_trip AS (
-      SELECT DISTINCT ON (
-        st1.stop_id, st2.stop_id, r.route_short_name, st1.departure_time
-      )
-        st1.trip_id,
-        st1.stop_id AS from_stop,
-        st1.stop_sequence AS from_seq,
-        st2.stop_id AS to_stop,
-        st2.stop_sequence AS to_seq,
-        r.route_short_name,
-        st1.departure_time AS dep_hms
-      FROM stop_times st1
-      JOIN stop_times st2 ON st2.trip_id = st1.trip_id
-        AND st2.stop_sequence > st1.stop_sequence
-      JOIN trips t ON t.trip_id = st1.trip_id
-        AND t.service_id IN (SELECT service_id FROM active_services)
-      JOIN routes r ON r.route_id = t.route_id
-      WHERE st1.stop_id IN ${sql(fromIds)}
-        AND st2.stop_id IN ${sql(toIds)}
-        AND st1.departure_time IN ${sql(depHmss)}
-        AND r.route_short_name IN ${sql(lines)}
     )
     SELECT
-      ct.from_stop, ct.to_stop, ct.route_short_name, ct.dep_hms,
+      st1.trip_id,
+      st1.stop_id AS from_stop,
+      st1.stop_sequence AS from_seq,
+      st2.stop_id AS to_stop,
+      st2.stop_sequence AS to_seq,
+      r.route_short_name,
+      (
+        SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
+        + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
+        + SPLIT_PART(st1.departure_time, ':', 3)::int
+      ) AS dep_sec
+    FROM stop_times st1
+    JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+      AND st2.stop_sequence > st1.stop_sequence
+    JOIN trips t ON t.trip_id = st1.trip_id
+      AND t.service_id IN (SELECT service_id FROM active_services)
+    JOIN routes r ON r.route_id = t.route_id
+    WHERE st1.stop_id IN ${sql(fromIds)}
+      AND st2.stop_id IN ${sql(toIds)}
+      AND r.route_short_name IN ${sql(lines)}
+  `) as Array<{
+    trip_id: string;
+    from_stop: string;
+    from_seq: number;
+    to_stop: string;
+    to_seq: number;
+    route_short_name: string;
+    dep_sec: number;
+  }>;
+
+  type Pick = {
+    tripId: string;
+    fromSeq: number;
+    toSeq: number;
+    legKey: string;
+  };
+  const picks: Pick[] = [];
+  for (const leg of legs) {
+    const targetSec = hmsToSeconds(leg.depHms);
+    let best: (typeof candidates)[number] | null = null;
+    let bestDelta = Infinity;
+    for (const c of candidates) {
+      if (
+        c.from_stop !== leg.fromId ||
+        c.to_stop !== leg.toId ||
+        c.route_short_name !== leg.line
+      ) {
+        continue;
+      }
+      const delta = Math.abs(c.dep_sec - targetSec);
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = c;
+      }
+    }
+    if (best && bestDelta <= TRIP_MATCH_TOLERANCE_SEC) {
+      picks.push({
+        tripId: best.trip_id,
+        fromSeq: best.from_seq,
+        toSeq: best.to_seq,
+        legKey: `${leg.fromId}|${leg.toId}|${leg.line}|${leg.depHms}`,
+      });
+    }
+  }
+  if (picks.length === 0) return new Map();
+
+  const tripIds = Array.from(new Set(picks.map((p) => p.tripId)));
+  const stopRows = (await sql`
+    SELECT
+      st.trip_id,
       s.stop_id AS stop_id,
       s.stop_name AS stop_name,
       st.stop_sequence,
-      st.arrival_time AS arrival_time,
-      st.departure_time AS departure_time
-    FROM chosen_trip ct
-    JOIN stop_times st ON st.trip_id = ct.trip_id
-      AND st.stop_sequence > ct.from_seq
-      AND st.stop_sequence < ct.to_seq
+      st.arrival_time,
+      st.departure_time
+    FROM stop_times st
     JOIN stops s ON s.stop_id = st.stop_id
-    ORDER BY ct.from_stop, ct.to_stop, ct.route_short_name, ct.dep_hms,
-             st.stop_sequence
+    WHERE st.trip_id IN ${sql(tripIds)}
+    ORDER BY st.trip_id, st.stop_sequence
   `) as Array<{
-    from_stop: string;
-    to_stop: string;
-    route_short_name: string;
-    dep_hms: string;
+    trip_id: string;
     stop_id: string;
     stop_name: string;
     stop_sequence: number;
@@ -426,20 +476,51 @@ async function fetchIntermediateStops(
     departure_time: string;
   }>;
 
+  const stopsByTrip = new Map<string, typeof stopRows>();
+  for (const row of stopRows) {
+    const list = stopsByTrip.get(row.trip_id) ?? [];
+    list.push(row);
+    stopsByTrip.set(row.trip_id, list);
+  }
+
   const byKey = new Map<string, IntermediateStop[]>();
-  for (const row of rows) {
-    const key = `${row.from_stop}|${row.to_stop}|${row.route_short_name}|${row.dep_hms}`;
-    if (!wantedKeys.has(key)) continue;
-    const list = byKey.get(key) ?? [];
-    list.push({
-      stop_id: row.stop_id,
-      stop_name: row.stop_name,
-      arrival_time: row.arrival_time,
-      departure_time: row.departure_time,
-    });
-    byKey.set(key, list);
+  for (const pick of picks) {
+    const allStops = stopsByTrip.get(pick.tripId) ?? [];
+    const intermediates = allStops
+      .filter(
+        (s) =>
+          s.stop_sequence > pick.fromSeq && s.stop_sequence < pick.toSeq,
+      )
+      .map((s) => ({
+        stop_id: s.stop_id,
+        stop_name: s.stop_name,
+        arrival_time: s.arrival_time,
+        departure_time: s.departure_time,
+      }));
+    byKey.set(pick.legKey, intermediates);
   }
   return byKey;
+}
+
+// MOTIS surfaces the synthetic parent's display name (a slash-joined
+// concatenation of every clustered pole's stop_name) for legs that
+// board/alight at a member pole, even though leg.to.stop_id is the
+// real child. We import the ORIGINAL feed into Postgres before the
+// enrichment script rewrites the zip, so DB stop_names are clean —
+// this pass replaces every leg's from/to.name with the corresponding
+// clean DB value.
+async function fetchCleanStopNames(
+  stopIds: string[],
+): Promise<Map<string, string>> {
+  if (stopIds.length === 0) return new Map();
+  const rows = (await sql`
+    SELECT stop_id, stop_name
+    FROM stops
+    WHERE stop_id IN ${sql(stopIds)}
+  `) as Array<{ stop_id: string; stop_name: string }>;
+  const map = new Map<string, string>();
+  for (const r of rows) map.set(r.stop_id, r.stop_name);
+  return map;
 }
 
 // For each first-transit-leg signature MOTIS returned, look up the
@@ -855,6 +936,37 @@ app.post("/", async (c) => {
   }
 
   const itineraries = [...enrichedItineraries, ...synthetic];
+
+  // Clean-name override — replace MOTIS's polluted display names with
+  // the original DB stop_name for every leg endpoint that has a
+  // resolved stop_id. See fetchCleanStopNames for why this is needed.
+  const allStopIds = new Set<string>();
+  for (const it of itineraries) {
+    for (const leg of it.legs) {
+      if (leg.from.stop_id) allStopIds.add(leg.from.stop_id);
+      if (leg.to.stop_id) allStopIds.add(leg.to.stop_id);
+    }
+  }
+  let cleanNames = new Map<string, string>();
+  try {
+    cleanNames = await fetchCleanStopNames(Array.from(allStopIds));
+  } catch (err) {
+    console.error("[plan] clean-name lookup failed:", err);
+  }
+  if (cleanNames.size > 0) {
+    for (const it of itineraries) {
+      for (const leg of it.legs) {
+        if (leg.from.stop_id) {
+          const n = cleanNames.get(leg.from.stop_id);
+          if (n) leg.from.name = n;
+        }
+        if (leg.to.stop_id) {
+          const n = cleanNames.get(leg.to.stop_id);
+          if (n) leg.to.name = n;
+        }
+      }
+    }
+  }
 
   // Intermediate-stops enrichment — for every transit leg, look up the
   // stops the trip passes through between board and alight. Keyed on
