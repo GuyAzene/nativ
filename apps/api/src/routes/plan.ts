@@ -181,6 +181,54 @@ type EarliestTrip = {
   arr_time: string;
 };
 
+// For a specific (from_stop, to_stop, route_short_name) tuple, find
+// the earliest trip departing at or after `afterHms` on the date.
+// Used by the synthesizer to swap MOTIS's second leg for one that
+// actually fits with our alt first leg's arrival time, instead of
+// inheriting MOTIS's choice (which was paired with a different first
+// leg and may leave 20+ min after our alt arrives).
+async function fetchNextLegTrip(
+  fromStopId: string,
+  toStopId: string,
+  routeShortName: string,
+  afterHms: string,
+  date: string,
+): Promise<EarliestTrip | null> {
+  const rows = (await sql`
+    WITH active_services AS (
+      SELECT service_id FROM calendar
+      WHERE ${date}::date BETWEEN start_date AND end_date
+        AND CASE EXTRACT(DOW FROM ${date}::date)::int
+              WHEN 0 THEN sunday WHEN 1 THEN monday WHEN 2 THEN tuesday
+              WHEN 3 THEN wednesday WHEN 4 THEN thursday
+              WHEN 5 THEN friday WHEN 6 THEN saturday
+            END = 1
+    )
+    SELECT
+      st1.stop_id AS from_stop,
+      st2.stop_id AS to_stop,
+      st1.trip_id,
+      r.route_short_name,
+      r.route_long_name,
+      t.trip_headsign,
+      st1.departure_time AS dep_time,
+      st2.arrival_time AS arr_time
+    FROM stop_times st1
+    JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+      AND st2.stop_id = ${toStopId}
+      AND st2.stop_sequence > st1.stop_sequence
+    JOIN trips t ON t.trip_id = st1.trip_id
+      AND t.service_id IN (SELECT service_id FROM active_services)
+    JOIN routes r ON r.route_id = t.route_id
+    WHERE st1.stop_id = ${fromStopId}
+      AND r.route_short_name = ${routeShortName}
+      AND st1.departure_time >= ${afterHms}
+    ORDER BY st1.departure_time
+    LIMIT 1
+  `) as Array<EarliestTrip>;
+  return rows[0] ?? null;
+}
+
 // For each (from_stop, to_stop) pair, find the earliest scheduled trip
 // departing at or after `afterHms` on the given date. This lets us
 // surface departures MOTIS Pareto-pruned away — e.g. MOTIS picks
@@ -301,13 +349,11 @@ type ShapedItinerary = {
 // alternative the user would choose.
 const MAX_SYNTHETIC_TRANSFER_WAIT_SEC = 15 * 60;
 
-function synthesizeEarlierItineraries(
+async function synthesizeEarlierItineraries(
   shaped: ShapedItinerary[],
   earliestMap: Map<string, EarliestTrip>,
   date: string,
-): ShapedItinerary[] {
-  const synthetic: ShapedItinerary[] = [];
-
+): Promise<ShapedItinerary[]> {
   // Group MOTIS itineraries by first-transit-leg signature, keep the
   // one with the earliest start_time as the rep we'll clone.
   const repBySig = new Map<string, ShapedItinerary>();
@@ -325,9 +371,11 @@ function synthesizeEarlierItineraries(
     }
   }
 
-  for (const [sig, rep] of repBySig) {
+  // Build one synthesis task per shape, run in parallel — each may need
+  // a per-pair next-leg lookup.
+  const tasks = Array.from(repBySig.entries()).map(async ([sig, rep]) => {
     const earliest = earliestMap.get(sig);
-    if (!earliest) continue;
+    if (!earliest) return null;
 
     const firstTransitIdx = rep.legs.findIndex(
       (l) => l.mode.toUpperCase() !== "WALK",
@@ -342,20 +390,69 @@ function synthesizeEarlierItineraries(
       new Date(altDepIso).getTime() >=
       new Date(motisFirst.start_time).getTime()
     ) {
-      continue;
+      return null;
     }
 
-    // Skip if the alt arrives so much earlier than MOTIS's transit
-    // arrival that the user would wait absurdly long at the transfer.
-    // motisFirst.end_time is when MOTIS's bus alights at the transfer
-    // stop; altArrIso is when our synthetic bus alights. The gap is
-    // dead time at the transfer stop the user can't avoid.
-    const transferWaitSec =
-      (new Date(motisFirst.end_time).getTime() -
-        new Date(altArrIso).getTime()) /
-      1000;
-    if (transferWaitSec > MAX_SYNTHETIC_TRANSFER_WAIT_SEC) {
-      continue;
+    // Look at the next non-walk leg after the first transit. If there
+    // is one, MOTIS's chosen trip for it was paired with MOTIS's first
+    // leg — for our earlier-departing alt we need the next available
+    // trip on the same line that fits *our* arrival timing, otherwise
+    // the user waits 20+ min at the transfer stop.
+    const secondTransitIdx = rep.legs.findIndex(
+      (l, i) => i > firstTransitIdx && l.mode.toUpperCase() !== "WALK",
+    );
+
+    let altSecondLeg: EarliestTrip | null = null;
+    let secondLegStartIso = ""; // computed if altSecondLeg !== null
+
+    if (secondTransitIdx !== -1) {
+      const motisSecond = rep.legs[secondTransitIdx];
+      // Sum walk between first and second transit legs so we know when
+      // the user can earliest board the second leg.
+      let intermediateWalkSec = 0;
+      for (let i = firstTransitIdx + 1; i < secondTransitIdx; i++) {
+        if (rep.legs[i].mode.toUpperCase() === "WALK") {
+          intermediateWalkSec += rep.legs[i].duration_seconds;
+        }
+      }
+      const secondBoardEarliestMs =
+        new Date(altArrIso).getTime() + intermediateWalkSec * 1000;
+      const secondBoardHms = timeInJerusalem(
+        new Date(secondBoardEarliestMs).toISOString(),
+      );
+
+      if (
+        motisSecond.from.stop_id &&
+        motisSecond.to.stop_id &&
+        motisSecond.route_short_name
+      ) {
+        try {
+          altSecondLeg = await fetchNextLegTrip(
+            motisSecond.from.stop_id,
+            motisSecond.to.stop_id,
+            motisSecond.route_short_name,
+            secondBoardHms,
+            date,
+          );
+        } catch (err) {
+          console.error("[plan] next-leg lookup failed:", err);
+        }
+      }
+
+      if (!altSecondLeg) return null; // no usable second leg → skip
+
+      const altSecondDepIso = hmsToIsoUtc(altSecondLeg.dep_time, date);
+      const transferWaitSec =
+        (new Date(altSecondDepIso).getTime() -
+          secondBoardEarliestMs) /
+        1000;
+      // Sanity cap — even with the next-leg swap, if the next trip is
+      // genuinely far away, the user shouldn't be offered an itinerary
+      // with a 30+ min wait. The client ranker would deprioritize it
+      // but at this scale of wait the route stops being a real option.
+      if (transferWaitSec > MAX_SYNTHETIC_TRANSFER_WAIT_SEC) return null;
+
+      secondLegStartIso = altSecondDepIso;
     }
 
     const shiftMs =
@@ -364,7 +461,7 @@ function synthesizeEarlierItineraries(
 
     const newLegs = rep.legs.map((leg, i) => {
       if (i < firstTransitIdx) {
-        // Pre-transit walk — slide earlier so it lines up with the alt.
+        // Pre-first-transit walk — slide earlier to line up with alt.
         return {
           ...leg,
           start_time: new Date(
@@ -392,8 +489,63 @@ function synthesizeEarlierItineraries(
           headsign: earliest.trip_headsign ?? leg.headsign,
         };
       }
-      // Post-transit legs unchanged — gap between alt arr and next leg
-      // start is real "wait at transfer" time the user would experience.
+      if (
+        secondTransitIdx !== -1 &&
+        i > firstTransitIdx &&
+        i < secondTransitIdx &&
+        leg.mode.toUpperCase() === "WALK"
+      ) {
+        // Intermediate walk — anchor at altArrIso, keep duration.
+        const startMs = new Date(altArrIso).getTime();
+        return {
+          ...leg,
+          start_time: new Date(startMs).toISOString(),
+          end_time: new Date(
+            startMs + leg.duration_seconds * 1000,
+          ).toISOString(),
+        };
+      }
+      if (i === secondTransitIdx && altSecondLeg) {
+        const altSecondDepIso = secondLegStartIso;
+        const altSecondArrIso = hmsToIsoUtc(altSecondLeg.arr_time, date);
+        const altSecondDur =
+          (new Date(altSecondArrIso).getTime() -
+            new Date(altSecondDepIso).getTime()) /
+          1000;
+        return {
+          ...leg,
+          start_time: altSecondDepIso,
+          end_time: altSecondArrIso,
+          duration_seconds: altSecondDur,
+          route_short_name:
+            altSecondLeg.route_short_name ?? leg.route_short_name,
+          route_long_name:
+            altSecondLeg.route_long_name ?? leg.route_long_name,
+          headsign: altSecondLeg.trip_headsign ?? leg.headsign,
+        };
+      }
+      if (
+        secondTransitIdx !== -1 &&
+        i > secondTransitIdx &&
+        altSecondLeg
+      ) {
+        // Post-second-leg walks — anchor to second leg's new arrival.
+        const altSecondArrIso = hmsToIsoUtc(altSecondLeg.arr_time, date);
+        const earlierWalkEndMs = new Date(altSecondArrIso).getTime();
+        // Find offset from this leg's start to the new arrival point.
+        const motisSecondEnd = rep.legs[secondTransitIdx].end_time;
+        const offsetMs =
+          new Date(leg.start_time).getTime() -
+          new Date(motisSecondEnd).getTime();
+        const newStartMs = earlierWalkEndMs + offsetMs;
+        return {
+          ...leg,
+          start_time: new Date(newStartMs).toISOString(),
+          end_time: new Date(
+            newStartMs + leg.duration_seconds * 1000,
+          ).toISOString(),
+        };
+      }
       return leg;
     });
 
@@ -402,16 +554,17 @@ function synthesizeEarlierItineraries(
     const newDuration =
       (new Date(newEnd).getTime() - new Date(newStart).getTime()) / 1000;
 
-    synthetic.push({
+    return {
       ...rep,
       start_time: newStart,
       end_time: newEnd,
       duration_seconds: newDuration,
       legs: newLegs,
-    });
-  }
+    } satisfies ShapedItinerary;
+  });
 
-  return synthetic;
+  const results = await Promise.all(tasks);
+  return results.filter((x): x is ShapedItinerary => x !== null);
 }
 
 app.post("/", async (c) => {
@@ -567,7 +720,7 @@ app.post("/", async (c) => {
     );
     // Re-run alternate-lines enrichment for the synthetic legs (same
     // data we already have in alternateMap; reuse).
-    const tagged = synthesizeEarlierItineraries(
+    const tagged = await synthesizeEarlierItineraries(
       enrichedItineraries,
       earliestMap,
       requestedDate,
