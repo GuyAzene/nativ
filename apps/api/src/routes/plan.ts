@@ -785,6 +785,339 @@ async function synthesizeEarlierItineraries(
   return results.filter((x): x is ShapedItinerary => x !== null);
 }
 
+// ─── Alternate bus → train synthesis ─────────────────────────────────
+//
+// MOTIS V1's Pareto front prunes on (arrival, transfers, dep_time) only,
+// no McRAPTOR / generalized cost. For inter-city trips with a heavy-rail
+// option, MOTIS picks ONE bus line that minimises arrival time
+// (typically the one whose alight stop is closest to the rail platform),
+// and prunes every other bus line that boards near origin and reaches
+// near the same train station. The user knows their daily commute and
+// expects to see "their" bus → train option even if MOTIS judged a
+// different bus to be marginally faster. This synthesiser re-discovers
+// every (origin-near-bus, near-rail-bus) combination by SQL and emits
+// one synthetic itinerary per missing line, paired with MOTIS's already
+// chosen train trip.
+
+type AlternateFirstLegRow = {
+  route_short_name: string;
+  route_long_name: string | null;
+  trip_headsign: string | null;
+  trip_id: string;
+  origin_stop_id: string;
+  origin_stop_name: string;
+  origin_stop_lat: number;
+  origin_stop_lon: number;
+  origin_walk_m: number;
+  bus_dep_hms: string;
+  rail_near_stop_id: string;
+  rail_near_stop_name: string;
+  rail_near_stop_lat: number;
+  rail_near_stop_lon: number;
+  rail_walk_m: number;
+  bus_arr_hms: string;
+};
+
+async function fetchAlternateFirstLegsForTrain(opts: {
+  fromLat: number;
+  fromLon: number;
+  railBoardStopId: string;
+  earliestBusDepSec: number; // seconds since requested-day midnight
+  latestBusArrSec: number; // seconds since requested-day midnight
+  date: string;
+  excludedLineNames: string[];
+}): Promise<AlternateFirstLegRow[]> {
+  // Pick one trip per (line, origin_stop, near_rail_stop) — the LATEST
+  // qualifying departure, so the user has the shortest possible wait at
+  // the rail platform. Restricted to buses (route_type=3); rail-on-rail
+  // transfers aren't the user's concern here.
+  const excluded =
+    opts.excludedLineNames.length > 0 ? opts.excludedLineNames : [""];
+  const rows = (await sql`
+    WITH origin_stops AS (
+      SELECT
+        s.stop_id,
+        s.stop_name,
+        s.stop_lat,
+        s.stop_lon,
+        CEIL(
+          ST_Distance(
+            s.geom::geography,
+            ST_MakePoint(${opts.fromLon}, ${opts.fromLat})::geography
+          )
+        )::int AS origin_walk_m
+      FROM stops s
+      WHERE ST_DWithin(
+              s.geom::geography,
+              ST_MakePoint(${opts.fromLon}, ${opts.fromLat})::geography,
+              300
+            )
+        AND COALESCE(s.location_type, 0) = 0
+    ),
+    rail_geom AS (
+      SELECT geom FROM stops WHERE stop_id = ${opts.railBoardStopId}
+    ),
+    rail_near_stops AS (
+      SELECT
+        s.stop_id,
+        s.stop_name,
+        s.stop_lat,
+        s.stop_lon,
+        CEIL(
+          ST_Distance(s.geom::geography, rg.geom::geography)
+        )::int AS rail_walk_m
+      FROM stops s, rail_geom rg
+      WHERE ST_DWithin(s.geom::geography, rg.geom::geography, 500)
+        AND COALESCE(s.location_type, 0) = 0
+    ),
+    active_today AS (
+      SELECT service_id FROM calendar
+      WHERE ${opts.date}::date BETWEEN start_date AND end_date
+        AND CASE EXTRACT(DOW FROM ${opts.date}::date)::int
+              WHEN 0 THEN sunday WHEN 1 THEN monday WHEN 2 THEN tuesday
+              WHEN 3 THEN wednesday WHEN 4 THEN thursday
+              WHEN 5 THEN friday WHEN 6 THEN saturday
+            END = 1
+    )
+    SELECT DISTINCT ON (r.route_short_name)
+      r.route_short_name,
+      r.route_long_name,
+      t.trip_headsign,
+      st1.trip_id,
+      st1.stop_id AS origin_stop_id,
+      o.stop_name AS origin_stop_name,
+      o.stop_lat AS origin_stop_lat,
+      o.stop_lon AS origin_stop_lon,
+      o.origin_walk_m,
+      st1.departure_time AS bus_dep_hms,
+      st2.stop_id AS rail_near_stop_id,
+      rn.stop_name AS rail_near_stop_name,
+      rn.stop_lat AS rail_near_stop_lat,
+      rn.stop_lon AS rail_near_stop_lon,
+      rn.rail_walk_m,
+      st2.arrival_time AS bus_arr_hms
+    FROM stop_times st1
+    JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+      AND st2.stop_sequence > st1.stop_sequence
+    JOIN trips t ON t.trip_id = st1.trip_id
+      AND t.service_id IN (SELECT service_id FROM active_today)
+    JOIN routes r ON r.route_id = t.route_id
+    JOIN origin_stops o ON o.stop_id = st1.stop_id
+    JOIN rail_near_stops rn ON rn.stop_id = st2.stop_id
+    WHERE r.route_type = 3
+      AND r.route_short_name IS NOT NULL
+      AND NOT (r.route_short_name = ANY(${excluded}::text[]))
+      AND (
+        SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
+        + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
+        + SPLIT_PART(st1.departure_time, ':', 3)::int
+      ) >= ${opts.earliestBusDepSec}
+      AND (
+        SPLIT_PART(st2.arrival_time, ':', 1)::int * 3600
+        + SPLIT_PART(st2.arrival_time, ':', 2)::int * 60
+        + SPLIT_PART(st2.arrival_time, ':', 3)::int
+      ) <= ${opts.latestBusArrSec}
+    ORDER BY r.route_short_name, st1.departure_time DESC
+  `) as AlternateFirstLegRow[];
+  return rows;
+}
+
+async function synthesizeAlternateBusToTrain(
+  itineraries: ShapedItinerary[],
+  fromLat: number,
+  fromLon: number,
+  requestTimeIso: string,
+  date: string,
+): Promise<ShapedItinerary[]> {
+  // Find every distinct (rail_board, train_dep) the existing set
+  // already uses; we'll synthesise alternative first-leg buses for
+  // each, paired with that same train trip.
+  type RailAnchor = {
+    railBoardStopId: string;
+    railBoardLat: number;
+    railBoardLon: number;
+    railBoardName: string;
+    trainLeg: ShapedItinerary["legs"][number];
+    finalWalkLeg: ShapedItinerary["legs"][number] | null;
+  };
+  const anchors = new Map<string, RailAnchor>();
+  // Lines already used as the FIRST transit leg of any itinerary
+  // reaching this rail anchor — exclude from synthesis to avoid
+  // duplicating MOTIS's own picks.
+  const excludedByAnchor = new Map<string, Set<string>>();
+  for (const it of itineraries) {
+    for (let i = 0; i < it.legs.length; i++) {
+      const leg = it.legs[i];
+      const m = leg.mode.toUpperCase();
+      if (m !== "RAIL" && m !== "REGIONAL_RAIL") continue;
+      if (!leg.from.stop_id) continue;
+      const key = `${leg.from.stop_id}|${leg.start_time}`;
+      if (!anchors.has(key)) {
+        const finalWalk =
+          i + 1 < it.legs.length &&
+          it.legs[i + 1].mode.toUpperCase() === "WALK"
+            ? it.legs[i + 1]
+            : null;
+        anchors.set(key, {
+          railBoardStopId: leg.from.stop_id,
+          railBoardLat: leg.from.lat,
+          railBoardLon: leg.from.lon,
+          railBoardName: leg.from.name,
+          trainLeg: leg,
+          finalWalkLeg: finalWalk,
+        });
+        excludedByAnchor.set(key, new Set());
+      }
+      const firstBus = it.legs.find(
+        (l) => l.mode.toUpperCase() === "BUS",
+      );
+      if (firstBus?.route_short_name) {
+        excludedByAnchor.get(key)!.add(firstBus.route_short_name);
+      }
+    }
+  }
+  if (anchors.size === 0) return [];
+
+  const requestSec = hmsToSeconds(timeInJerusalem(requestTimeIso));
+  const requestMs = new Date(requestTimeIso).getTime();
+  const synthesised: ShapedItinerary[] = [];
+  const seenLineAtAnchor = new Set<string>();
+
+  for (const [anchorKey, anchor] of anchors) {
+    const trainDepSec = hmsToSeconds(timeInJerusalem(anchor.trainLeg.start_time));
+    // 60s safety buffer on both ends — MOTIS's bus_arr is exact, but
+    // the user needs a moment to disembark and orient.
+    const earliestBusDepSec = Math.max(0, requestSec - 60);
+    const latestBusArrSec = trainDepSec - 60;
+    if (latestBusArrSec <= earliestBusDepSec) continue;
+
+    let candidates: AlternateFirstLegRow[] = [];
+    try {
+      candidates = await fetchAlternateFirstLegsForTrain({
+        fromLat,
+        fromLon,
+        railBoardStopId: anchor.railBoardStopId,
+        earliestBusDepSec,
+        latestBusArrSec,
+        date,
+        excludedLineNames: Array.from(excludedByAnchor.get(anchorKey)!),
+      });
+    } catch (err) {
+      console.error("[plan] alt bus→train lookup failed:", err);
+      continue;
+    }
+
+    for (const c of candidates) {
+      // Cross-anchor dedupe: the same (line, origin, near_rail) showing
+      // up against two different rail anchors only deserves one synthetic
+      // itinerary (the earliest train pairing). Keyed loosely on line —
+      // anchors generally share the same physical platform.
+      const dedupeKey = `${c.route_short_name}|${c.origin_stop_id}|${c.rail_near_stop_id}`;
+      if (seenLineAtAnchor.has(dedupeKey)) continue;
+      seenLineAtAnchor.add(dedupeKey);
+
+      const originWalkSec = Math.max(60, Math.ceil(c.origin_walk_m / 1.2));
+      const railWalkSec = Math.max(60, Math.ceil(c.rail_walk_m / 1.2));
+      const busDepIso = hmsToIsoUtc(c.bus_dep_hms, date);
+      const busArrIso = hmsToIsoUtc(c.bus_arr_hms, date);
+      const originWalkStartIso = new Date(
+        new Date(busDepIso).getTime() - originWalkSec * 1000,
+      ).toISOString();
+      const railWalkEndIso = new Date(
+        new Date(busArrIso).getTime() + railWalkSec * 1000,
+      ).toISOString();
+
+      // Hard constraints: the user must actually be able to start the
+      // walk now-or-later, and must arrive at the rail platform before
+      // the train departs.
+      if (new Date(originWalkStartIso).getTime() < requestMs - 60_000) {
+        continue;
+      }
+      if (
+        new Date(railWalkEndIso).getTime() >
+        new Date(anchor.trainLeg.start_time).getTime()
+      ) {
+        continue;
+      }
+
+      const legs: ShapedItinerary["legs"] = [
+        {
+          mode: "WALK",
+          from: { name: "START", lat: fromLat, lon: fromLon },
+          to: {
+            name: c.origin_stop_name,
+            lat: c.origin_stop_lat,
+            lon: c.origin_stop_lon,
+            stop_id: c.origin_stop_id,
+          },
+          start_time: originWalkStartIso,
+          end_time: busDepIso,
+          duration_seconds: originWalkSec,
+          distance_m: c.origin_walk_m,
+        },
+        {
+          mode: "BUS",
+          from: {
+            name: c.origin_stop_name,
+            lat: c.origin_stop_lat,
+            lon: c.origin_stop_lon,
+            stop_id: c.origin_stop_id,
+          },
+          to: {
+            name: c.rail_near_stop_name,
+            lat: c.rail_near_stop_lat,
+            lon: c.rail_near_stop_lon,
+            stop_id: c.rail_near_stop_id,
+          },
+          start_time: busDepIso,
+          end_time: busArrIso,
+          duration_seconds:
+            (new Date(busArrIso).getTime() - new Date(busDepIso).getTime()) /
+            1000,
+          route_short_name: c.route_short_name,
+          route_long_name: c.route_long_name ?? undefined,
+          headsign: c.trip_headsign ?? undefined,
+        },
+        {
+          mode: "WALK",
+          from: {
+            name: c.rail_near_stop_name,
+            lat: c.rail_near_stop_lat,
+            lon: c.rail_near_stop_lon,
+            stop_id: c.rail_near_stop_id,
+          },
+          to: {
+            name: anchor.railBoardName,
+            lat: anchor.railBoardLat,
+            lon: anchor.railBoardLon,
+            stop_id: anchor.railBoardStopId,
+          },
+          start_time: busArrIso,
+          end_time: railWalkEndIso,
+          duration_seconds: railWalkSec,
+          distance_m: c.rail_walk_m,
+        },
+        { ...anchor.trainLeg },
+      ];
+      if (anchor.finalWalkLeg) legs.push({ ...anchor.finalWalkLeg });
+
+      const startTime = legs[0].start_time;
+      const endTime = legs[legs.length - 1].end_time;
+      const durationSec =
+        (new Date(endTime).getTime() - new Date(startTime).getTime()) / 1000;
+
+      synthesised.push({
+        duration_seconds: durationSec,
+        start_time: startTime,
+        end_time: endTime,
+        transfers: 1,
+        legs,
+      });
+    }
+  }
+  return synthesised;
+}
+
 app.post("/", async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = planRequest.safeParse(body);
@@ -966,7 +1299,45 @@ app.post("/", async (c) => {
     console.error("[plan] earliest-trip synthesis failed:", err);
   }
 
-  const itineraries = [...enrichedItineraries, ...synthetic];
+  // Bus→train synthesis: explicitly build itineraries for every bus
+  // line that reaches both near origin and near a rail platform that
+  // MOTIS already chose. Force-surfaces the user's local lines (e.g.
+  // 55, 61) that MOTIS Pareto-prunes when a slightly faster bus is
+  // available, since users routinely prefer "their" bus over a
+  // marginally faster one. See synthesizeAlternateBusToTrain.
+  let alternateBusToTrain: ShapedItinerary[] = [];
+  try {
+    alternateBusToTrain = await synthesizeAlternateBusToTrain(
+      [...enrichedItineraries, ...synthetic],
+      from.lat,
+      from.lon,
+      requestedTimeIso,
+      requestedDate,
+    );
+    // Apply alternate-lines enrichment to synthesised itineraries too —
+    // they'll use the same alternates map we already computed.
+    alternateBusToTrain = alternateBusToTrain.map((it) => ({
+      ...it,
+      legs: it.legs.map((leg) => {
+        if (leg.mode.toUpperCase() === "WALK") return leg;
+        if (!leg.from.stop_id || !leg.to.stop_id) return leg;
+        const alts = alternateMap.get(
+          `${leg.from.stop_id}|${leg.to.stop_id}`,
+        );
+        return alts && alts.length > 0
+          ? { ...leg, alternate_lines: alts }
+          : leg;
+      }),
+    }));
+  } catch (err) {
+    console.error("[plan] alt bus→train synthesis failed:", err);
+  }
+
+  const itineraries = [
+    ...enrichedItineraries,
+    ...synthetic,
+    ...alternateBusToTrain,
+  ];
 
   // Clean-name override — replace MOTIS's polluted display names with
   // the original DB stop_name for every leg endpoint that has a
