@@ -63,15 +63,11 @@ async function fetchAlternateLines(
 ): Promise<Map<string, string[]>> {
   if (pairs.length === 0) return new Map();
 
-  // One batched query, pairs passed as JSON. The N-queries-in-Promise.all
-  // version was hitting >10s wall clock with 20+ pairs (Bun.SQL was
-  // serializing too many through its connection pool). The unnest array
-  // version returned empty rows — Bun.SQL's array binding through
-  // template literals doesn't match psql semantics. JSON via jsonb is
-  // reliably supported and lets Postgres plan all pairs together.
-  const pairsJson = JSON.stringify(
-    pairs.map((p) => ({ f: p.fromId, t: p.toId })),
-  );
+  // One batched query for all pairs. Pass the pair list as a JS array
+  // and let Bun.SQL handle the jsonb encoding — JSON.stringify-then-bind
+  // double-encodes (you get a JSON string-of-a-string, not an array,
+  // and jsonb_to_recordset rejects "non-array").
+  const pairsArr = pairs.map((p) => ({ f: p.fromId, t: p.toId }));
 
   const rows = (await sql`
     WITH active_services AS (
@@ -88,7 +84,7 @@ async function fetchAlternateLines(
             END = 1
     )
     SELECT DISTINCT p.f AS from_stop, p.t AS to_stop, r.route_short_name
-    FROM jsonb_to_recordset(${pairsJson}::jsonb) AS p(f text, t text)
+    FROM jsonb_to_recordset(${pairsArr}::jsonb) AS p(f text, t text)
     JOIN stop_times st1 ON st1.stop_id = p.f
     JOIN stop_times st2 ON st2.trip_id = st1.trip_id
       AND st2.stop_id = p.t
