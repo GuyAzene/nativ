@@ -189,15 +189,25 @@ type EarliestTrip = {
 // itinerary using this earlier trip and let client-side aggregation
 // pick the earliest as the representative for that route shape.
 async function fetchEarliestPerPair(
-  pairs: Array<{ fromId: string; toId: string }>,
-  afterHms: string,
+  pairs: Array<{ fromId: string; toId: string; afterHms: string }>,
   date: string,
 ): Promise<Map<string, EarliestTrip>> {
   if (pairs.length === 0) return new Map();
   const fromIds = Array.from(new Set(pairs.map((p) => p.fromId)));
   const toIds = Array.from(new Set(pairs.map((p) => p.toId)));
-  const wanted = new Set(pairs.map((p) => `${p.fromId}|${p.toId}`));
+  // Loosest threshold for SQL prefilter; per-pair refinement happens in JS.
+  const loosestAfter = pairs.reduce(
+    (min, p) => (p.afterHms < min ? p.afterHms : min),
+    "99:99:99",
+  );
+  const thresholdByPair = new Map(
+    pairs.map((p) => [`${p.fromId}|${p.toId}`, p.afterHms]),
+  );
 
+  // Pull top 10 candidates per pair so we can pick the earliest one
+  // whose departure clears the per-pair threshold (request_time +
+  // walk_to_stop). The first SQL row often departs *before* the user
+  // could physically reach the stop.
   const rows = (await sql`
     WITH active_services AS (
       SELECT service_id FROM calendar
@@ -234,18 +244,26 @@ async function fetchEarliestPerPair(
       JOIN routes r ON r.route_id = t.route_id
       WHERE st1.stop_id IN ${sql(fromIds)}
         AND st2.stop_id IN ${sql(toIds)}
-        AND st1.departure_time >= ${afterHms}
+        AND st1.departure_time >= ${loosestAfter}
         AND r.route_short_name IS NOT NULL
     )
-    SELECT * FROM matched WHERE rn = 1
-  `) as Array<EarliestTrip>;
+    SELECT * FROM matched WHERE rn <= 10
+  `) as Array<EarliestTrip & { rn: number }>;
 
-  const byKey = new Map<string, EarliestTrip>();
+  // Group rows by pair, sort by dep_time, return the first that clears
+  // the pair-specific threshold.
+  const byPair = new Map<string, EarliestTrip[]>();
   for (const row of rows) {
     const key = `${row.from_stop}|${row.to_stop}`;
-    // Drop cross-product matches the requester didn't ask for.
-    if (!wanted.has(key)) continue;
-    byKey.set(key, row);
+    if (!thresholdByPair.has(key)) continue; // not requested
+    (byPair.get(key) ?? byPair.set(key, []).get(key)!).push(row);
+  }
+  const byKey = new Map<string, EarliestTrip>();
+  for (const [key, candidates] of byPair) {
+    const threshold = thresholdByPair.get(key)!;
+    candidates.sort((a, b) => a.dep_time.localeCompare(b.dep_time));
+    const valid = candidates.find((c) => c.dep_time >= threshold);
+    if (valid) byKey.set(key, valid);
   }
   return byKey;
 }
@@ -482,11 +500,17 @@ app.post("/", async (c) => {
   // Synthesize earlier-departing itineraries for shapes MOTIS Pareto-
   // pruned. Builds one extra itinerary per first-leg pair; the client
   // aggregator collapses them with their MOTIS-returned counterparts.
+  // Per-pair threshold = requested_time + walk_to_stop, so we never
+  // suggest a bus the user couldn't physically reach in time.
   const requestedTimeIso = time ?? new Date().toISOString();
   const requestedDate = dateInJerusalem(requestedTimeIso);
-  const requestedHms = timeInJerusalem(requestedTimeIso);
-  const firstLegPairKeys = new Set<string>();
-  const firstLegPairs: Array<{ fromId: string; toId: string }> = [];
+  const requestedMs = new Date(requestedTimeIso).getTime();
+  const firstLegPairs: Array<{
+    fromId: string;
+    toId: string;
+    afterHms: string;
+  }> = [];
+  const seenPair = new Set<string>();
   for (const it of enrichedItineraries) {
     const idx = it.legs.findIndex(
       (l) => l.mode.toUpperCase() !== "WALK",
@@ -495,11 +519,24 @@ app.post("/", async (c) => {
     const fl = it.legs[idx];
     if (!fl.from.stop_id || !fl.to.stop_id) continue;
     const key = `${fl.from.stop_id}|${fl.to.stop_id}`;
-    if (firstLegPairKeys.has(key)) continue;
-    firstLegPairKeys.add(key);
+    if (seenPair.has(key)) continue;
+    seenPair.add(key);
+    // Sum durations of pre-transit walk legs to get the access time
+    // budget the user needs from origin to this boarding stop.
+    let walkSec = 0;
+    for (let i = 0; i < idx; i++) {
+      if (it.legs[i].mode.toUpperCase() === "WALK") {
+        walkSec += it.legs[i].duration_seconds;
+      }
+    }
+    const earliestArrivalMs = requestedMs + walkSec * 1000;
+    const afterHms = timeInJerusalem(
+      new Date(earliestArrivalMs).toISOString(),
+    );
     firstLegPairs.push({
       fromId: fl.from.stop_id,
       toId: fl.to.stop_id,
+      afterHms,
     });
   }
 
@@ -507,7 +544,6 @@ app.post("/", async (c) => {
   try {
     const earliestMap = await fetchEarliestPerPair(
       firstLegPairs,
-      requestedHms,
       requestedDate,
     );
     // Re-run alternate-lines enrichment for the synthetic legs (same
