@@ -21,6 +21,7 @@ import { formatDuration, formatTimeRange } from '@/lib/format';
 import { Chevron } from '@/components/Chevron';
 import { LineBadge } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
+import { IsraelRailLogo } from '@/components/icons/IsraelRailLogo';
 import { LINE_COLORS } from '@/lib/design';
 
 // Cap on visible distinct shapes. Seven is the Moovit-style sweet
@@ -777,16 +778,18 @@ function LegGlyph({ leg, lines }: { leg: PlanLeg; lines: string[] }) {
     return <MultiLineBadge lines={presentable} />;
   }
 
-  // No usable line label — render the mode icon. Rail variants get the
-  // accent-blue line color so a train still reads as a train at a
-  // glance.
+  // No usable line label — render the mode glyph. For heavy rail use
+  // the operator's mark on a white chip (matches the Trip Detail
+  // RailModeBadge); tram/light-rail and bus keep the generic icon.
   const kind = modeKind(mode);
-  const bg =
-    kind === 'rail'
-      ? '#3d8bff'
-      : kind === 'lightRail'
-      ? '#ff6a3d'
-      : 'rgba(255,255,255,0.05)';
+  if (kind === 'rail') {
+    return (
+      <View style={[styles.railGlyph]}>
+        <IsraelRailLogo width={20} height={10} color="#21236a" />
+      </View>
+    );
+  }
+  const bg = kind === 'lightRail' ? '#ff6a3d' : 'rgba(255,255,255,0.05)';
   return (
     <View style={[styles.walkGlyph, { backgroundColor: bg }]}>
       <ModeIcon kind={kind} size={16} color={kind === 'bus' ? colors.text : '#0a0a0a'} />
@@ -1047,6 +1050,15 @@ const styles = StyleSheet.create({
     height: 28,
     borderRadius: 14,
     backgroundColor: 'rgba(255,255,255,0.05)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  railGlyph: {
+    minWidth: 28,
+    height: 22,
+    paddingHorizontal: 4,
+    borderRadius: 6,
+    backgroundColor: '#f5f4f2',
     alignItems: 'center',
     justifyContent: 'center',
   },

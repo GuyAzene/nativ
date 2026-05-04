@@ -18,6 +18,7 @@ import {
 } from '@/lib/design';
 import { LineBadge } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
+import { IsraelRailLogo } from '@/components/icons/IsraelRailLogo';
 import { formatDuration, formatTime } from '@/lib/format';
 import type { IntermediateStop, Itinerary } from '@/lib/api';
 
@@ -636,12 +637,25 @@ function formatGtfsHms(hms: string): string {
 
 // Used when the leg has no presentable line label (typically rail —
 // MoT rail routes have empty short_name and a long descriptive
-// long_name). Renders the mode icon on a coloured chip, so a train
-// still reads as a train at a glance.
+// long_name). For heavy rail we render the official Israel Railways
+// mark on a white chip, matching how Moovit / Google Maps display
+// operator branding on transit cards. Tram / light rail and bus
+// fallbacks keep the generic mode icon.
 function RailModeBadge({ mode }: { mode: string }) {
   const kind = modeKind(mode);
-  const bg =
-    kind === 'rail' ? '#3d8bff' : kind === 'lightRail' ? '#ff6a3d' : '#6b7280';
+  if (kind === 'rail') {
+    return (
+      <View
+        style={[
+          styles.modeFallback,
+          { backgroundColor: '#f5f4f2', paddingHorizontal: 6 },
+        ]}
+      >
+        <IsraelRailLogo width={22} height={11} color="#21236a" />
+      </View>
+    );
+  }
+  const bg = kind === 'lightRail' ? '#ff6a3d' : '#6b7280';
   return (
     <View style={[styles.modeFallback, { backgroundColor: bg }]}>
       <ModeIcon kind={kind} size={16} color="#0a0a0a" />
