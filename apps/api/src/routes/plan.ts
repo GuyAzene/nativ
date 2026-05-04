@@ -917,7 +917,15 @@ async function fetchAlternateFirstLegsForTrain(opts: {
         + SPLIT_PART(st2.arrival_time, ':', 2)::int * 60
         + SPLIT_PART(st2.arrival_time, ':', 3)::int
       ) <= ${opts.latestBusArrSec}
-    ORDER BY r.route_short_name, st1.departure_time ASC
+    -- For each line, pick the (origin_stop, near_rail_stop) pair with
+    -- the LEAST TOTAL WALKING. Sorting by departure_time alone meant
+    -- a stop 5x farther from home but with a trip 30s earlier won —
+    -- e.g. for line 55 the synthesizer was choosing 13682 (275m walk
+    -- from home) over 13685 (60m walk) just because the earliest 55
+    -- trip in the window happened to depart 13682 first.
+    ORDER BY r.route_short_name,
+             (o.origin_walk_m + rn.rail_walk_m) ASC,
+             st1.departure_time ASC
   `) as AlternateFirstLegRow[];
   return rows;
 }
