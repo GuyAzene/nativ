@@ -161,6 +161,15 @@ async function fetchAlternateLines(
     WHERE st1.stop_id IN ${sql(fromIds)}
       AND st2.stop_id IN ${sql(toIds)}
       AND r.route_short_name IS NOT NULL
+      -- pickup_type/drop_off_type=1 means boarding/alighting forbidden
+      -- at that stop on this trip. The MoT feed populates these on
+      -- ~14% of stop_times rows (intercity bus drop-off-only stops,
+      -- school services, etc.). Without the filter, alternates can
+      -- include lines that are drop-off-only at the surfaced from_stop
+      -- — e.g. line 278 / 473 leak in as "alternative" boarding
+      -- options at a stop where they don't actually pick up.
+      AND COALESCE(st1.pickup_type, 0) = 0
+      AND COALESCE(st2.drop_off_type, 0) = 0
   `) as Array<{
     from_stop: string;
     to_stop: string;
@@ -234,6 +243,8 @@ async function fetchNextLegTrip(
     WHERE st1.stop_id = ${fromStopId}
       AND r.route_short_name = ${routeShortName}
       AND st1.departure_time >= ${afterHms}
+      AND COALESCE(st1.pickup_type, 0) = 0
+      AND COALESCE(st2.drop_off_type, 0) = 0
     ORDER BY st1.departure_time
     LIMIT 1
   `) as Array<EarliestTrip>;
@@ -305,6 +316,8 @@ async function fetchEarliestPerPair(
         AND st2.stop_id IN ${sql(toIds)}
         AND st1.departure_time >= ${loosestAfter}
         AND r.route_short_name IS NOT NULL
+        AND COALESCE(st1.pickup_type, 0) = 0
+        AND COALESCE(st2.drop_off_type, 0) = 0
     )
     SELECT * FROM matched WHERE rn <= 10
   `) as Array<EarliestTrip & { rn: number }>;
@@ -451,6 +464,8 @@ async function fetchIntermediateStops(
     WHERE st1.stop_id IN ${sql(fromIds)}
       AND st2.stop_id IN ${sql(toIds)}
       AND r.route_short_name IN ${sql(lines)}
+      AND COALESCE(st1.pickup_type, 0) = 0
+      AND COALESCE(st2.drop_off_type, 0) = 0
   `) as Array<{
     trip_id: string;
     from_stop: string;
@@ -928,6 +943,8 @@ async function fetchAlternateFirstLegsForTrain(opts: {
         + SPLIT_PART(st2.arrival_time, ':', 2)::int * 60
         + SPLIT_PART(st2.arrival_time, ':', 3)::int
       ) <= ${opts.latestBusArrSec}
+      AND COALESCE(st1.pickup_type, 0) = 0
+      AND COALESCE(st2.drop_off_type, 0) = 0
     -- For each line, pick the (origin_stop, near_rail_stop) pair with
     -- the LEAST TOTAL WALKING. Sorting by departure_time alone meant
     -- a stop 5x farther from home but with a trip 30s earlier won —
@@ -1000,6 +1017,8 @@ async function fetchTrainTripsInWindow(opts: {
         + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
         + SPLIT_PART(st1.departure_time, ':', 3)::int
       ) BETWEEN ${opts.earliestSec} AND ${opts.latestSec}
+      AND COALESCE(st1.pickup_type, 0) = 0
+      AND COALESCE(st2.drop_off_type, 0) = 0
     ORDER BY st1.departure_time
     LIMIT 30
   `) as TrainTripRow[];

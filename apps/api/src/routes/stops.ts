@@ -138,6 +138,13 @@ app.get("/:id/upcoming", async (c) => {
             WHEN 5 THEN c.friday
             WHEN 6 THEN c.saturday
           END = 1
+      -- pickup_type=1 means the bus passes through this stop but
+      -- doesn't pick up passengers — drop-off-only on this trip.
+      -- Surfacing it as an "upcoming departure" is wrong: the user
+      -- can't board it. ~7% of stop_times rows in the MoT feed have
+      -- pickup_type=1 (intercity drop-off-only stops, school
+      -- services, etc.). The MoT feed populates this meaningfully.
+      AND COALESCE(st.pickup_type, 0) = 0
       AND (
         SPLIT_PART(st.departure_time, ':', 1)::int * 3600
         + SPLIT_PART(st.departure_time, ':', 2)::int * 60
