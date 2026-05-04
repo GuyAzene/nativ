@@ -1991,6 +1991,72 @@ function transitWorseThanWalkFilter(
   return { kept, drops };
 }
 
+// ─── DirectVsTransferFilter (Phase 2 #4) ──────────────────────────────
+//
+// If a 0-transfer (direct) option exists, drop transfer-using cards
+// whose savings vs the direct option are below max(5 min, 15% of
+// direct duration). The user must save meaningfully to justify the
+// transfer's cognitive overhead.
+//
+// Relative-not-absolute on purpose. Trimet's OTP2 issue #3309 settled
+// this: a fixed minute threshold breaks for both very-short trips
+// (10 min IS the whole trip) and very-long trips (10 min saved on a
+// 4-hour intercity ride is irrelevant). The max(absolute, relative)
+// form caps both ends — at least 5 min saved on short trips, at
+// least 15% saved on long ones.
+//
+// No-op when no 0-transfer card exists (typical for inter-city ODs
+// where transfer is necessary).
+const DIRECT_VS_TRANSFER_OFFSET_SEC = 5 * 60;
+const DIRECT_VS_TRANSFER_RELATIVE = 0.15;
+
+type DirectVsTransferDrop = {
+  dropped: ShapedItinerary;
+  direct: ShapedItinerary;
+  requiredSavingsSec: number;
+  actualSavingsSec: number;
+};
+
+function directVsTransferFilter(
+  itineraries: ShapedItinerary[],
+): { kept: ShapedItinerary[]; drops: DirectVsTransferDrop[] } {
+  let bestDirect: ShapedItinerary | undefined;
+  for (const it of itineraries) {
+    if (
+      it.transfers === 0 &&
+      (!bestDirect || it.duration_seconds < bestDirect.duration_seconds)
+    ) {
+      bestDirect = it;
+    }
+  }
+  if (!bestDirect) {
+    return { kept: itineraries, drops: [] };
+  }
+  const directDur = bestDirect.duration_seconds;
+  const requiredSavingsSec = Math.max(
+    DIRECT_VS_TRANSFER_OFFSET_SEC,
+    directDur * DIRECT_VS_TRANSFER_RELATIVE,
+  );
+  const kept: ShapedItinerary[] = [];
+  const drops: DirectVsTransferDrop[] = [];
+  for (const it of itineraries) {
+    if (it.transfers > 0) {
+      const actualSavingsSec = directDur - it.duration_seconds;
+      if (actualSavingsSec < requiredSavingsSec) {
+        drops.push({
+          dropped: it,
+          direct: bestDirect,
+          requiredSavingsSec,
+          actualSavingsSec,
+        });
+        continue;
+      }
+    }
+    kept.push(it);
+  }
+  return { kept, drops };
+}
+
 type CommonTransferOutput = {
   synthetic: ShapedItinerary[];
 };
@@ -2745,7 +2811,7 @@ app.post("/", async (c) => {
   // cards whose duration exceeds 1.30 × baseline_walk + 60s. Walk
   // baseline is computed from haversine since MOTIS doesn't return
   // walk-only itineraries.
-  const { kept: itineraries, drops: walkDrops } = transitWorseThanWalkFilter(
+  const { kept: afterWalk, drops: walkDrops } = transitWorseThanWalkFilter(
     afterDominance,
     from.lat,
     from.lon,
@@ -2761,6 +2827,24 @@ app.post("/", async (c) => {
       const dy = firstTransitLeg(d.dropped);
       console.log(
         `[plan]   drop ${dy?.route_short_name ?? "?"}@${d.dropped.start_time} (dur ${d.dropped.duration_seconds}s)`,
+      );
+    }
+  }
+
+  // DirectVsTransferFilter — drop transfer-using cards that don't
+  // save meaningful time over the best 0-transfer option. No-op
+  // when no direct card exists.
+  const { kept: itineraries, drops: directDrops } =
+    directVsTransferFilter(afterWalk);
+  if (directDrops.length > 0) {
+    const d0 = directDrops[0];
+    console.log(
+      `[plan] directVsTransfer dropped ${directDrops.length} card(s) (direct=${d0.direct.duration_seconds}s, required savings=${d0.requiredSavingsSec.toFixed(0)}s)`,
+    );
+    for (const d of directDrops) {
+      const dy = firstTransitLeg(d.dropped);
+      console.log(
+        `[plan]   drop ${dy?.route_short_name ?? "?"}@${d.dropped.start_time} (dur ${d.dropped.duration_seconds}s, savings=${d.actualSavingsSec.toFixed(0)}s)`,
       );
     }
   }
