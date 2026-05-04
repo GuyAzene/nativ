@@ -1094,9 +1094,16 @@ async function synthesizeAlternateBusToTrain(
       const railWalkSec = Math.max(60, Math.ceil(c.rail_walk_m / 1.2));
       const busArrSec = hmsToSeconds(c.bus_arr_hms);
       const earliestBoardSec = busArrSec + railWalkSec;
-      // Pair this bus with the EARLIEST train it can still catch.
+      // Pair this bus with the EARLIEST train it can still catch,
+      // but skip if the resulting platform wait is unreasonable.
+      // 20 min covers one full inter-city headway; beyond that the
+      // user is better off taking a different bus or the direct
+      // bus combo (which our score already prefers).
+      const PLATFORM_WAIT_CAP_SEC = 20 * 60;
       const trainTrip = trainTrips.find(
-        (t) => t.dep_sec >= earliestBoardSec,
+        (t) =>
+          t.dep_sec >= earliestBoardSec &&
+          t.dep_sec - earliestBoardSec <= PLATFORM_WAIT_CAP_SEC,
       );
       if (!trainTrip) continue;
       seenLine.add(c.route_short_name);

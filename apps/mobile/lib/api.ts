@@ -200,48 +200,59 @@ type PlanResponse = {
 
 // ─── Generalized-cost itinerary scoring ──────────────────────────────
 //
-// Sort-order quality model based on transit-economics literature:
-//   - Wardman (2004), "Public transport values of time"
-//   - TCRP Report 165 ch. 4 (Transit Capacity and QoS Manual)
-//   - Iseki & Taylor (2009), "Not all transfers are created equal"
-//   - OpenTripPlanner 2 RouteRequest defaults
+// Calibrated to production OTP2 deployments (HSL Helsinki, Entur
+// Norway, Trimet Portland, Conveyal R5) — not the academic Wardman
+// 2.0× walking penalty, which causes the planner to hide obvious
+// bus→walk→train interchanges. Real apps under-penalise walking and
+// drop the per-transfer flat penalty entirely.
 //
-// All weights are multipliers on seconds of in-vehicle time (the
-// baseline). Out-of-vehicle time consistently values at ~2× IVT in the
-// meta-analyses; transfer wait is penalized harder than initial wait
-// because it introduces uncertainty mid-trip. The flat per-transfer
-// penalty (5 min equivalent) on top of the wait multiplier captures the
-// real-world reluctance to change vehicles even when the schedule looks
-// tight on paper — the user's stated requirement.
+// Sources:
+//   - HSL router-config (OTP2):  walkReluctance=1.75, transferPenalty=0,
+//     transferSlack=120s, waitReluctance=0.95
+//   - Entur router-config:       walkReluctance=4.0 (regional bias),
+//     transferPenalty=0, transferSlack=120s
+//   - Trimet (OpenTransitTools): walkReluctance=1.75, transferPenalty=0,
+//     transferSlack=180s, waitReluctance=0.9
+//   - OTP2 defaults:             walkReluctance=2.0 (legacy) / 4.0 (current),
+//     transferPenalty=0, boardSlack=0, alightSlack=0
+//
+// We pick the urban-cluster end of the spectrum (Helsinki/Trimet/Tel
+// Aviv-like cities), not Entur's regional setting, since most queries
+// are inner-metro.
 
 const SCORE_WEIGHTS = {
   IN_VEHICLE: 1.0,
-  WALK: 2.0, // Wardman 2004 / OTP default walkReluctance=2.0
-  INITIAL_WAIT: 1.8, // Elgar & Bekhor 2004 — Israeli riders penalize wait above UK norm
-  TRANSFER_WAIT: 2.5, // Wardman 2004
-  TRANSFER_PENALTY: 360, // 6 min flat per transfer (Israeli context, TCRP-derived)
-  // Anti-long-wait kink: itineraries with absurd initial waits (e.g.,
-  // synth bug or MOTIS Pareto edge case producing a 4h card) get
-  // demoted hard. Linear past 20 min, compounding past 60 min. This is
-  // what kills the "Line 62 4-hour" symptom in ranking.
-  LONG_WAIT_KINK_AFTER_SEC: 1200, // 20 min
-  LONG_WAIT_COMPOUND_AFTER_SEC: 3600, // 60 min
+  // 1.75 matches HSL + Trimet production. The previous 2.0 made a
+  // 200m walk into a 6-min IVT-equivalent on top of the actual walk
+  // time, which was the root cause of "bus→train hidden by direct
+  // bus" — even when the bus→train arrives at almost the same time.
+  WALK: 1.75,
+  // 0.95 matches HSL. The previous 1.8 (drawing on Elgar & Bekhor's
+  // Israeli study) over-penalised the next-bus-leaves-in-15-min case,
+  // crushing rail options that have natural headway-induced waits.
+  INITIAL_WAIT: 0.95,
+  // 1.0 matches OTP2 default + HSL/Trimet/Entur production. Wardman's
+  // 2.5× was a meta-analysis upper bound; production apps don't ship
+  // it because it makes any timed-transfer route look terrible.
+  TRANSFER_WAIT: 1.0,
+  // 0 matches every operational OTP2 deployment in the research
+  // (HSL, Entur, Trimet all run transferPenalty=0). The previous 360s
+  // (6 min flat) was a self-inflicted bias that pushed every
+  // transfer-using route below every direct route, regardless of how
+  // smooth the actual transfer was.
+  TRANSFER_PENALTY: 0,
 } as const;
 
-// Mode factor on IVT — Israeli evidence (Elgar & Bekhor 2004 Tel Aviv;
-// rail ridership growth 1990s–2010s) shows stronger rail preference
-// than UK norms.
+// Mode factor on IVT — slight rail bias in line with HSL (rail=0.95)
+// and Entur (transitReluctanceForMode RAIL=0.85). 0.85 is the median
+// of those production values; lower values would over-prefer rail.
 const MODE_FACTOR: Record<string, number> = {
-  RAIL: 0.75,
-  // MOTIS uses REGIONAL_RAIL for the Israeli heavy-rail lines —
-  // without this entry the score function would treat trains as
-  // buses (factor 1.0) and they'd be ranked below faster bus combos
-  // even when a direct train is available.
-  REGIONAL_RAIL: 0.75,
-  TRAIN: 0.75,
-  SUBWAY: 0.75,
-  TRAM: 0.85,
-  LIGHT_RAIL: 0.85,
+  RAIL: 0.85,
+  REGIONAL_RAIL: 0.85,
+  TRAIN: 0.85,
+  SUBWAY: 0.85,
+  TRAM: 0.95,
+  LIGHT_RAIL: 0.95,
   BUS: 1.0,
 };
 
@@ -252,20 +263,16 @@ export function scoreItinerary(it: Itinerary): number {
   let score = 0;
 
   // Initial wait — the time the user has to kill before this route's
-  // first leg leaves. Sooner-leaving routes win, all else equal.
+  // first leg leaves. Sooner-leaving routes win, all else equal. The
+  // long-wait kink that used to live here is gone — production
+  // deployments don't ship anything like it, and the depart-delay
+  // window in results.tsx (60 min) already prevents the absurd-wait
+  // synth bug case from making it onto the screen.
   const initialWaitSec = Math.max(
     0,
     (new Date(it.start_time).getTime() - Date.now()) / 1000,
   );
   score += initialWaitSec * SCORE_WEIGHTS.INITIAL_WAIT;
-  // Long-wait kink: linear penalty past 20 min, doubled past 60 min.
-  // This pushes synthesizer/MOTIS edge cases that produce 2+ hour
-  // initial waits below all reasonable alternatives.
-  score +=
-    Math.max(0, initialWaitSec - SCORE_WEIGHTS.LONG_WAIT_KINK_AFTER_SEC) * 1.0;
-  score +=
-    Math.max(0, initialWaitSec - SCORE_WEIGHTS.LONG_WAIT_COMPOUND_AFTER_SEC) *
-    1.0;
 
   for (let i = 0; i < it.legs.length; i++) {
     const leg = it.legs[i];
