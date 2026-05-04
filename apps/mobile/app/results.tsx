@@ -150,24 +150,30 @@ function aggregate(
       }
     });
   }
-  // Strip cross-leg alternate-line collisions. If line 24 is the
-  // PRIMARY line of leg[0], it shouldn't appear as an "alternate" of
-  // leg[2] — the user picking 24 for leg[0] would just stay on it,
-  // not transfer to itself. The collected alternates are correct at
-  // the SQL level (line X really does serve both physical hops) but
-  // displaying them as transferable alternatives reads as "transfer
-  // 24 → 24" which is nonsensical.
+  // Strip cross-leg alternate-line collisions. Two cases:
+  //   a) line X is primary of one leg + appears as alternate in another:
+  //      drop from the alternate slots — picking X for the primary
+  //      slot means staying on the same line, not transferring.
+  //   b) line X is an alternate (not primary) of multiple legs:
+  //      keep only in the FIRST occurrence — same logic, the user
+  //      isn't going to transfer X→X mid-trip.
+  // Display goes from "24/25/125/126 → 24/47" to "24/25/125/126 → 47".
   return Array.from(groups.values()).map((g) => {
     const primaries: string[] = [];
     g.representative.legs.forEach((l) => {
       if (l.mode.toUpperCase() === 'WALK') return;
       if (l.route_short_name) primaries.push(l.route_short_name);
     });
+    const seenAlt = new Set<string>();
     const cleaned = g.linesByLeg.map((lines, i) => {
       const thisPrimary = g.representative.legs[i]?.route_short_name;
-      return lines.filter(
-        (line) => line === thisPrimary || !primaries.includes(line),
-      );
+      return lines.filter((line) => {
+        if (line === thisPrimary) return true;
+        if (primaries.includes(line)) return false; // case (a)
+        if (seenAlt.has(line)) return false;        // case (b)
+        seenAlt.add(line);
+        return true;
+      });
     });
     return { ...g, linesByLeg: cleaned.map(sortLines) };
   });
