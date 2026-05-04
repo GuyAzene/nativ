@@ -24,9 +24,11 @@ stop names preserved end-to-end. ~60-150ms per query.
 **Phase 3 — IN PROGRESS.** TypeScript API (Bun + Hono + Zod) deployed on both
 Mac and guy-cloud, reachable on guy-cloud via Tailscale at `http://guy-cloud:3000`.
 Five endpoints (`/health`, `/stops`, `/stops/:id`, `/stops/:id/upcoming`,
-`POST /plan`) backed by Postgres + MOTIS. All responses include
-`realtime: false` for forward-compat with SIRI. Steps 1-5 done; Better Auth
-(Step 6) and Convex (Step 7) remaining.
+`POST /plan`) backed by Postgres + MOTIS. `POST /plan` carries an OTP2-shaped
+result-list curation chain (synthesizers + StrictDominanceFilter +
+TransitWorseThanWalkFilter + DirectVsTransferFilter), see Architecture.
+All responses include `realtime: false` for forward-compat with SIRI.
+Steps 1-5 done; Better Auth (Step 6) and Convex (Step 7) remaining.
 
 **Phase 4 — Future.** Expo + React Native mobile app with Google Maps SDK.
 
@@ -103,6 +105,47 @@ Code flows Mac → GitHub → guy-cloud. Never edit files directly on guy-cloud.
 - **Idempotent scripts.** `schema.sql` uses `DROP IF EXISTS`, `post_import.sql` uses
   `IF NOT EXISTS`. Re-running anything is always safe.
 
+## Score weights (mobile)
+
+`apps/mobile/lib/api.ts` carries the generalized-cost weights used to rank
+itineraries before display. Calibrated to production OTP2 deployments
+(HSL Helsinki, Entur, Trimet), not the academic Wardman defaults.
+
+- `IN_VEHICLE = 1.0`, `WALK = 1.75`, `INITIAL_WAIT = 1.0`, `TRANSFER_WAIT = 0.7`,
+  `TRANSFER_PENALTY = 0`
+- `MODE_FACTOR`: `RAIL`/`REGIONAL_RAIL`/`SUBWAY` = 0.85, `TRAM`/`LIGHT_RAIL` = 0.95,
+  `BUS` = 1.0
+- `WALK_CIRCUITY = 1.4` (Boscoe 2012 mean network-to-Euclidean ratio)
+
+`INITIAL_WAIT > TRANSFER_WAIT` is the deliberate inversion of classic Wardman.
+Israeli rail is scheduled, predictable, and the platform displays the next
+departure, so platform dwell isn't anxious; pre-trip wait is. HSL's production
+analogue is `walkBoardCost = 540s` flat; the 1.0 / 0.7 split encodes the same
+spirit. The full survey (Skånetrafiken 0.175 → Entur 1.0) and citation are
+in the comment block above `SCORE_WEIGHTS` in `lib/api.ts`.
+
+## Verification protocol for routing-quality changes
+
+Every SQL shape change or filter addition follows this protocol. Skipping
+caused a 36s p50 blowout once; the protocol is now codified.
+
+1. Local deploy first (`make api-deploy` on Mac, never on guy-cloud directly).
+2. Run all three reference ODs through `/plan` with `time = 2026-05-05T09:00:00.000Z`
+   (Tue 12:00 IDT):
+   - **OD1**: from `(32.142688, 34.836188)` to `(32.014688, 34.774563)` —
+     Ramat Gan → southern TLV. Exercises hub-synth + adjacent-stop dedupe.
+   - **OD2**: from `(32.066688, 34.825312)` to `(31.788187, 35.202562)` —
+     Ramat Gan → Jerusalem. Exercises bus→train line preservation. The
+     `61 → REGIONAL_RAIL` card should remain visible (rank ~5).
+   - **OD3**: from `(32.0853, 34.7818)` to `(32.1133, 34.8044)` —
+     TLV center → north (~3.5km). Exercises walk-baseline filter and
+     direct-vs-transfer filter.
+3. Post visible 7 (or fewer) and p50 timing for each OD in chat.
+4. Hard mobile timeout is 10s; budget p50 < 5s on guy-cloud, p95 < 8s.
+5. No guy-cloud deploy until explicit approval after the chat post.
+
+`docs/RUNBOOK.md` has the curl commands and aggregation script.
+
 ## Files in `infra/postgres/`
 
 - `Dockerfile` — extends `postgres:16-bookworm` with PostGIS apt packages
@@ -154,12 +197,19 @@ directly.
 - `src/routes/health.ts` — `GET /health` (no backend)
 - `src/routes/stops.ts` — `GET /`, `GET /:id`, `GET /:id/upcoming`
   (Postgres + PostGIS spatial query and the calendar/dow join)
-- `src/routes/plan.ts` — `POST /` (proxies MOTIS, transforms response shape)
+- `src/routes/plan.ts` — `POST /` (MOTIS proxy, alternate-line enrichment,
+  earlier-trip / bus→train / common-transfer-point synthesizers, then a
+  curation chain that ports OTP2's `ItineraryListFilterChainBuilder`:
+  `StrictDominanceFilter` → `TransitWorseThanWalkFilter` →
+  `DirectVsTransferFilter`)
 
 Conventions inside the API: every endpoint validates input with Zod, uses
 parameterized SQL via tagged template literals (`bun:sql`), and returns
 snake_case JSON with a `realtime: false` field everywhere live data will
-eventually slot in.
+eventually slot in. Every transit leg in `/plan` carries `trip_id` (threaded
+from MOTIS, retained through every synthesizer) so downstream filters can
+group by physical run, not by `route_short_name` (the bus-32 case: 24
+unrelated routes share short_name "32" across 11 agencies).
 
 ## Files in `infra/api/`
 
@@ -223,6 +273,17 @@ expired in the static index.
   options object.
 - Don't put new services on host port 3000 on guy-cloud. It's reserved for
   `nativ-api`. (Open WebUI lost a fight here.)
+- Don't re-investigate OTP2's `filterItinerariesWithSameFirstOrLastTrip`
+  (a.k.a. SameTripFirstOrLastFilter). It was ported, verified locally,
+  rejected. It conflicts with our common-transfer-point synth and bus→train
+  multi-feeder synth: drops the deliberately-emitted option-spread cards.
+  Entur and HSL also disable this filter for the same structural reason.
+  See `docs/HISTORY.md` and `docs/ARCHITECTURE.md` ("Result-list curation").
+- Don't ship a SQL shape change without timing it. The 2026-05-04 36s p50
+  blowout came from a CTE-inlining plan that EXPLAIN ANALYZE caught
+  immediately. Run `EXPLAIN (ANALYZE, BUFFERS)` on any new query, and
+  re-run the three reference ODs (see Verification protocol above) before
+  pushing.
 
 ## How to operate
 

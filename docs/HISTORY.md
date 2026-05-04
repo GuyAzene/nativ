@@ -205,6 +205,147 @@ why things are the way they are without reading the full chat archive.
   no rolling deploys, no health checks beyond what `docker compose` and
   `curl` already give us. The Makefile is a memo to future-me, nothing more.
 
+### Routing-quality run (2026-05-04)
+
+Spent a session turning a vague "routes are questionable" complaint into a
+full OTP2-shaped post-routing curation chain. Started with one specific
+bad OD (Ramat Gan → Jerusalem, `61 → train` not surfacing), ended with the
+chain and a research-backed framework. Deployed on guy-cloud as commit
+[9980e0a](https://github.com/GuyAzene/nativ/commit/9980e0a).
+
+Ten fixes in order:
+
+1. **Pickup/drop-off filtering** ([3a0a3a4](https://github.com/GuyAzene/nativ/commit/3a0a3a4))
+   across all SQL helpers in `plan.ts` and `/upcoming` in `stops.ts`. ~14% of
+   `stop_times` rows network-wide carry non-zero `pickup_type` or
+   `drop_off_type`. Without filtering, drop-off-only stops surfaced as
+   boarding options. `COALESCE(pickup_type, 0) = 0` at boarding,
+   `COALESCE(drop_off_type, 0) = 0` at alighting, everywhere.
+
+2. **Sort-tab set stability** ([38b1b47](https://github.com/GuyAzene/nativ/commit/38b1b47))
+   in `apps/mobile/app/results.tsx`. Pipeline split into stable selection
+   (memoized on `[itineraries, raw.time]`) and per-tab ordering (memoized
+   on `[selection, sortMode]`). Switching Best/Fastest tabs no longer
+   resamples the candidate set, just reorders.
+
+3. **Weight flip** ([045dc00](https://github.com/GuyAzene/nativ/commit/045dc00))
+   in `lib/api.ts`: `INITIAL_WAIT = 1.0`, `TRANSFER_WAIT = 0.7` (was
+   0.95 / 1.0). Inverts classic Wardman: pre-trip wait costs more than
+   transfer dwell. HSL's `walkBoardCost = 540s` is the production analogue.
+   See `lib/api.ts` comment block for the surveyed `waitReluctance` range
+   (Skånetrafiken 0.175 → Entur 1.0) and the Israel-specific framing
+   (scheduled rail, predictable platforms).
+
+4. **Bus→train line-preservation pivot** ([062b4c7](https://github.com/GuyAzene/nativ/commit/062b4c7),
+   reverted by [557ee33](https://github.com/GuyAzene/nativ/commit/557ee33),
+   reshipped as [a3ad246](https://github.com/GuyAzene/nativ/commit/a3ad246)).
+   RAPTOR Pareto-prunes earlier-dep buses when a later bus catches the
+   same train, so MOTIS only surfaces one feeder per train. The
+   synthesizer enumerates per-line server-side: for every (corridor,
+   train_trip) cell, emit the latest viable trip of every bus line that
+   reaches the rail boarding stop in time. `61 → REGIONAL_RAIL` now ranks
+   ~5 on the test OD. The first attempt's SQL took 36s due to CTE
+   inlining; final version is two-stage (canonical_pair CTE then per-pair
+   parallel queries with `Promise.all`), p50 4.0s on guy-cloud.
+
+5. **Lesson codified**: every SQL shape change requires a timing check.
+   The 36s plan looked fine until `EXPLAIN ANALYZE` showed a nested-loop
+   that scanned all 12k active service_ids per stop_times row. Now
+   protocolized in `CLAUDE.md` and `docs/RUNBOOK.md`.
+
+6. **Distance-merge dedupe** ([cf54c8c](https://github.com/GuyAzene/nativ/commit/cf54c8c))
+   post-aggregate pass in `results.tsx`. Collapses cards with same line
+   shape + same end stop where alight-cluster distance is within 500m.
+   Tested 0.003° grid signature first; rejected because the relevant Tel
+   Aviv stop clusters straddle grid boundaries (the שד' רוקח cluster:
+   13219, 13258, 13348 are 178-475m apart, on different sides of any
+   reasonable grid). Distance-based pairwise merge handles the case
+   robustly at our cardinality.
+
+7. **Common-transfer-point synthesizer** ([99d46a6](https://github.com/GuyAzene/nativ/commit/99d46a6),
+   completed by [db9e024](https://github.com/GuyAzene/nativ/commit/db9e024)).
+   For walk→bus→walk→bus→walk MOTIS itineraries, finds shared transfer
+   points where multiple second-leg lines converge, emits one card with
+   all viable connectors as alternates. First implementation grouped by
+   `route_short_name` and inherited stale `alternate_lines` from exemplar
+   legs, producing unreadable 6-line first-leg unions like
+   "149/123/253/282/532/575". Fix in db9e024 threaded `tripId` through
+   `ShapedItinerary['legs']` from MOTIS shaping and every synth's leg
+   construction; switched grouping to `firstLineLeg.trip_id`; cleared
+   `alternate_lines` on synth-modified legs (so handler enrichment
+   re-fetches for the new pair); added `FIRST_LEG_UNION_CAP = 3` defense.
+   Same-trip means interchangeable; same-name does not (the bus-32
+   issue: 24 unrelated routes share short_name "32" across 11 agencies).
+
+8. **`StrictDominanceFilter`** ([842f077](https://github.com/GuyAzene/nativ/commit/842f077))
+   ports OTP2's set-superset semantics globally. Drops Y when there
+   exists X with same first-leg `trip_id`, `connectors ⊇`, and weakly
+   better arrival/transfers/walk. Same commit removed the per-synth
+   `commonTransferReplacedKeys` machinery (a special-case 3-min-tolerance
+   form of the same rule). One global filter, one rule. Net negative LOC.
+
+9. **`TransitWorseThanWalkFilter`** ([272c42f](https://github.com/GuyAzene/nativ/commit/272c42f))
+   ports OTP2's `removeTransitWithHigherCostThanBestOnStreetOnly`. Drops
+   transit cards whose duration exceeds `1.30 × walk_baseline + 60s`.
+   MOTIS V1 doesn't return walk-only itineraries at default mode set, so
+   the walk baseline is computed locally from haversine × `WALK_CIRCUITY`
+   ÷ `WALK_SPEED_MPS`. No-op on long ODs (correct), fires on short urban
+   ODs (sanity-checked with a 600m probe).
+
+10. **`DirectVsTransferFilter`** ([9980e0a](https://github.com/GuyAzene/nativ/commit/9980e0a))
+    drops transfer cards whose savings vs best 0-transfer are below
+    `max(5 min, 15% of direct duration)`. Relative-not-absolute per
+    Trimet's OTP2 issue #3309 framing. On the TLV-center → north 3.5km
+    test OD, dropped 24 transfer cards and produced a visible-3 result
+    (three direct options). Three correct options beats seven where four
+    are dominated noise (Hick-Hyman framing).
+
+#### Filter rejected after local verification
+
+**SameTripFirstOrLastFilter** (OTP2's `filterItinerariesWithSameFirstOrLastTrip`).
+Verified locally, never deployed. Drops the slower of any two itineraries
+sharing first or last `trip_id`, which conflicts with our deliberate
+option-spread synthesis: the common-transfer-point synth shares
+first-leg `trip_id` with the corresponding MOTIS-direct card, and the
+bus→train multi-feeder cards share last-leg `trip_id` with each other.
+Filter would drop the synth in the first case and N-1 of N feeders in
+the second. Entur and HSL also disable this filter for the same reason.
+Don't re-investigate; `StrictDominanceFilter` covers what OTP2 was
+protecting against without the option-spread collateral.
+
+#### Held for follow-up
+
+- **`SelfTransferFilter`** (research artifact's Rule 2) — detect
+  `(route_X, ..., route_X)` patterns. No published transit analogue;
+  closest is Abraham et al. 2013's local-optimality. False-positive risk
+  on legitimate express-after-local patterns. Held until visible-7 is
+  quieter, debug-mode-first when revisited.
+- **`TransitGeneralizedCostLimit`** (OTP2's `"15m + 1.50 t"` cost
+  envelope with `intervalRelaxFactor = 0.4`) — held pending the headway
+  brief. Cost-relative thresholds against frequency-blind scoring would
+  need re-tuning once headway lands in cost.
+- **Headway brief** — Welding-style
+  `effective_initial_wait = clamp(actual_wait, headway/2, k × headway)`,
+  `k ≈ 1.5`. Per-route headway materialized view refreshed nightly is
+  the data dependency.
+- **Time-of-day-blind alternates** — `fetchAlternateLines` returns lines
+  that physically serve a segment without filtering by which actually
+  run in the rider's window. Documented in session memory.
+
+#### Lessons codified
+
+- SQL shape changes require an `EXPLAIN ANALYZE` and a timing pass on
+  the three reference ODs before pushing.
+- OTP2 filter ports must be locally verified before adopting. Entur and
+  HSL disable some OTP2 defaults for our exact same structural reasons
+  (synth pipelines that emit deliberate option-spread).
+- `trip_id` is the right grouping primitive for "same physical service".
+  `route_short_name` conflates unrelated routes across agencies.
+- When verification reveals incompatibility with our pipeline, document
+  the rejection in `HISTORY.md` so future-us doesn't re-investigate.
+- Visible-3 is a feature, not a bug. Fewer correct options beats more
+  options where some are dominated.
+
 ## In-flight: SIRI-SM access request
 
 Emailed MoT to request API access to the SIRI-SM (Stop Monitoring) feed for

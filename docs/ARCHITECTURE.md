@@ -90,6 +90,196 @@ Deliberate choices that show up in the code:
   when SIRI lands; mobile and any future client read the field today and only
   the value flips later.
 
+## Result-list curation chain (`/plan`)
+
+MOTIS V1 returns Pareto-optimal itineraries on `(arrival, transfers, dep_time)`.
+For our card-list UI that produces too many near-duplicates and too many
+dominated alternatives. The `/plan` handler in `apps/api/src/routes/plan.ts`
+runs an OTP2-shaped post-routing pipeline that synthesizes additional
+options the Pareto front prunes, then strips dominated cards.
+
+The order mirrors OTP2's `ItineraryListFilterChainBuilder`:
+
+1. **Parallel MOTIS calls** (`maxTransfers=2` and `maxTransfers=0`), merged
+   and deduplicated by `(startTime, firstTransitLine, fromStopId)`. The
+   second call is a workaround for MOTIS V1's filter-chain dropping direct
+   options when a faster transfer combo exists for the same shape. Entur's
+   OTP2 fix is `GroupByAllSameStations` / `OtherThanSameLegsMaxGeneralizedCostFilter`;
+   we don't have those, so we just ask MOTIS for the direct option separately.
+2. **Shape itineraries** to snake_case + normalized stop IDs + threaded
+   `trip_id`. `trip_id` is the GTFS physical run identifier; we use it
+   throughout for grouping (same-trip = interchangeable; same-name = not
+   necessarily; the bus-32 issue: 24 unrelated routes share short_name "32"
+   across 11 agencies).
+3. **Per-leg alternates** via `fetchAlternateLines`: for each transit leg's
+   `(from_stop, to_stop)` pair, list every line that runs that exact segment
+   on the active service date. Used to display "47/48 → 178/89" instead of
+   four nearly-identical cards.
+4. **Earliest-trip synthesizer**: for each MOTIS itinerary, find an earlier
+   trip on the same line if one exists in window (works around Pareto's
+   dep-latest tiebreak when the earlier trip would have been dominated by
+   a competing line on the same arrival).
+5. **Bus→train line-preservation synthesizer**: per (rail corridor, train
+   trip, candidate bus line), emit the dep-latest viable bus that catches
+   that train. RAPTOR's Pareto on `(arrival, transfers, dep_time)` keeps
+   only one bus line per (arrival, transfers) cell, so siblings that all
+   feed the same train get pruned. This synthesizer re-discovers them.
+6. **Common-transfer-point synthesizer**: for any first-leg trip with ≥2
+   distinct second-line options, find a downstream stop on the first-leg
+   trip where multiple connector lines converge, emit one card "first → 
+   connector_alternates at hub". Groups candidates by `firstLineLeg.trip_id`
+   (not `route_short_name`) to prevent same-name-different-trip collisions.
+   The synth's modified first leg explicitly clears `alternate_lines` so
+   the handler's enrichment step re-fetches alts for the new
+   `(from, transfer_stop)` pair, otherwise stale alts from the exemplar's
+   original pair leak through. `FIRST_LEG_UNION_CAP=3` is a defense-in-depth
+   on the first-leg alts list.
+7. **Clean-name override**: replace MOTIS's polluted display names with
+   `stops.stop_name` from Postgres for every leg endpoint with a resolved
+   stop_id. MOTIS injects municipality prefixes the GTFS feed doesn't carry.
+8. **Intermediate-stops** lookup with ±120s tolerance for matching MOTIS's
+   minute-rounded leg times against second-precision `stop_times`.
+9. **`StrictDominanceFilter`** (this session). Drops card Y when there
+   exists card X with: same first-leg `trip_id` AND
+   `X.connectors ⊇ Y.connectors` AND `X.arrival ≤ Y.arrival` AND
+   `X.transfers ≤ Y.transfers` AND `X.walk ≤ Y.walk` AND at least one
+   strict. Pure logic, no thresholds. trip_id-strict on purpose: two
+   physical departures of the same line at 12:01 and 12:21 are independent
+   options for a rider who can't leave at 12:01.
+10. **`TransitWorseThanWalkFilter`** (this session). Port of OTP2's
+    `removeTransitWithHigherCostThanBestOnStreetOnly`. Drops transit cards
+    whose duration exceeds `1.30 × walk_baseline + 60s`. MOTIS V1 doesn't
+    return walk-only itineraries at default mode set, so the walk baseline
+    is computed from haversine × `WALK_CIRCUITY` ÷ `WALK_SPEED_MPS`. No-op
+    on long ODs (correct), fires on short urban ODs where 800m of walking
+    beats waiting 15 minutes for a bus.
+11. **`DirectVsTransferFilter`** (this session). Drops transfer-using cards
+    whose savings vs the best 0-transfer option are below
+    `max(5 min, 15% of direct duration)`. Relative-not-absolute per Trimet's
+    OTP2 issue #3309 framing: a fixed-minute threshold breaks for both
+    very-short trips (10 min IS the whole trip) and very-long trips
+    (10 min saved on a 4-hour intercity ride is irrelevant). On
+    short urban ODs this can produce visible-3 instead of visible-7,
+    which is correct: three direct options beats seven where four are
+    dominated noise (Hick-Hyman framing).
+12. Return to mobile.
+
+The synthesizers in steps 4-6 add cards the Pareto front prunes; the filters
+in steps 9-11 strip cards that the rider can't distinguish from better
+options. Both directions are needed: pure Pareto under-emits hub-flexible
+cards; pure post-filter without synthesis would still leave Pareto's
+single-bus-per-train-cell suppression unfixed.
+
+## Mobile-side aggregation
+
+`apps/mobile/app/results.tsx` runs a second curation pass on top of the
+server's output:
+
+1. 60-min depart-delay cutoff and 90-min duration cap.
+2. Group by transit-leg signature (`mode|from_stop|to_stop`, walks excluded).
+   Within each group, the earliest-start itinerary becomes the
+   representative; per-leg `linesByLeg` accumulates all primaries +
+   alternates seen across the merged group.
+3. **Distance-merge post-pass** (this session): collapse aggregated cards
+   where leg structure matches, lines overlap on every transit leg, and
+   transit-leg endpoints are within 500m. The signature-only merge in
+   step 2 keys on stop_id; itineraries that differ only by which member
+   of a tight stop cluster each leg uses end up in different signature
+   buckets. A 0.003° grid signature was tried first and rejected because
+   the relevant Tel Aviv stop clusters straddle grid boundaries
+   (e.g. שד' רוקח 13219/13258/13348 are 178-475m apart but on different
+   sides of any reasonable grid). Distance-based pairwise merge is
+   robust at our cardinality (≤15 groups).
+4. **Selection split** (this session): pipeline split into stable selection
+   (memoized on `[itineraries, raw.time]`) and per-tab ordering (memoized
+   on `[selection, sortMode]`). Switching Best/Fastest/Fewest/Less-walking
+   reorders the same cards instead of resampling. Without the split,
+   `sortByMode` ran ahead of `diversityFilter` and the diversity filter's
+   "first encountered" iterated different shapes per tab.
+5. Sort by mode (Best uses `scoreItinerary`).
+6. Jaccard 0.68 diversity filter, top 7 shapes.
+7. `ensureRailInVisible` safety net so a rail option is in the visible set
+   even if scoring doesn't surface it on its own.
+8. Cross-leg alternate-line de-dupe: a line that's a primary on one leg
+   gets stripped from alternates on every other leg (the rider isn't
+   transferring X→X mid-trip).
+
+## Scoring weights and framing
+
+`apps/mobile/lib/api.ts` exports `scoreItinerary` (generalized cost in
+seconds-equivalent, lower is better). Weights are calibrated to production
+OTP2 deployments rather than the academic Wardman defaults.
+
+- `WALK = 1.75` matches HSL and Trimet (OTP2 default 4.0 is for regional
+  Norway-style networks; 1.75 is the urban-cluster setting).
+- `INITIAL_WAIT = 1.0`, `TRANSFER_WAIT = 0.7`. The inversion of classic
+  Wardman ("anxious mid-trip wait") is deliberate: Israeli rail is
+  scheduled, predictable, and the platform shows the next departure;
+  platform dwell isn't anxious. Pre-trip wait carries the cost. HSL's
+  production analogue is `walkBoardCost = 540s` flat, which encodes the
+  same idea more elaborately. Surveyed `waitReluctance` range is
+  Skånetrafiken 0.175 → Entur 1.0; full citation in the comment block
+  above `SCORE_WEIGHTS`.
+- `TRANSFER_PENALTY = 0` matches every operational OTP2 deployment
+  surveyed (HSL, Entur, Trimet). The previous 360s flat was a
+  self-inflicted bias against any transfer-using route.
+- `MODE_FACTOR.RAIL = 0.85` matches HSL (0.95) and Entur
+  (`transitReluctanceForMode RAIL = 0.85`). 0.85 is the median.
+- `WALK_CIRCUITY = 1.4` is Boscoe et al. 2012's mean network-to-Euclidean
+  ratio for walking distances.
+
+The script that mirrors mobile aggregation server-side for verification
+lives at `/tmp/aggregate2.mjs` (not in repo); see `docs/RUNBOOK.md`.
+
+## Filters investigated and rejected
+
+**SameTripFirstOrLastFilter** (OTP2's `filterItinerariesWithSameFirstOrLastTrip`).
+Drops the slower of any two itineraries sharing a first-leg or last-leg
+`trip_id`. Locally verified, rejected, not deployed.
+
+It conflicts with two of our deliberate design choices:
+
+1. The common-transfer-point synth emits a card sharing a first-leg
+   `trip_id` with the corresponding MOTIS-direct card (rider boards the
+   same physical bus, alights at different downstream stops). The synth
+   card is always slower (transfer stop is deeper into the bus's path).
+   The filter drops the synth, destroying the option-spread the synth
+   exists to surface.
+2. The bus→train multi-feeder synth emits one card per first-leg line
+   that catches a given train; all such cards share last-leg `trip_id`.
+   The filter keeps only the duration-cheapest feeder and drops the rest,
+   killing the rider's "you can take any of these buses" decision.
+
+OTP2 ships this filter OFF by default. Entur and HSL leave it off for the
+same structural reason. `StrictDominanceFilter` covers the case OTP2 was
+protecting against (same trip with weaker connector set); we don't need
+the broader form.
+
+## Filters held for follow-up
+
+- **`SelfTransferFilter`** (research artifact's Rule 2). Detects
+  `(route_X, ..., route_X)` patterns where the rider transfers off line X
+  to a different line and back, which is almost always nonsense unless
+  the middle leg is a faster express. No published transit analogue;
+  closest formal statement is Abraham et al. 2013's local-optimality
+  condition for road alternatives. Held because false-positive risk on
+  legitimate express-after-local patterns is real and easier to validate
+  against a quieter visible-7 list. Debug-mode-first when revisited.
+- **`TransitGeneralizedCostLimit`** (OTP2's cost envelope `"15m + 1.50 t"`
+  with `intervalRelaxFactor = 0.4`). Held pending the headway brief.
+  Cost-relative thresholds against frequency-blind scoring will need
+  re-tuning once headway lands in the cost function; doing it now is
+  wasted work.
+- **Headway brief**. Welding-style
+  `effective_initial_wait = clamp(actual_wait, headway/2, k × headway)`,
+  `k ≈ 1.5`, to address niche-route lucky-alignment ranking. Per-route
+  headway materialized view refreshed nightly is the data dependency.
+- **Time-of-day-blind alternates**. `fetchAlternateLines` returns lines
+  that physically serve a segment without filtering by which lines
+  actually run in the rider's window. Surfaces as MOTIS-direct cards
+  with 5-6 alternates that are mostly non-running. Documented in memory
+  for next session.
+
 ## Container networking
 
 All three services (`postgres`, `motis`, `api`) join an external Docker

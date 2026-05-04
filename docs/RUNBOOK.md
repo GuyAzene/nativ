@@ -152,6 +152,96 @@ tail -20 infra/postgres/refresh.log
 Cron on guy-cloud handles this automatically at 23:30 Israel time, and the
 MOTIS index rebuild runs at 23:45.
 
+## Routing-quality verification protocol
+
+Every SQL shape change or filter addition in `apps/api/src/routes/plan.ts`
+or `apps/mobile/app/results.tsx` follows this protocol. Skipping caused a
+36s p50 blowout once; the protocol is now codified.
+
+1. Local deploy first (`make api-deploy` on Mac). Never deploy to
+   guy-cloud first.
+2. Run all three reference ODs (below).
+3. Aggregate the response with the mobile-side simulator and post the
+   visible 7 (or fewer) and p50 timing in chat.
+4. Hard mobile timeout is 10s. Budget: p50 < 5s on guy-cloud, p95 < 8s.
+5. No guy-cloud deploy until explicit approval after the chat post.
+
+### Reference ODs
+
+All three queries use `time = "2026-05-05T09:00:00.000Z"` (Tuesday 12:00 IDT).
+
+**OD1** — Ramat Gan → southern TLV. Exercises the common-transfer-point
+synth and adjacent-stop dedupe (the שד' רוקח cluster).
+
+```bash
+curl -s -X POST http://localhost:3000/plan \
+  -H 'Content-Type: application/json' \
+  -d '{"from":{"lat":32.142688,"lon":34.836188},"to":{"lat":32.014688,"lon":34.774563},"time":"2026-05-05T09:00:00.000Z"}' \
+  -o /tmp/od1.json -w "%{http_code} %{time_total}s\n"
+```
+
+**OD2** — Ramat Gan → Jerusalem. Exercises bus→train line preservation.
+The `61 → REGIONAL_RAIL` card should remain visible (rank ~5).
+
+```bash
+curl -s -X POST http://localhost:3000/plan \
+  -H 'Content-Type: application/json' \
+  -d '{"from":{"lat":32.066688,"lon":34.825312},"to":{"lat":31.788187,"lon":35.202562},"time":"2026-05-05T09:00:00.000Z"}' \
+  -o /tmp/od2.json -w "%{http_code} %{time_total}s\n"
+```
+
+**OD3** — TLV center → north (~3.5km). Exercises the walk-baseline filter
+and the direct-vs-transfer filter. Visible-3 (three direct options) is
+the expected output, not visible-7.
+
+```bash
+curl -s -X POST http://localhost:3000/plan \
+  -H 'Content-Type: application/json' \
+  -d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":32.1133,"lon":34.8044},"time":"2026-05-05T09:00:00.000Z"}' \
+  -o /tmp/od3.json -w "%{http_code} %{time_total}s\n"
+```
+
+### Aggregation simulator
+
+`/tmp/aggregate2.mjs` mirrors the mobile-side aggregation pipeline (window
+filter, signature grouping, Stage-1 distance-merge, score-based sort,
+Jaccard diversity, top-7) so visible cards can be inspected from a saved
+`/plan` response without booting the mobile app. Source the script from a
+prior session if it's missing; the canonical version reads the JSON path
+as `argv[2]` and the simulated `Date.now()` as `argv[3]` (defaults to
+`2026-05-05T09:00:00.000Z`):
+
+```bash
+node /tmp/aggregate2.mjs /tmp/od1.json 2026-05-05T09:00:00.000Z
+```
+
+### Timing check
+
+When SQL changes shape, run an explicit timing pass before posting:
+
+```bash
+for od in od1 od2 od3; do
+  for i in 1 2 3 4; do
+    curl -s -X POST http://localhost:3000/plan \
+      -H 'Content-Type: application/json' \
+      --data-binary @/tmp/${od}_request.json \
+      -o /dev/null -w "$od $i: %{time_total}s\n"
+  done
+done
+```
+
+Use `EXPLAIN (ANALYZE, BUFFERS)` in `psql` (`make shell-pg`) on any new
+SQL whose plan you can't predict. The 36s blowout came from a CTE-inlining
+plan that was obvious in EXPLAIN but invisible without it.
+
+### Filter drop logs
+
+The curation chain logs each drop. Tail with:
+
+```bash
+docker logs nativ-api 2>&1 | grep -E "strictDominance|transitWorseThanWalk|directVsTransfer"
+```
+
 ## Common queries
 
 Find stops near a coordinate:
