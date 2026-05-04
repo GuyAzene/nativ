@@ -40,13 +40,16 @@ export async function motisPlan(req: PlanRequest): Promise<unknown> {
     maxPreTransitTime: String(PLAN_MAX_PRE_TRANSIT_TIME),
     maxPostTransitTime: String(PLAN_MAX_POST_TRANSIT_TIME),
     maxTransfers: String(PLAN_MAX_TRANSFERS),
-    // Keep useRoutedTransfers=false so MOTIS honours our synthesized
-    // transfers.txt (500m bus↔rail with 1.4x circuity multiplier)
-    // instead of OSR-routing every walk via streets. With OSR on,
-    // a 12890→37358 bus↔rail interchange routed as 547m / 9 min
-    // through the street grid even though our transfers.txt has
-    // the realistic 372s / 6 min entry — MOTIS preferred OSR.
-    useRoutedTransfers: "false",
+    // useRoutedTransfers=true: MOTIS uses on-the-fly OSR walking for
+    // transfers in addition to the pre-computed transfers.txt. We
+    // tried disabling this hoping MOTIS would prefer our shorter
+    // transfers.txt entries (1.4x circuity) — but with it off, MOTIS
+    // routes around through stops we didn't synthesize transfers for
+    // (e.g. 61 → train re-routes via Bursa instead of going through
+    // Savidor). Keep on. Concourse-walk inflation (e.g. Savidor's
+    // 547m OSR vs ~320m via the underground passage) needs pathways.txt
+    // — a future fix.
+    useRoutedTransfers: "true",
     ...(req.arriveBy ? { arriveBy: "true" } : {}),
   });
 
