@@ -1920,6 +1920,77 @@ function strictDominanceFilter(
   };
 }
 
+// ─── TransitWorseThanWalkFilter (OTP2 port) ────────────────────────────
+//
+// If walking from origin to destination is competitive with the
+// transit options, drop the transit options that aren't competitive
+// with walking. OTP2's `removeTransitWithHigherCostThanBestOnStreetOnly`
+// uses the cost-limit function `"1m + 1.30 t"` — drop transit T if
+// T.duration > walk.duration · 1.30 + 60s. Israel-relevant for
+// short Tel Aviv urban trips where 800m of walking beats waiting
+// 15 minutes for a bus.
+//
+// MOTIS V1 doesn't return walk-only itineraries at default mode set,
+// so we synthesize a baseline cost from haversine × circuity ÷ speed.
+// This is rougher than OTP2's actual OSM-routed walk cost but
+// adequate for the threshold semantics — when the trip is long
+// enough that walking is irrelevant, the limit is so loose that
+// nothing drops; when the trip is short, the haversine baseline
+// is close enough to actual walking distance that the filter
+// behaves correctly.
+const WALK_SPEED_MPS = 1.2;
+const TRANSIT_VS_WALK_MULTIPLIER = 1.3;
+const TRANSIT_VS_WALK_OFFSET_SEC = 60;
+
+function haversineMeters(
+  a: { lat: number; lon: number },
+  b: { lat: number; lon: number },
+): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLon = toRad(b.lon - a.lon);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const x =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+type WalkCompareDrop = {
+  dropped: ShapedItinerary;
+  walkBaselineSec: number;
+  limitSec: number;
+};
+
+function transitWorseThanWalkFilter(
+  itineraries: ShapedItinerary[],
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+): { kept: ShapedItinerary[]; drops: WalkCompareDrop[] } {
+  const distM = haversineMeters(
+    { lat: fromLat, lon: fromLon },
+    { lat: toLat, lon: toLon },
+  );
+  const walkBaselineSec = (distM * WALK_CIRCUITY) / WALK_SPEED_MPS;
+  const limitSec =
+    walkBaselineSec * TRANSIT_VS_WALK_MULTIPLIER +
+    TRANSIT_VS_WALK_OFFSET_SEC;
+  const kept: ShapedItinerary[] = [];
+  const drops: WalkCompareDrop[] = [];
+  for (const it of itineraries) {
+    if (it.duration_seconds > limitSec) {
+      drops.push({ dropped: it, walkBaselineSec, limitSec });
+    } else {
+      kept.push(it);
+    }
+  }
+  return { kept, drops };
+}
+
 type CommonTransferOutput = {
   synthetic: ShapedItinerary[];
 };
@@ -2654,7 +2725,7 @@ app.post("/", async (c) => {
     ...alternateBusToTrain,
     ...commonTransferSynth,
   ];
-  const { kept: itineraries, drops: dominanceDrops } =
+  const { kept: afterDominance, drops: dominanceDrops } =
     strictDominanceFilter(allCandidates);
   if (dominanceDrops.length > 0) {
     console.log(
@@ -2665,6 +2736,31 @@ app.post("/", async (c) => {
       const dx = firstTransitLeg(d.dominator);
       console.log(
         `[plan]   drop ${dy?.route_short_name ?? "?"}@${d.dropped.start_time} (end ${d.dropped.end_time}) ← dom by ${dx?.route_short_name ?? "?"}@${d.dominator.start_time} (end ${d.dominator.end_time})`,
+      );
+    }
+  }
+
+  // TransitWorseThanWalkFilter — port of OTP2's
+  // removeTransitWithHigherCostThanBestOnStreetOnly. Drops transit
+  // cards whose duration exceeds 1.30 × baseline_walk + 60s. Walk
+  // baseline is computed from haversine since MOTIS doesn't return
+  // walk-only itineraries.
+  const { kept: itineraries, drops: walkDrops } = transitWorseThanWalkFilter(
+    afterDominance,
+    from.lat,
+    from.lon,
+    to.lat,
+    to.lon,
+  );
+  if (walkDrops.length > 0) {
+    const w = walkDrops[0];
+    console.log(
+      `[plan] transitWorseThanWalk dropped ${walkDrops.length} card(s) (walk baseline=${w.walkBaselineSec.toFixed(0)}s, limit=${w.limitSec.toFixed(0)}s)`,
+    );
+    for (const d of walkDrops) {
+      const dy = firstTransitLeg(d.dropped);
+      console.log(
+        `[plan]   drop ${dy?.route_short_name ?? "?"}@${d.dropped.start_time} (dur ${d.dropped.duration_seconds}s)`,
       );
     }
   }
