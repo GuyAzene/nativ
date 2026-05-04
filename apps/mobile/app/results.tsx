@@ -432,17 +432,29 @@ export default function ResultsScreen() {
   const [sortMode, setSortMode] = useState<SortMode>('best');
   const abortRef = useRef<AbortController | null>(null);
 
-  // Pipeline: aggregate (filter + group + lines) → sort by mode →
-  // diversity filter → take top N → guarantee a rail option survives.
-  // Labels are computed against the visible set so they reflect what
-  // the user actually sees.
-  const visibleCards = useMemo(() => {
+  // Pipeline split into "selection" (stable across sort tabs) and
+  // "ordering" (per tab). The selection set is sorted by Best, run
+  // through diversity, capped at top-N, and rail-guaranteed — all
+  // before the user picks a sort mode. Switching tabs only re-orders
+  // the same set; it never resamples or reprunes.
+  //
+  // Without this, sortByMode ran ahead of diversityFilter so each
+  // tab walked the candidate list in a different order and the
+  // diversity filter "first encountered" different shapes per tab.
+  // Result: 34→train was rank 1 in Best but disappeared entirely
+  // in Fastest.
+  const selectedCards = useMemo(() => {
     if (!itineraries) return [];
     const grouped = aggregate(itineraries, raw.time);
-    const sorted = sortByMode(grouped, sortMode);
-    const top = diversityFilter(sorted, MAX_VISIBLE_CARDS);
-    return ensureRailInVisible(top, sorted);
-  }, [itineraries, raw.time, sortMode]);
+    const sortedByBest = sortByMode(grouped, 'best');
+    const top = diversityFilter(sortedByBest, MAX_VISIBLE_CARDS);
+    return ensureRailInVisible(top, sortedByBest);
+  }, [itineraries, raw.time]);
+
+  const visibleCards = useMemo(
+    () => sortByMode(selectedCards, sortMode),
+    [selectedCards, sortMode],
+  );
 
   const cardLabels = useMemo(
     () => computeLabels(visibleCards),
