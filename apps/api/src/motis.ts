@@ -40,14 +40,13 @@ export async function motisPlan(req: PlanRequest): Promise<unknown> {
     maxPreTransitTime: String(PLAN_MAX_PRE_TRANSIT_TIME),
     maxPostTransitTime: String(PLAN_MAX_POST_TRANSIT_TIME),
     maxTransfers: String(PLAN_MAX_TRANSFERS),
-    // useRoutedTransfers=true makes MOTIS compute on-the-fly OSR
-    // walking between any two stops in range, instead of relying on
-    // the pre-computed transfers.txt only. The MoT feed has no
-    // transfers.txt and our 100m token-cluster synthesis is too
-    // narrow to cover bus↔rail interchanges (e.g., Bursa bus stop
-    // is 270m from Savidor train station). Without this flag, MOTIS
-    // can't even see that bus → walk → train is connected.
-    useRoutedTransfers: "true",
+    // Keep useRoutedTransfers=false so MOTIS honours our synthesized
+    // transfers.txt (500m bus↔rail with 1.4x circuity multiplier)
+    // instead of OSR-routing every walk via streets. With OSR on,
+    // a 12890→37358 bus↔rail interchange routed as 547m / 9 min
+    // through the street grid even though our transfers.txt has
+    // the realistic 372s / 6 min entry — MOTIS preferred OSR.
+    useRoutedTransfers: "false",
     ...(req.arriveBy ? { arriveBy: "true" } : {}),
   });
 
