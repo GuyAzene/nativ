@@ -1824,7 +1824,7 @@ async function fetchConnectorsAtTransferStops(opts: {
 // ─── Strict logical dominance (Rule 3) ────────────────────────────────
 //
 // Drop card Y when there exists card X such that:
-//   - X.first_leg.trip_id == Y.first_leg.trip_id
+//   - X.first_leg.route_short_name == Y.first_leg.route_short_name
 //   - X.connector_set ⊇ Y.connector_set
 //   - X.arrival ≤ Y.arrival
 //   - X.transfers ≤ Y.transfers
@@ -1835,12 +1835,14 @@ async function fetchConnectorsAtTransferStops(opts: {
 // connector-union-card pattern: every dimension a rider could care
 // about is weakly worse on Y, and at least one strictly worse.
 //
-// Trip_id-strict, not route_short_name-strict, on purpose. Two
-// different physical 47 trips at 12:01 and 12:21 are different
-// options for a rider who needs to leave at a specific time —
-// dropping the later one would lose that signal. Section F of the
-// research artefact endorses trip_id; OTP2's GroupBySimilarity is
-// also trip_id-keyed.
+// Keyed on route_short_name, not trip_id. The arrival-time check
+// is the right protector for the "later trip is still useful" case:
+// a later same-line trip that still has a competitive arrival
+// survives (its arrival can be earlier than another card's despite
+// being a later departure, e.g. faster routing variant), while a
+// later same-line trip whose arrival is dominated by another card
+// is noise. Trip_id-keyed missed this — it preserved later 47s
+// whose arrival was dominated by an earlier 47 hub-synth.
 //
 // Replaces the per-synth `commonTransferReplacedKeys` machinery,
 // which was a special-case Rule 3 keyed on connector membership +
@@ -1885,11 +1887,28 @@ function strictlyDominates(
   const yFirst = firstTransitLeg(y);
   if (!xFirst || !yFirst) return false;
 
-  // Same first-leg trip_id. Without trip_ids on either side we
-  // refuse to claim dominance — be conservative (the threading work
-  // makes missing trip_ids rare, but defensive is correct).
-  if (!xFirst.trip_id || !yFirst.trip_id) return false;
-  if (xFirst.trip_id !== yFirst.trip_id) return false;
+  // Same first-leg route_short_name. Note: NOT trip_id-keyed.
+  //
+  // Earlier iterations of this filter required identical trip_id, on
+  // the theory that two physical departures of the same line at e.g.
+  // 12:01 and 12:21 are independent options. In practice the
+  // arrival-time check below is the right protector: a later trip
+  // that still has a competitive arrival survives (because some
+  // earlier trip's arrival can't be ≤ a later trip's), while a later
+  // trip whose arrival is dominated by another card on the list is
+  // noise — same line, same (or subset) connectors, later arrival,
+  // no rider would prefer it. route_short_name keying lets the
+  // dominance fire on these "next 47 doesn't help" cases.
+  //
+  // Risk: short_names that conflate unrelated routes across agencies
+  // (the bus-32 case: 24 unrelated routes share short_name "32").
+  // The connector-set superset check + arrival/walk checks contain
+  // the risk: two unrelated routes that both reach the user's
+  // destination would have to coincidentally share the connector
+  // shape AND the slower one's arrival to fire a drop, which is
+  // implausible for genuinely different physical routes.
+  if (!xFirst.route_short_name || !yFirst.route_short_name) return false;
+  if (xFirst.route_short_name !== yFirst.route_short_name) return false;
 
   // X.connector_set ⊇ Y.connector_set
   const xConn = connectorSetLines(x);
