@@ -49,6 +49,15 @@ const MAX_TOTAL_DURATION_SEC = 90 * 60;
 // the lowest-scoring one.
 const DIVERSITY_JACCARD_THRESHOLD = 0.68;
 
+// Threshold for the post-aggregate distance-merge pass. Two
+// itineraries that share leg structure + line set but differ in
+// alight/board stops collapse to one card if every transit leg's
+// from-stop AND to-stop pair is within this radius. 500m catches
+// the "same line, adjacent stops on a multi-stop cluster" case
+// (e.g. שד' רוקח 13219 / 13258 / 13348 within 178-475m of each
+// other) without folding stops on different streets.
+const ADJACENT_STOP_MERGE_RADIUS_M = 500;
+
 // Two itineraries with the same sequence of (mode, from-stop, to-stop)
 // tuples are the "same route" — we merge them into one card, collecting
 // the distinct route_short_names per leg position. The earliest
@@ -106,6 +115,106 @@ function legAllLines(l: PlanLeg): string[] {
   return Array.from(set);
 }
 
+function haversineM(
+  a: { lat: number; lon: number },
+  b: { lat: number; lon: number },
+): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLon = toRad(b.lon - a.lon);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const x =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+// Two grouped itineraries collapse to one card if they share leg
+// structure (same modes per slot), every transit leg has at least
+// one common line, and every transit leg's from-stop AND to-stop
+// pair is within ADJACENT_STOP_MERGE_RADIUS_M of each other.
+//
+// This is the post-aggregate pass for Bug 1 (rank 1+2 alight-cluster
+// duplicates). The signature-only merge in `aggregate` keys on
+// stop_id; itineraries that differ only by which member of a tight
+// stop cluster each leg uses end up in different signature buckets
+// and don't merge there. The grid-based signature alternative
+// (snap to 0.003° / 0.005°) didn't reliably catch the שד' רוקח case
+// because cluster members straddle grid lines (13219 lat 32.1075 is
+// exactly on a 0.003° boundary). Distance-based pairwise merge is
+// robust and stays cheap at our cardinality (≤15 groups).
+function aggregatedItinerariesMergeable(
+  a: AggregatedItinerary,
+  b: AggregatedItinerary,
+): boolean {
+  const la = a.representative.legs;
+  const lb = b.representative.legs;
+  if (la.length !== lb.length) return false;
+  for (let i = 0; i < la.length; i++) {
+    const ma = la[i].mode.toUpperCase();
+    const mb = lb[i].mode.toUpperCase();
+    if (ma !== mb) return false;
+    if (ma === 'WALK') continue;
+    const linesA = new Set(a.linesByLeg[i] ?? []);
+    const linesB = b.linesByLeg[i] ?? [];
+    if (linesB.length === 0 || !linesB.some((l) => linesA.has(l))) {
+      return false;
+    }
+    if (
+      haversineM(la[i].from, lb[i].from) > ADJACENT_STOP_MERGE_RADIUS_M ||
+      haversineM(la[i].to, lb[i].to) > ADJACENT_STOP_MERGE_RADIUS_M
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mergeAggregatedPair(
+  a: AggregatedItinerary,
+  b: AggregatedItinerary,
+): AggregatedItinerary {
+  // Pick the representative with shorter total walking — that's the
+  // one the rider would naturally prefer, and its leg shape will
+  // drive the displayed distances/times. Lines from the absorbed
+  // group fold into linesByLeg per slot.
+  const aWalk = totalWalkSec(a.representative);
+  const bWalk = totalWalkSec(b.representative);
+  const winner = bWalk < aWalk ? b : a;
+  const loser = winner === a ? b : a;
+  const newLBL = winner.linesByLeg.map((lines, i) => {
+    const set = new Set(lines);
+    for (const l of loser.linesByLeg[i] ?? []) set.add(l);
+    return Array.from(set);
+  });
+  return { representative: winner.representative, linesByLeg: newLBL };
+}
+
+function mergeAdjacentStopDuplicates(
+  groups: AggregatedItinerary[],
+): AggregatedItinerary[] {
+  const result = [...groups];
+  // Iterate-until-stable for transitive merges (A↔B and B↔C → A+B+C).
+  // O(N² * iter) over typically ≤15 groups; the cost is negligible.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    outer: for (let i = 0; i < result.length; i++) {
+      for (let j = i + 1; j < result.length; j++) {
+        if (aggregatedItinerariesMergeable(result[i], result[j])) {
+          result[i] = mergeAggregatedPair(result[i], result[j]);
+          result.splice(j, 1);
+          changed = true;
+          break outer;
+        }
+      }
+    }
+  }
+  return result;
+}
+
 function aggregate(
   itineraries: Itinerary[],
   requestedTimeIso: string | undefined,
@@ -159,7 +268,7 @@ function aggregate(
   //      keep only in the FIRST occurrence — same logic, the user
   //      isn't going to transfer X→X mid-trip.
   // Display goes from "24/25/125/126 → 24/47" to "24/25/125/126 → 47".
-  return Array.from(groups.values()).map((g) => {
+  const cleanedGroups = Array.from(groups.values()).map((g) => {
     const primaries: string[] = [];
     g.representative.legs.forEach((l) => {
       if (l.mode.toUpperCase() === 'WALK') return;
@@ -178,6 +287,11 @@ function aggregate(
     });
     return { ...g, linesByLeg: cleaned.map(sortLines) };
   });
+  // Post-pass: collapse adjacent-stop duplicates that the exact-stop
+  // signature missed (Bug 1). Same line(s), same arrival, alight stops
+  // 100-500m apart on the same physical cluster — single card from
+  // the rider's perspective.
+  return mergeAdjacentStopDuplicates(cleanedGroups);
 }
 
 // ─── Sort modes + diversity ──────────────────────────────────────────
