@@ -44,6 +44,12 @@ type MotisLeg = {
   routeShortName?: string;
   routeLongName?: string;
   headsign?: string;
+  // MOTIS exposes the underlying GTFS trip_id natively; we capture
+  // it so synth grouping can key on the physical trip rather than
+  // route_short_name. Same short_name across agencies (e.g. 24
+  // unrelated "32" routes) wrongly collides under name grouping;
+  // trip_id is unique-per-physical-run.
+  tripId?: string;
 };
 
 // Convert an ISO timestamp to a calendar date in Asia/Jerusalem (the
@@ -365,6 +371,11 @@ type ShapedItinerary = {
     headsign?: string;
     alternate_lines?: string[];
     intermediate_stops?: IntermediateStop[];
+    // GTFS trip_id of the physical run. Threaded through from MOTIS
+    // (native field on rail/bus legs) and from each synthesizer's leg
+    // construction so synth candidate grouping keys on trip identity,
+    // not route_short_name.
+    trip_id?: string;
   }>;
 };
 
@@ -731,6 +742,10 @@ async function synthesizeEarlierItineraries(
           route_long_name:
             earliest.route_long_name ?? leg.route_long_name,
           headsign: earliest.trip_headsign ?? leg.headsign,
+          trip_id: earliest.trip_id,
+          // Different physical trip from the MOTIS exemplar — alts
+          // need re-enrichment for this trip's (from, to) pair.
+          alternate_lines: undefined,
         };
       }
       if (
@@ -766,6 +781,8 @@ async function synthesizeEarlierItineraries(
           route_long_name:
             altSecondLeg.route_long_name ?? leg.route_long_name,
           headsign: altSecondLeg.trip_headsign ?? leg.headsign,
+          trip_id: altSecondLeg.trip_id,
+          alternate_lines: undefined,
         };
       }
       if (
@@ -1400,6 +1417,7 @@ async function synthesizeAlternateBusToTrain(
             route_short_name: c.route_short_name,
             route_long_name: c.route_long_name ?? undefined,
             headsign: c.trip_headsign ?? undefined,
+            trip_id: c.trip_id,
           },
           {
             mode: "WALK",
@@ -1436,6 +1454,12 @@ async function synthesizeAlternateBusToTrain(
             headsign:
               trainTrip.trip_headsign ??
               corridor.exemplarTrainLeg.headsign,
+            trip_id: trainTrip.trip_id,
+            // Different train trip than the exemplar — alts inherited
+            // from spread are stale; clear so re-enrichment picks the
+            // right pair (rail_from → rail_to is unchanged so this
+            // typically yields the same set, but staying defensive).
+            alternate_lines: undefined,
           },
         ];
         // Slide the final walk to anchor at the new train arrival.
@@ -1496,6 +1520,13 @@ const COMMON_TRANSFER_DEST_RADIUS_M = 500;
 const COMMON_TRANSFER_PLATFORM_WAIT_CAP_SEC = 20 * 60;
 const COMMON_TRANSFER_HARD_CAP = 10;
 const COMMON_TRANSFER_CONNECTORS_PER_CARD = 5;
+// Defense-in-depth cap on the first-leg lines union surfaced as
+// alternate_lines on a synth card's first transit leg. Once the
+// alts-staleness fix is in place, the natural union for a synth's
+// (from, transfer_stop) pair is typically 1-3 lines (only the lines
+// genuinely running that exact segment). 3 keeps the displayed
+// "X/Y/Z → ..." readable even if the alts query somehow over-returns.
+const COMMON_TRANSFER_FIRST_LEG_UNION_CAP = 3;
 // Drop a component itinerary if the synthetic's earliest arrival is
 // within this many seconds of it. The synth covers it.
 const COMMON_TRANSFER_REPLACE_TOLERANCE_SEC = 3 * 60;
@@ -1794,16 +1825,24 @@ async function synthesizeCommonTransferPoint(
     replacedItineraryKeys: new Set(),
   };
 
-  // Group MOTIS itineraries with shape walk-bus-walk-bus-walk by their
-  // first transit line. Bus→train and longer shapes are handled by
-  // their own synthesizers.
+  // Group MOTIS itineraries with shape walk-bus-walk-bus-walk by the
+  // first leg's TRIP_ID (the underlying GTFS physical run), not by
+  // route_short_name. Same-name lines across different agencies/
+  // corridors share short_names but are not interchangeable
+  // (the bus-32 case: 24 unrelated routes share short_name "32").
+  // Same-trip = genuinely the same physical bus = genuinely
+  // interchangeable. Falls back to route_short_name when trip_id is
+  // missing — defensive only; threading was added so this fallback
+  // shouldn't trip in practice.
+  // Bus→train and longer shapes are handled by their own
+  // synthesizers.
   type GroupItin = {
     firstLineLeg: ShapedItinerary["legs"][number];
     secondLineLeg: ShapedItinerary["legs"][number];
     full: ShapedItinerary;
     finalWalkLeg: ShapedItinerary["legs"][number] | null;
   };
-  const byFirstLine = new Map<string, GroupItin[]>();
+  const byFirstTrip = new Map<string, GroupItin[]>();
   for (const it of shaped) {
     const transit = it.legs.filter((l) => l.mode.toUpperCase() !== "WALK");
     if (transit.length !== 2) continue;
@@ -1818,26 +1857,28 @@ async function synthesizeCommonTransferPoint(
     const lastLeg = it.legs[it.legs.length - 1];
     const finalWalk =
       lastLeg && lastLeg.mode.toUpperCase() === "WALK" ? lastLeg : null;
-    const arr = byFirstLine.get(transit[0].route_short_name) ?? [];
+    const groupKey = transit[0].trip_id ?? `name:${transit[0].route_short_name}`;
+    const arr = byFirstTrip.get(groupKey) ?? [];
     arr.push({
       firstLineLeg: transit[0],
       secondLineLeg: transit[1],
       full: it,
       finalWalkLeg: finalWalk,
     });
-    byFirstLine.set(transit[0].route_short_name, arr);
+    byFirstTrip.set(groupKey, arr);
   }
 
   // Only synthesize where ≥2 distinct second-lines exist on the same
-  // first line.
+  // first-leg trip.
   type Candidate = {
+    groupKey: string;
     firstLine: string;
     items: GroupItin[];
     distinctSecond: Set<string>;
     exemplar: GroupItin;
   };
   const candidates: Candidate[] = [];
-  for (const [firstLine, items] of byFirstLine) {
+  for (const [groupKey, items] of byFirstTrip) {
     const distinctSecond = new Set<string>();
     for (const i of items) {
       if (i.secondLineLeg.route_short_name) {
@@ -1854,7 +1895,13 @@ async function synthesizeCommonTransferPoint(
         ? a
         : b,
     );
-    candidates.push({ firstLine, items, distinctSecond, exemplar });
+    candidates.push({
+      groupKey,
+      firstLine: exemplar.firstLineLeg.route_short_name!,
+      items,
+      distinctSecond,
+      exemplar,
+    });
   }
   if (candidates.length === 0) return empty;
 
@@ -2057,6 +2104,15 @@ async function synthesizeCommonTransferPoint(
           (new Date(firstLegArrIso).getTime() -
             new Date(firstLegRideStartIso).getTime()) /
           1000,
+        // trip_id stays the same as the exemplar — we're modifying
+        // where to alight, not which physical trip the rider boards.
+        trip_id: firstLeg.trip_id,
+        // Drop the exemplar's alts list. They were computed for the
+        // exemplar's original (from, to) pair; since we changed `to`
+        // to the synth's chosen transfer stop, those alts are stale.
+        // The handler's enrichment step then fills in alts for the
+        // new (from, transfer_stop) pair.
+        alternate_lines: undefined,
       },
       {
         mode: "WALK",
@@ -2103,6 +2159,7 @@ async function synthesizeCommonTransferPoint(
         route_short_name: primaryConnector.conn_line,
         route_long_name: primaryConnector.conn_long_name ?? undefined,
         headsign: primaryConnector.conn_headsign ?? undefined,
+        trip_id: primaryConnector.trip_id,
         // Surface the full connector union as alternates so the mobile
         // /-separated display reads "47 → 89/176/271".
         alternate_lines: connectorList.map((c) => c.conn_line),
@@ -2261,6 +2318,7 @@ app.post("/", async (c) => {
       route_short_name: leg.routeShortName,
       route_long_name: leg.routeLongName,
       headsign: leg.headsign,
+      trip_id: leg.tripId,
       alternate_lines: undefined as string[] | undefined,
     })),
   }));
@@ -2448,14 +2506,41 @@ app.post("/", async (c) => {
         if (!leg.from.stop_id || !leg.to.stop_id) return leg;
         // Don't overwrite the connector leg's alternates — synthesizer
         // already populated them with the connector union. Only apply
-        // alternate-line enrichment to the first leg.
+        // alternate-line enrichment to the first leg, where the synth
+        // intentionally cleared alternate_lines so we can re-fetch
+        // them for the new (from, transfer_stop) pair.
         if (leg.alternate_lines && leg.alternate_lines.length > 0) return leg;
-        const alts = alternateMap.get(
-          `${leg.from.stop_id}|${leg.to.stop_id}`,
-        );
-        return alts && alts.length > 0
-          ? { ...leg, alternate_lines: alts }
-          : leg;
+        let alts =
+          alternateMap.get(`${leg.from.stop_id}|${leg.to.stop_id}`) ?? [];
+        if (alts.length === 0) return leg;
+        if (alts.length > COMMON_TRANSFER_FIRST_LEG_UNION_CAP) {
+          // Sort numeric-first then lexical (matches the mobile
+          // sortLines behaviour) and truncate. Always keep the leg's
+          // primary if it appears in alts.
+          const sorted = [...alts].sort((a, b) => {
+            const na = Number(a);
+            const nb = Number(b);
+            const aNum = !Number.isNaN(na);
+            const bNum = !Number.isNaN(nb);
+            if (aNum && bNum) return na - nb;
+            if (aNum) return -1;
+            if (bNum) return 1;
+            return a.localeCompare(b);
+          });
+          const primary = leg.route_short_name;
+          const kept: string[] = [];
+          if (primary && sorted.includes(primary)) kept.push(primary);
+          for (const l of sorted) {
+            if (kept.length >= COMMON_TRANSFER_FIRST_LEG_UNION_CAP) break;
+            if (l !== primary) kept.push(l);
+          }
+          const dropped = sorted.filter((l) => !kept.includes(l));
+          console.warn(
+            `[plan] common-transfer first-leg alts (${leg.from.stop_id}→${leg.to.stop_id}, primary=${primary}) ${alts.length} lines, capped to ${COMMON_TRANSFER_FIRST_LEG_UNION_CAP}. kept=${kept.join(",")} dropped=${dropped.join(",")}`,
+          );
+          alts = kept;
+        }
+        return { ...leg, alternate_lines: alts };
       }),
     }));
     commonTransferReplacedKeys = result.replacedItineraryKeys;
