@@ -119,9 +119,16 @@ COPY (
       )
   ),
   bus_rail_pairs AS (
+    -- Multiplier 1.4 = Boscoe 2012 mean network-to-Euclidean circuity
+    -- factor for urban grids (66k OD pairs, US road network).
+    -- Without it MOTIS's OSR-routed walk (which respects sidewalks
+    -- and street circuity) is much longer than the synthesized
+    -- transfer (straight-line / 1.2), so MOTIS picks the OSR walk
+    -- and the bus → rail transfer becomes 9 min instead of the
+    -- realistic 4 min through the station's underground concourse.
     SELECT b.stop_id AS u, r.stop_id AS v,
       GREATEST(60, CEIL(
-        ST_Distance(b.geom::geography, r.geom::geography) / 1.2
+        ST_Distance(b.geom::geography, r.geom::geography) * 1.4 / 1.2
       ))::int AS sec
     FROM bus_stops b
     JOIN rail_stops r
@@ -129,7 +136,7 @@ COPY (
     UNION ALL
     SELECT r.stop_id AS u, b.stop_id AS v,
       GREATEST(60, CEIL(
-        ST_Distance(b.geom::geography, r.geom::geography) / 1.2
+        ST_Distance(b.geom::geography, r.geom::geography) * 1.4 / 1.2
       ))::int AS sec
     FROM bus_stops b
     JOIN rail_stops r

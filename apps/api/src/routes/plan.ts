@@ -14,6 +14,17 @@ const planRequest = z.object({
   arriveBy: z.boolean().default(false),
 });
 
+// Multiplier from straight-line distance to actual network-routed
+// walking distance. Boscoe et al. 2012 measured a mean of 1.42 across
+// 66,000 OD pairs in the US road network; Ballou et al. 2002 found
+// 1.46 mean across European countries. We pick 1.4 as the conservative
+// urban-grid value (Boeing 2017 found 1.18-1.20 for grid cities like
+// Tel Aviv but pedestrian networks add ~2-5pp from required crosswalks).
+// Without this, synth-side walks (straight-line) under-counted and
+// looked falsely better than MOTIS-Pareto ones (which use real OSR
+// routing and pick up street circuity).
+const WALK_CIRCUITY = 1.4;
+
 type MotisItinerary = {
   duration: number;
   startTime: string;
@@ -1099,7 +1110,10 @@ async function synthesizeAlternateBusToTrain(
     if (trainTrips.length === 0) continue;
     for (const c of busCandidates) {
       if (seenLine.has(c.route_short_name)) continue;
-      const railWalkSec = Math.max(60, Math.ceil(c.rail_walk_m / 1.2));
+      const railWalkSec = Math.max(
+        60,
+        Math.ceil((c.rail_walk_m * WALK_CIRCUITY) / 1.2),
+      );
       const busArrSec = hmsToSeconds(c.bus_arr_hms);
       const earliestBoardSec = busArrSec + railWalkSec;
       // Pair this bus with the EARLIEST train it can still catch,
@@ -1116,7 +1130,10 @@ async function synthesizeAlternateBusToTrain(
       if (!trainTrip) continue;
       seenLine.add(c.route_short_name);
 
-      const originWalkSec = Math.max(60, Math.ceil(c.origin_walk_m / 1.2));
+      const originWalkSec = Math.max(
+        60,
+        Math.ceil((c.origin_walk_m * WALK_CIRCUITY) / 1.2),
+      );
       const busDepIso = hmsToIsoUtc(c.bus_dep_hms, date);
       const busArrIso = hmsToIsoUtc(c.bus_arr_hms, date);
       const originWalkStartIso = new Date(
