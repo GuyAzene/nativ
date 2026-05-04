@@ -67,7 +67,16 @@ function legSignature(l: PlanLeg): string {
 }
 
 function itinerarySignature(it: Itinerary): string {
-  return it.legs.map(legSignature).join('::');
+  // Only transit legs contribute to the signature. WALK leg
+  // coordinates/durations differ slightly between MOTIS-routed and
+  // synth-built itineraries even when they describe the same physical
+  // hop (snap-to-OSM, straight-line vs OSR), and that was leaving us
+  // with "55→train" + "61→train" as two separate cards when they
+  // should have merged into one "55/61→train".
+  return it.legs
+    .filter((l) => l.mode.toUpperCase() !== 'WALK')
+    .map(legSignature)
+    .join('::');
 }
 
 // Sort line numbers naturally — pure-numeric ascending, then anything
@@ -141,10 +150,27 @@ function aggregate(
       }
     });
   }
-  return Array.from(groups.values()).map((g) => ({
-    ...g,
-    linesByLeg: g.linesByLeg.map(sortLines),
-  }));
+  // Strip cross-leg alternate-line collisions. If line 24 is the
+  // PRIMARY line of leg[0], it shouldn't appear as an "alternate" of
+  // leg[2] — the user picking 24 for leg[0] would just stay on it,
+  // not transfer to itself. The collected alternates are correct at
+  // the SQL level (line X really does serve both physical hops) but
+  // displaying them as transferable alternatives reads as "transfer
+  // 24 → 24" which is nonsensical.
+  return Array.from(groups.values()).map((g) => {
+    const primaries: string[] = [];
+    g.representative.legs.forEach((l) => {
+      if (l.mode.toUpperCase() === 'WALK') return;
+      if (l.route_short_name) primaries.push(l.route_short_name);
+    });
+    const cleaned = g.linesByLeg.map((lines, i) => {
+      const thisPrimary = g.representative.legs[i]?.route_short_name;
+      return lines.filter(
+        (line) => line === thisPrimary || !primaries.includes(line),
+      );
+    });
+    return { ...g, linesByLeg: cleaned.map(sortLines) };
+  });
 }
 
 // ─── Sort modes + diversity ──────────────────────────────────────────
