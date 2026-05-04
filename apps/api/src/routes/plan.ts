@@ -1527,9 +1527,6 @@ const COMMON_TRANSFER_CONNECTORS_PER_CARD = 5;
 // genuinely running that exact segment). 3 keeps the displayed
 // "X/Y/Z → ..." readable even if the alts query somehow over-returns.
 const COMMON_TRANSFER_FIRST_LEG_UNION_CAP = 3;
-// Drop a component itinerary if the synthetic's earliest arrival is
-// within this many seconds of it. The synth covers it.
-const COMMON_TRANSFER_REPLACE_TOLERANCE_SEC = 3 * 60;
 
 type DestNearStop = {
   stop_id: string;
@@ -1798,20 +1795,134 @@ async function fetchConnectorsAtTransferStops(opts: {
   `) as ConnectorTripRow[];
 }
 
-type CommonTransferOutput = {
-  synthetic: ShapedItinerary[];
-  // Keys (stable per-itinerary) of MOTIS itineraries the caller
-  // should drop because a synthetic card supersedes them within the
-  // 3-min replace tolerance.
-  replacedItineraryKeys: Set<string>;
+// ─── Strict logical dominance (Rule 3) ────────────────────────────────
+//
+// Drop card Y when there exists card X such that:
+//   - X.first_leg.trip_id == Y.first_leg.trip_id
+//   - X.connector_set ⊇ Y.connector_set
+//   - X.arrival ≤ Y.arrival
+//   - X.transfers ≤ Y.transfers
+//   - X.walk ≤ Y.walk
+//   - at least one of the above is strict (avoid identity)
+//
+// This is the formalisation of "rank A makes rank B redundant" in the
+// connector-union-card pattern: every dimension a rider could care
+// about is weakly worse on Y, and at least one strictly worse.
+//
+// Trip_id-strict, not route_short_name-strict, on purpose. Two
+// different physical 47 trips at 12:01 and 12:21 are different
+// options for a rider who needs to leave at a specific time —
+// dropping the later one would lose that signal. Section F of the
+// research artefact endorses trip_id; OTP2's GroupBySimilarity is
+// also trip_id-keyed.
+//
+// Replaces the per-synth `commonTransferReplacedKeys` machinery,
+// which was a special-case Rule 3 keyed on connector membership +
+// 3-min time tolerance. One global filter is the right shape; two
+// implementations of the same rule will diverge.
+
+function firstTransitLeg(
+  it: ShapedItinerary,
+): ShapedItinerary["legs"][number] | undefined {
+  return it.legs.find((l) => l.mode.toUpperCase() !== "WALK");
+}
+
+function connectorSetLines(it: ShapedItinerary): Set<string> {
+  // Lines used in any transit leg AFTER the first. A leg contributes
+  // its route_short_name plus all server-attached alternate_lines —
+  // alternates are equivalent options the rider can take instead of
+  // the primary, so they count as part of the set.
+  const set = new Set<string>();
+  const transit = it.legs.filter((l) => l.mode.toUpperCase() !== "WALK");
+  for (let i = 1; i < transit.length; i++) {
+    const leg = transit[i];
+    if (leg.route_short_name) set.add(leg.route_short_name);
+    for (const alt of leg.alternate_lines ?? []) set.add(alt);
+  }
+  return set;
+}
+
+function totalWalkSeconds(it: ShapedItinerary): number {
+  let s = 0;
+  for (const leg of it.legs) {
+    if (leg.mode.toUpperCase() === "WALK") s += leg.duration_seconds;
+  }
+  return s;
+}
+
+function strictlyDominates(
+  x: ShapedItinerary,
+  y: ShapedItinerary,
+): boolean {
+  if (x === y) return false;
+  const xFirst = firstTransitLeg(x);
+  const yFirst = firstTransitLeg(y);
+  if (!xFirst || !yFirst) return false;
+
+  // Same first-leg trip_id. Without trip_ids on either side we
+  // refuse to claim dominance — be conservative (the threading work
+  // makes missing trip_ids rare, but defensive is correct).
+  if (!xFirst.trip_id || !yFirst.trip_id) return false;
+  if (xFirst.trip_id !== yFirst.trip_id) return false;
+
+  // X.connector_set ⊇ Y.connector_set
+  const xConn = connectorSetLines(x);
+  const yConn = connectorSetLines(y);
+  for (const c of yConn) if (!xConn.has(c)) return false;
+
+  const xArr = new Date(x.end_time).getTime();
+  const yArr = new Date(y.end_time).getTime();
+  if (xArr > yArr) return false;
+
+  if (x.transfers > y.transfers) return false;
+
+  const xWalk = totalWalkSeconds(x);
+  const yWalk = totalWalkSeconds(y);
+  if (xWalk > yWalk) return false;
+
+  // At least one strict — otherwise X and Y are identical on every
+  // axis we care about and dropping either is arbitrary.
+  const strictArr = xArr < yArr;
+  const strictXfer = x.transfers < y.transfers;
+  const strictWalk = xWalk < yWalk;
+  const strictConn = xConn.size > yConn.size;
+  return strictArr || strictXfer || strictWalk || strictConn;
+}
+
+type DominanceDrop = {
+  dropped: ShapedItinerary;
+  dominator: ShapedItinerary;
 };
 
-function itineraryReplaceKey(it: ShapedItinerary): string {
-  // Stable key for replace bookkeeping. start_time + first transit
-  // leg's (line, from, to) is unique enough across our candidate set.
-  const transit = it.legs.find((l) => l.mode.toUpperCase() !== "WALK");
-  return `${it.start_time}|${transit?.route_short_name ?? ""}|${transit?.from.stop_id ?? ""}|${transit?.to.stop_id ?? ""}`;
+function strictDominanceFilter(
+  itineraries: ShapedItinerary[],
+): { kept: ShapedItinerary[]; drops: DominanceDrop[] } {
+  const dropped = new Set<number>();
+  const drops: DominanceDrop[] = [];
+  // Don't skip already-dropped i's — even a card that's later
+  // dropped by a third dominator can validly dominate something
+  // else, and the relation should be order-independent.
+  for (let i = 0; i < itineraries.length; i++) {
+    for (let j = 0; j < itineraries.length; j++) {
+      if (i === j || dropped.has(j)) continue;
+      if (strictlyDominates(itineraries[i], itineraries[j])) {
+        dropped.add(j);
+        drops.push({
+          dropped: itineraries[j],
+          dominator: itineraries[i],
+        });
+      }
+    }
+  }
+  return {
+    kept: itineraries.filter((_, idx) => !dropped.has(idx)),
+    drops,
+  };
 }
+
+type CommonTransferOutput = {
+  synthetic: ShapedItinerary[];
+};
 
 async function synthesizeCommonTransferPoint(
   shaped: ShapedItinerary[],
@@ -1822,7 +1933,6 @@ async function synthesizeCommonTransferPoint(
 ): Promise<CommonTransferOutput> {
   const empty: CommonTransferOutput = {
     synthetic: [],
-    replacedItineraryKeys: new Set(),
   };
 
   // Group MOTIS itineraries with shape walk-bus-walk-bus-walk by the
@@ -1957,7 +2067,6 @@ async function synthesizeCommonTransferPoint(
   }
 
   const synthetic: ShapedItinerary[] = [];
-  const replacedItineraryKeys = new Set<string>();
 
   for (const cand of candidates) {
     if (synthetic.length >= COMMON_TRANSFER_HARD_CAP) {
@@ -2192,29 +2301,14 @@ async function synthesizeCommonTransferPoint(
       transfers: 1,
       legs,
     });
-
-    // Mark replaced components: any group member whose second-line
-    // is in the synthetic's connector union AND who arrives no more
-    // than COMMON_TRANSFER_REPLACE_TOLERANCE_SEC LATER than the
-    // synthetic. Asymmetric on purpose — if the synth is faster, the
-    // component is dominated and should drop. If the synth is
-    // meaningfully slower (>3 min), keep both so the rider sees the
-    // commit-now-for-faster trade-off.
-    const synthEndMs = new Date(endTime).getTime();
-    for (const member of cand.items) {
-      const memberEndMs = new Date(member.full.end_time).getTime();
-      const synthSlowerBy = (synthEndMs - memberEndMs) / 1000;
-      if (
-        synthSlowerBy <= COMMON_TRANSFER_REPLACE_TOLERANCE_SEC &&
-        member.secondLineLeg.route_short_name &&
-        winner.bestPerLine.has(member.secondLineLeg.route_short_name)
-      ) {
-        replacedItineraryKeys.add(itineraryReplaceKey(member.full));
-      }
-    }
+    // Component-replacement was previously done here via
+    // commonTransferReplacedKeys (3-min tolerance, second-line ∈
+    // connector union). That logic is now subsumed by the global
+    // strictDominanceFilter applied after all sources are merged —
+    // one filter, one rule.
   }
 
-  return { synthetic, replacedItineraryKeys };
+  return { synthetic };
 }
 
 app.post("/", async (c) => {
@@ -2485,7 +2579,6 @@ app.post("/", async (c) => {
   // (arrival, transfers) winner per cell, so siblings that share an
   // upstream hub never surface as a single transfer-flexible card.
   let commonTransferSynth: ShapedItinerary[] = [];
-  let commonTransferReplacedKeys = new Set<string>();
   try {
     const result = await synthesizeCommonTransferPoint(
       // Feed all bus→bus shapes into the candidate pool — including
@@ -2543,25 +2636,38 @@ app.post("/", async (c) => {
         return { ...leg, alternate_lines: alts };
       }),
     }));
-    commonTransferReplacedKeys = result.replacedItineraryKeys;
   } catch (err) {
     console.error("[plan] common-transfer synthesis failed:", err);
   }
 
-  // Drop component itineraries the common-transfer synth supersedes
-  // (their second-line is in the synthetic's connector union AND the
-  // synth's arrival is no more than 3 min slower). Filter applies to
-  // all three upstream sources — MOTIS-direct, synthesizeEarlier,
-  // and the bus→train synth — so the synth-derived components don't
-  // leak past the replace.
-  const dropReplaced = (its: ShapedItinerary[]) =>
-    its.filter((it) => !commonTransferReplacedKeys.has(itineraryReplaceKey(it)));
-  const itineraries = [
-    ...dropReplaced(enrichedItineraries),
-    ...dropReplaced(synthetic),
-    ...dropReplaced(alternateBusToTrain),
+  // Strict-dominance pass across ALL sources (MOTIS-direct, the
+  // earlier-trip synth, the bus→train synth, and the common-transfer
+  // synth). Drops Y when there's an X with the same first-leg trip_id,
+  // a connector_set that's a superset of Y's, and weakly-better
+  // arrival/transfers/walk. Replaces the per-synth replacement
+  // bookkeeping that synthesizeCommonTransferPoint used to do — one
+  // global filter, one rule, no ambiguity about which source's
+  // outputs are subject to it.
+  const allCandidates = [
+    ...enrichedItineraries,
+    ...synthetic,
+    ...alternateBusToTrain,
     ...commonTransferSynth,
   ];
+  const { kept: itineraries, drops: dominanceDrops } =
+    strictDominanceFilter(allCandidates);
+  if (dominanceDrops.length > 0) {
+    console.log(
+      `[plan] strictDominance dropped ${dominanceDrops.length} card(s)`,
+    );
+    for (const d of dominanceDrops) {
+      const dy = firstTransitLeg(d.dropped);
+      const dx = firstTransitLeg(d.dominator);
+      console.log(
+        `[plan]   drop ${dy?.route_short_name ?? "?"}@${d.dropped.start_time} (end ${d.dropped.end_time}) ← dom by ${dx?.route_short_name ?? "?"}@${d.dominator.start_time} (end ${d.dominator.end_time})`,
+      );
+    }
+  }
 
   // Clean-name override — replace MOTIS's polluted display names with
   // the original DB stop_name for every leg endpoint that has a
