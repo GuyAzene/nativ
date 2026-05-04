@@ -853,10 +853,19 @@ async function fetchAlternateFirstLegsForTrain(opts: {
   date: string;
   excludedLineNames: string[];
 }): Promise<AlternateFirstLegRow[]> {
-  // Pick one trip per (line, origin_stop, near_rail_stop) — the LATEST
-  // qualifying departure, so the user has the shortest possible wait at
-  // the rail platform. Restricted to buses (route_type=3); rail-on-rail
-  // transfers aren't the user's concern here.
+  // Two-stage query:
+  //   1. canonical_pair: pick ONE (origin_stop, near_rail_stop) pair per
+  //      route_short_name — the one with the LEAST total walking. Sorting
+  //      on departure_time alone meant a stop 5× farther from home but
+  //      with a trip 30s earlier won (e.g. for line 55 the synthesizer
+  //      chose 13682 at 275m over 13685 at 60m).
+  //   2. outer: return ALL trips on that canonical pair within the
+  //      window. The synthesiser's caller then iterates these rows
+  //      paired against each candidate train trip — emitting both a
+  //      dep-earliest and dep-latest viable bus per (line, train_trip)
+  //      cell rather than locking in one bus per line up-front.
+  // Restricted to buses (route_type=3); rail-on-rail transfers aren't
+  // the user's concern here.
   const excluded =
     opts.excludedLineNames.length > 0 ? opts.excludedLineNames : [""];
   const rows = (await sql`
@@ -904,36 +913,75 @@ async function fetchAlternateFirstLegsForTrain(opts: {
               WHEN 3 THEN wednesday WHEN 4 THEN thursday
               WHEN 5 THEN friday WHEN 6 THEN saturday
             END = 1
+    ),
+    canonical_pair AS (
+      SELECT DISTINCT ON (r.route_short_name)
+        r.route_short_name,
+        r.route_long_name,
+        r.route_id,
+        o.stop_id AS origin_stop_id,
+        o.stop_name AS origin_stop_name,
+        o.stop_lat AS origin_stop_lat,
+        o.stop_lon AS origin_stop_lon,
+        o.origin_walk_m,
+        rn.stop_id AS rail_near_stop_id,
+        rn.stop_name AS rail_near_stop_name,
+        rn.stop_lat AS rail_near_stop_lat,
+        rn.stop_lon AS rail_near_stop_lon,
+        rn.rail_walk_m
+      FROM stop_times st1
+      JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+        AND st2.stop_sequence > st1.stop_sequence
+      JOIN trips t ON t.trip_id = st1.trip_id
+        AND t.service_id IN (SELECT service_id FROM active_today)
+      JOIN routes r ON r.route_id = t.route_id
+      JOIN origin_stops o ON o.stop_id = st1.stop_id
+      JOIN rail_near_stops rn ON rn.stop_id = st2.stop_id
+      WHERE r.route_type = 3
+        AND r.route_short_name IS NOT NULL
+        AND NOT (r.route_short_name = ANY(${excluded}::text[]))
+        AND (
+          SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
+          + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
+          + SPLIT_PART(st1.departure_time, ':', 3)::int
+        ) >= ${opts.earliestBusDepSec}
+        AND (
+          SPLIT_PART(st2.arrival_time, ':', 1)::int * 3600
+          + SPLIT_PART(st2.arrival_time, ':', 2)::int * 60
+          + SPLIT_PART(st2.arrival_time, ':', 3)::int
+        ) <= ${opts.latestBusArrSec}
+        AND COALESCE(st1.pickup_type, 0) = 0
+        AND COALESCE(st2.drop_off_type, 0) = 0
+      ORDER BY r.route_short_name,
+               (o.origin_walk_m + rn.rail_walk_m) ASC,
+               st1.departure_time ASC
     )
-    SELECT DISTINCT ON (r.route_short_name)
-      r.route_short_name,
-      r.route_long_name,
+    SELECT
+      cp.route_short_name,
+      cp.route_long_name,
       t.trip_headsign,
       st1.trip_id,
-      st1.stop_id AS origin_stop_id,
-      o.stop_name AS origin_stop_name,
-      o.stop_lat AS origin_stop_lat,
-      o.stop_lon AS origin_stop_lon,
-      o.origin_walk_m,
+      cp.origin_stop_id,
+      cp.origin_stop_name,
+      cp.origin_stop_lat,
+      cp.origin_stop_lon,
+      cp.origin_walk_m,
       st1.departure_time AS bus_dep_hms,
-      st2.stop_id AS rail_near_stop_id,
-      rn.stop_name AS rail_near_stop_name,
-      rn.stop_lat AS rail_near_stop_lat,
-      rn.stop_lon AS rail_near_stop_lon,
-      rn.rail_walk_m,
+      cp.rail_near_stop_id,
+      cp.rail_near_stop_name,
+      cp.rail_near_stop_lat,
+      cp.rail_near_stop_lon,
+      cp.rail_walk_m,
       st2.arrival_time AS bus_arr_hms
-    FROM stop_times st1
+    FROM canonical_pair cp
+    JOIN stop_times st1 ON st1.stop_id = cp.origin_stop_id
     JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+      AND st2.stop_id = cp.rail_near_stop_id
       AND st2.stop_sequence > st1.stop_sequence
     JOIN trips t ON t.trip_id = st1.trip_id
       AND t.service_id IN (SELECT service_id FROM active_today)
-    JOIN routes r ON r.route_id = t.route_id
-    JOIN origin_stops o ON o.stop_id = st1.stop_id
-    JOIN rail_near_stops rn ON rn.stop_id = st2.stop_id
-    WHERE r.route_type = 3
-      AND r.route_short_name IS NOT NULL
-      AND NOT (r.route_short_name = ANY(${excluded}::text[]))
-      AND (
+      AND t.route_id = cp.route_id
+    WHERE (
         SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
         + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
         + SPLIT_PART(st1.departure_time, ':', 3)::int
@@ -945,15 +993,7 @@ async function fetchAlternateFirstLegsForTrain(opts: {
       ) <= ${opts.latestBusArrSec}
       AND COALESCE(st1.pickup_type, 0) = 0
       AND COALESCE(st2.drop_off_type, 0) = 0
-    -- For each line, pick the (origin_stop, near_rail_stop) pair with
-    -- the LEAST TOTAL WALKING. Sorting by departure_time alone meant
-    -- a stop 5x farther from home but with a trip 30s earlier won —
-    -- e.g. for line 55 the synthesizer was choosing 13682 (275m walk
-    -- from home) over 13685 (60m walk) just because the earliest 55
-    -- trip in the window happened to depart 13682 first.
-    ORDER BY r.route_short_name,
-             (o.origin_walk_m + rn.rail_walk_m) ASC,
-             st1.departure_time ASC
+    ORDER BY cp.route_short_name, st1.departure_time
   `) as AlternateFirstLegRow[];
   return rows;
 }
@@ -1123,156 +1163,210 @@ async function synthesizeAlternateBusToTrain(
   );
 
   const synthesised: ShapedItinerary[] = [];
-  const seenLine = new Set<string>();
+
+  // 20 min covers one full inter-city headway; beyond that the user
+  // is better off taking a different bus or the direct bus combo
+  // (which our score already prefers).
+  const PLATFORM_WAIT_CAP_SEC = 20 * 60;
 
   for (const { corridor, trainTrips, busCandidates } of corridorWork) {
     if (trainTrips.length === 0) continue;
-    for (const c of busCandidates) {
-      if (seenLine.has(c.route_short_name)) continue;
+
+    // Group rows by line so we can pair each (line, train_trip) cell
+    // with both a dep-earliest and a dep-latest viable bus. The SQL
+    // already returns one canonical (origin, rail_near) pair per
+    // line, so all rows for a given line share the same walking
+    // distances — we only need to enumerate over departure times.
+    const byLine = new Map<
+      string,
+      Array<{
+        row: AlternateFirstLegRow;
+        busDepSec: number;
+        busArrSec: number;
+      }>
+    >();
+    for (const r of busCandidates) {
+      const arr = byLine.get(r.route_short_name) ?? [];
+      arr.push({
+        row: r,
+        busDepSec: hmsToSeconds(r.bus_dep_hms),
+        busArrSec: hmsToSeconds(r.bus_arr_hms),
+      });
+      byLine.set(r.route_short_name, arr);
+    }
+
+    // Avoid emitting the exact same (line, bus_trip_id, train_trip_id)
+    // twice when dep-earliest and dep-latest happen to coincide
+    // (single viable bus per cell), or when adjacent train_trips share
+    // the same dep-earliest pick.
+    const emitted = new Set<string>();
+
+    for (const [, lineRows] of byLine) {
       const railWalkSec = Math.max(
         60,
-        Math.ceil((c.rail_walk_m * WALK_CIRCUITY) / 1.2),
+        Math.ceil((lineRows[0].row.rail_walk_m * WALK_CIRCUITY) / 1.2),
       );
-      const busArrSec = hmsToSeconds(c.bus_arr_hms);
-      const earliestBoardSec = busArrSec + railWalkSec;
-      // Pair this bus with the EARLIEST train it can still catch,
-      // but skip if the resulting platform wait is unreasonable.
-      // 20 min covers one full inter-city headway; beyond that the
-      // user is better off taking a different bus or the direct
-      // bus combo (which our score already prefers).
-      const PLATFORM_WAIT_CAP_SEC = 20 * 60;
-      const trainTrip = trainTrips.find(
-        (t) =>
-          t.dep_sec >= earliestBoardSec &&
-          t.dep_sec - earliestBoardSec <= PLATFORM_WAIT_CAP_SEC,
-      );
-      if (!trainTrip) continue;
-      seenLine.add(c.route_short_name);
-
       const originWalkSec = Math.max(
         60,
-        Math.ceil((c.origin_walk_m * WALK_CIRCUITY) / 1.2),
+        Math.ceil((lineRows[0].row.origin_walk_m * WALK_CIRCUITY) / 1.2),
       );
-      const busDepIso = hmsToIsoUtc(c.bus_dep_hms, date);
-      const busArrIso = hmsToIsoUtc(c.bus_arr_hms, date);
-      const originWalkStartIso = new Date(
-        new Date(busDepIso).getTime() - originWalkSec * 1000,
-      ).toISOString();
-      const railWalkEndIso = new Date(
-        new Date(busArrIso).getTime() + railWalkSec * 1000,
-      ).toISOString();
-      if (new Date(originWalkStartIso).getTime() < requestMs - 60_000) {
-        continue;
+
+      for (const trainTrip of trainTrips) {
+        const viable = lineRows.filter((e) => {
+          const platform = trainTrip.dep_sec - (e.busArrSec + railWalkSec);
+          return (
+            platform >= 0 &&
+            platform <= PLATFORM_WAIT_CAP_SEC &&
+            e.busDepSec >= requestSec - 60
+          );
+        });
+        if (viable.length === 0) continue;
+        viable.sort((a, b) => a.busDepSec - b.busDepSec);
+        // dep-earliest = max platform buffer, dep-latest = min platform
+        // buffer (i.e. minimal pre-trip wait). Both are surfaced; the
+        // mobile-side aggregate then merges by transit-leg signature
+        // and the score function picks the winner. With INITIAL_WAIT >
+        // TRANSFER_WAIT in mobile/lib/api.ts, dep-earliest typically
+        // wins because pre-trip wait is the more expensive bucket —
+        // but emitting both keeps the choice tunable in the score
+        // function rather than baked in here.
+        const picks =
+          viable.length === 1
+            ? [viable[0]]
+            : [viable[0], viable[viable.length - 1]];
+
+        for (const pick of picks) {
+          const c = pick.row;
+          const dedupeKey = `${c.route_short_name}|${c.trip_id}|${trainTrip.trip_id}`;
+          if (emitted.has(dedupeKey)) continue;
+          emitted.add(dedupeKey);
+
+          const busDepIso = hmsToIsoUtc(c.bus_dep_hms, date);
+          const busArrIso = hmsToIsoUtc(c.bus_arr_hms, date);
+          const originWalkStartIso = new Date(
+            new Date(busDepIso).getTime() - originWalkSec * 1000,
+          ).toISOString();
+          const railWalkEndIso = new Date(
+            new Date(busArrIso).getTime() + railWalkSec * 1000,
+          ).toISOString();
+          if (new Date(originWalkStartIso).getTime() < requestMs - 60_000) {
+            continue;
+          }
+
+          const trainDepIso = hmsToIsoUtc(trainTrip.dep_hms, date);
+          const trainArrIso = hmsToIsoUtc(trainTrip.arr_hms, date);
+          if (
+            new Date(railWalkEndIso).getTime() >
+            new Date(trainDepIso).getTime()
+          ) {
+            continue;
+          }
+          const trainDurationSec =
+            (new Date(trainArrIso).getTime() -
+              new Date(trainDepIso).getTime()) /
+            1000;
+
+          const legs: ShapedItinerary["legs"] = [
+            {
+              mode: "WALK",
+              from: { name: "START", lat: fromLat, lon: fromLon },
+              to: {
+                name: c.origin_stop_name,
+                lat: c.origin_stop_lat,
+                lon: c.origin_stop_lon,
+                stop_id: c.origin_stop_id,
+              },
+              start_time: originWalkStartIso,
+              end_time: busDepIso,
+              duration_seconds: originWalkSec,
+              distance_m: c.origin_walk_m,
+            },
+            {
+              mode: "BUS",
+              from: {
+                name: c.origin_stop_name,
+                lat: c.origin_stop_lat,
+                lon: c.origin_stop_lon,
+                stop_id: c.origin_stop_id,
+              },
+              to: {
+                name: c.rail_near_stop_name,
+                lat: c.rail_near_stop_lat,
+                lon: c.rail_near_stop_lon,
+                stop_id: c.rail_near_stop_id,
+              },
+              start_time: busDepIso,
+              end_time: busArrIso,
+              duration_seconds:
+                (new Date(busArrIso).getTime() -
+                  new Date(busDepIso).getTime()) /
+                1000,
+              route_short_name: c.route_short_name,
+              route_long_name: c.route_long_name ?? undefined,
+              headsign: c.trip_headsign ?? undefined,
+            },
+            {
+              mode: "WALK",
+              from: {
+                name: c.rail_near_stop_name,
+                lat: c.rail_near_stop_lat,
+                lon: c.rail_near_stop_lon,
+                stop_id: c.rail_near_stop_id,
+              },
+              to: {
+                name: corridor.railBoardName,
+                lat: corridor.railBoardLat,
+                lon: corridor.railBoardLon,
+                stop_id: corridor.railBoardStopId,
+              },
+              start_time: busArrIso,
+              end_time: railWalkEndIso,
+              duration_seconds: railWalkSec,
+              distance_m: c.rail_walk_m,
+            },
+            // Reuse the corridor's exemplar leg shape but swap in the
+            // matched-from-DB train trip's actual times + route info.
+            {
+              ...corridor.exemplarTrainLeg,
+              start_time: trainDepIso,
+              end_time: trainArrIso,
+              duration_seconds: trainDurationSec,
+              route_short_name:
+                trainTrip.route_short_name ??
+                corridor.exemplarTrainLeg.route_short_name,
+              route_long_name:
+                trainTrip.route_long_name ??
+                corridor.exemplarTrainLeg.route_long_name,
+              headsign:
+                trainTrip.trip_headsign ??
+                corridor.exemplarTrainLeg.headsign,
+            },
+          ];
+          // Slide the final walk to anchor at the new train arrival.
+          if (corridor.finalWalkLeg) {
+            const fw = corridor.finalWalkLeg;
+            const newStart = trainArrIso;
+            const newEnd = new Date(
+              new Date(newStart).getTime() + fw.duration_seconds * 1000,
+            ).toISOString();
+            legs.push({ ...fw, start_time: newStart, end_time: newEnd });
+          }
+
+          const startTime = legs[0].start_time;
+          const endTime = legs[legs.length - 1].end_time;
+          const durationSec =
+            (new Date(endTime).getTime() - new Date(startTime).getTime()) /
+            1000;
+
+          synthesised.push({
+            duration_seconds: durationSec,
+            start_time: startTime,
+            end_time: endTime,
+            transfers: 1,
+            legs,
+          });
+        }
       }
-
-      const trainDepIso = hmsToIsoUtc(trainTrip.dep_hms, date);
-      const trainArrIso = hmsToIsoUtc(trainTrip.arr_hms, date);
-      if (
-        new Date(railWalkEndIso).getTime() >
-        new Date(trainDepIso).getTime()
-      ) {
-        continue;
-      }
-      const trainDurationSec =
-        (new Date(trainArrIso).getTime() - new Date(trainDepIso).getTime()) /
-        1000;
-
-      const legs: ShapedItinerary["legs"] = [
-        {
-          mode: "WALK",
-          from: { name: "START", lat: fromLat, lon: fromLon },
-          to: {
-            name: c.origin_stop_name,
-            lat: c.origin_stop_lat,
-            lon: c.origin_stop_lon,
-            stop_id: c.origin_stop_id,
-          },
-          start_time: originWalkStartIso,
-          end_time: busDepIso,
-          duration_seconds: originWalkSec,
-          distance_m: c.origin_walk_m,
-        },
-        {
-          mode: "BUS",
-          from: {
-            name: c.origin_stop_name,
-            lat: c.origin_stop_lat,
-            lon: c.origin_stop_lon,
-            stop_id: c.origin_stop_id,
-          },
-          to: {
-            name: c.rail_near_stop_name,
-            lat: c.rail_near_stop_lat,
-            lon: c.rail_near_stop_lon,
-            stop_id: c.rail_near_stop_id,
-          },
-          start_time: busDepIso,
-          end_time: busArrIso,
-          duration_seconds:
-            (new Date(busArrIso).getTime() - new Date(busDepIso).getTime()) /
-            1000,
-          route_short_name: c.route_short_name,
-          route_long_name: c.route_long_name ?? undefined,
-          headsign: c.trip_headsign ?? undefined,
-        },
-        {
-          mode: "WALK",
-          from: {
-            name: c.rail_near_stop_name,
-            lat: c.rail_near_stop_lat,
-            lon: c.rail_near_stop_lon,
-            stop_id: c.rail_near_stop_id,
-          },
-          to: {
-            name: corridor.railBoardName,
-            lat: corridor.railBoardLat,
-            lon: corridor.railBoardLon,
-            stop_id: corridor.railBoardStopId,
-          },
-          start_time: busArrIso,
-          end_time: railWalkEndIso,
-          duration_seconds: railWalkSec,
-          distance_m: c.rail_walk_m,
-        },
-        // Reuse the corridor's exemplar leg shape but swap in the
-        // matched-from-DB train trip's actual times + route info.
-        {
-          ...corridor.exemplarTrainLeg,
-          start_time: trainDepIso,
-          end_time: trainArrIso,
-          duration_seconds: trainDurationSec,
-          route_short_name:
-            trainTrip.route_short_name ??
-            corridor.exemplarTrainLeg.route_short_name,
-          route_long_name:
-            trainTrip.route_long_name ??
-            corridor.exemplarTrainLeg.route_long_name,
-          headsign:
-            trainTrip.trip_headsign ?? corridor.exemplarTrainLeg.headsign,
-        },
-      ];
-      // Slide the final walk to anchor at the new train arrival.
-      if (corridor.finalWalkLeg) {
-        const fw = corridor.finalWalkLeg;
-        const newStart = trainArrIso;
-        const newEnd = new Date(
-          new Date(newStart).getTime() + fw.duration_seconds * 1000,
-        ).toISOString();
-        legs.push({ ...fw, start_time: newStart, end_time: newEnd });
-      }
-
-      const startTime = legs[0].start_time;
-      const endTime = legs[legs.length - 1].end_time;
-      const durationSec =
-        (new Date(endTime).getTime() - new Date(startTime).getTime()) / 1000;
-
-      synthesised.push({
-        duration_seconds: durationSec,
-        start_time: startTime,
-        end_time: endTime,
-        transfers: 1,
-        legs,
-      });
     }
   }
   return synthesised;
