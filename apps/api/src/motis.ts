@@ -7,6 +7,13 @@ type PlanRequest = {
   toLon: number;
   time: string; // ISO 8601 UTC
   arriveBy?: boolean;
+  // Per-call override of the transfer cap. The default fan-out is
+  // [maxTransfers=2] for the main query plus [maxTransfers=0] in
+  // parallel — RAPTOR's Pareto-by-arrival-only otherwise discards
+  // direct itineraries when a faster transfer combo exists, and
+  // production OTP2 deployments fix this at the filter-chain stage
+  // (Entur PR #3638) which MOTIS V1 doesn't have.
+  maxTransfers?: number;
 };
 
 // MOTIS V1 has no McRAPTOR / generalized-cost relaxation knobs (issue
@@ -39,7 +46,7 @@ export async function motisPlan(req: PlanRequest): Promise<unknown> {
     searchWindow: String(PLAN_SEARCH_WINDOW_SECONDS),
     maxPreTransitTime: String(PLAN_MAX_PRE_TRANSIT_TIME),
     maxPostTransitTime: String(PLAN_MAX_POST_TRANSIT_TIME),
-    maxTransfers: String(PLAN_MAX_TRANSFERS),
+    maxTransfers: String(req.maxTransfers ?? PLAN_MAX_TRANSFERS),
     // useRoutedTransfers=true: MOTIS uses on-the-fly OSR walking for
     // transfers in addition to the pre-computed transfers.txt. We
     // tried disabling this hoping MOTIS would prefer our shorter

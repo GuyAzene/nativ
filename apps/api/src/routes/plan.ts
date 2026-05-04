@@ -1267,16 +1267,60 @@ app.post("/", async (c) => {
   }
   const { from, to, time, arriveBy } = parsed.data;
 
+  // Multi-query enumeration: fire the standard maxTransfers=2 query
+  // AND a parallel maxTransfers=0 query, then merge. Per the research,
+  // RAPTOR's (arrival, transfers, dep_time) Pareto preserves direct
+  // itineraries IN PRINCIPLE, but MOTIS V1's filter-chain equivalent
+  // can drop them when a faster transfer combo exists for the same
+  // shape. Production OTP2 fixes this with Entur's GroupByAllSameStations
+  // / OtherThanSameLegsMaxGeneralizedCostFilter (PR #3638) — MOTIS V1
+  // doesn't have those, so the canonical workaround is to just ASK MOTIS
+  // for the direct option separately and merge.
   let result: { itineraries?: MotisItinerary[] };
   try {
-    result = (await motisPlan({
-      fromLat: from.lat,
-      fromLon: from.lon,
-      toLat: to.lat,
-      toLon: to.lon,
-      time: time ?? new Date().toISOString(),
-      arriveBy,
-    })) as { itineraries?: MotisItinerary[] };
+    const [standard, direct] = await Promise.all([
+      motisPlan({
+        fromLat: from.lat,
+        fromLon: from.lon,
+        toLat: to.lat,
+        toLon: to.lon,
+        time: time ?? new Date().toISOString(),
+        arriveBy,
+      }) as Promise<{ itineraries?: MotisItinerary[] }>,
+      motisPlan({
+        fromLat: from.lat,
+        fromLon: from.lon,
+        toLat: to.lat,
+        toLon: to.lon,
+        time: time ?? new Date().toISOString(),
+        arriveBy,
+        maxTransfers: 0,
+      }).catch((err) => {
+        // Direct enumeration is a best-effort augment; if it fails we
+        // still want the standard search to ship.
+        console.error("[plan] direct-only enumeration failed:", err);
+        return { itineraries: [] } as { itineraries?: MotisItinerary[] };
+      }) as Promise<{ itineraries?: MotisItinerary[] }>,
+    ]);
+    // Merge + dedupe by start_time + first transit leg's trip_id.
+    // MOTIS rarely overlaps the two query results meaningfully; this
+    // is just a guard against double-rendering identical journeys.
+    const merged = [
+      ...(standard.itineraries ?? []),
+      ...(direct.itineraries ?? []),
+    ];
+    const seen = new Set<string>();
+    const deduped: MotisItinerary[] = [];
+    for (const it of merged) {
+      const firstTransit = it.legs.find((l) => l.mode.toUpperCase() !== "WALK");
+      const key = `${it.startTime}|${firstTransit?.routeShortName ?? ""}|${
+        firstTransit?.from?.stopId ?? ""
+      }`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(it);
+    }
+    result = { itineraries: deduped };
   } catch (err) {
     return c.json(
       {
