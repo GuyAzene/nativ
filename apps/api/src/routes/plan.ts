@@ -54,6 +54,32 @@ type MotisLeg = {
 
 // Convert an ISO timestamp to a calendar date in Asia/Jerusalem (the
 // timezone of the GTFS feed). Used to pick the correct calendar.txt row.
+// MOTIS V1 prefixes its tripId with `<YYYYMMDD>_<HH:MM>_<source>_` before
+// the raw GTFS trip_id (e.g.
+// `20260505_11:35_israel-public-transportation_2887184_040526`). Our
+// synthesisers query Postgres directly and emit the raw GTFS form
+// (`2887184_040526`). Without normalisation, the two strings don't
+// compare equal — same physical trip, two different identifiers — and
+// every trip_id-keyed comparison in the chain (StrictDominanceFilter
+// dominance check, synthesizeCommonTransferPoint candidate grouping,
+// synthesizeAlternateBusToTrain's emittedCells dedupe) silently fails
+// to merge MOTIS-direct and synth-emitted views of the same physical
+// trip.
+//
+// The pattern: 8-digit date, colon-separated time, then a hyphen-only
+// source token (the MoT feed source `israel-public-transportation`
+// contains hyphens, not underscores). Three underscore-separated
+// tokens, then the raw GTFS trip_id. Falls back to the original
+// string if the pattern doesn't match (non-MoT feeds, future MOTIS
+// format changes).
+function normalizeMotisTripId(
+  tripId: string | undefined,
+): string | undefined {
+  if (!tripId) return undefined;
+  const m = tripId.match(/^\d{8}_\d{2}:\d{2}_[^_]+(?:-[^_]+)*_(.+)$/);
+  return m ? m[1] : tripId;
+}
+
 function dateInJerusalem(iso: string | undefined): string {
   const d = iso ? new Date(iso) : new Date();
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -2549,7 +2575,7 @@ app.post("/", async (c) => {
       route_short_name: leg.routeShortName,
       route_long_name: leg.routeLongName,
       headsign: leg.headsign,
-      trip_id: leg.tripId,
+      trip_id: normalizeMotisTripId(leg.tripId),
       alternate_lines: undefined as string[] | undefined,
     })),
   }));
