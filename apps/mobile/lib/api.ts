@@ -227,14 +227,27 @@ const SCORE_WEIGHTS = {
   // time, which was the root cause of "bus→train hidden by direct
   // bus" — even when the bus→train arrives at almost the same time.
   WALK: 1.75,
-  // 0.95 matches HSL. The previous 1.8 (drawing on Elgar & Bekhor's
-  // Israeli study) over-penalised the next-bus-leaves-in-15-min case,
-  // crushing rail options that have natural headway-induced waits.
-  INITIAL_WAIT: 0.95,
-  // 1.0 matches OTP2 default + HSL/Trimet/Entur production. Wardman's
-  // 2.5× was a meta-analysis upper bound; production apps don't ship
-  // it because it makes any timed-transfer route look terrible.
-  TRANSFER_WAIT: 1.0,
+  // INITIAL_WAIT > TRANSFER_WAIT inverts the classic Wardman ordering
+  // (anxious-mid-trip-wait dominates) for a context-specific reason:
+  // Israeli rail is scheduled, predictable, and the platform shows the
+  // next departure — once a rider has committed, sitting on a platform
+  // is less anxious than sitting at home before leaving. Pre-trip wait
+  // is what carries the cost.
+  //
+  // No production OTP2 deployment uses split scalar INITIAL/TRANSFER
+  // weights (waitAtBeginningFactor was deprecated in OTP2: "Removed in
+  // OTP 2, the timetable-view replaces this functionality"). Surveyed
+  // single-scalar `waitReluctance` values: Skånetrafiken 0.175,
+  // Baden-Württemberg 0.4, Camsys 0.7, Trimet 0.9, stadtnavi 0.95,
+  // HSL kela 0.99, Entur 1.0. HSL's production digitransit setup
+  // additionally adds `walkBoardCost = 540s` flat — a 9-min IVT-
+  // equivalent penalty per boarding event. That flat top-up is the
+  // production analogue for the spirit of "initial board is meaningfully
+  // more expensive than transfer dwell"; we encode the same idea more
+  // simply via the 1.0 / 0.7 split here. If/when this needs more nuance,
+  // port HSL's flat boardCost.
+  INITIAL_WAIT: 1.0,
+  TRANSFER_WAIT: 0.7,
   // 0 matches every operational OTP2 deployment in the research
   // (HSL, Entur, Trimet all run transferPenalty=0). The previous 360s
   // (6 min flat) was a self-inflicted bias that pushed every
