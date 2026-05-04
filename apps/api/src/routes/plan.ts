@@ -1467,6 +1467,699 @@ async function synthesizeAlternateBusToTrain(
   return synthesised;
 }
 
+// ─── Common-transfer-point synthesis ─────────────────────────────────
+//
+// MOTIS V1's Pareto front emits at most one (first_line, second_line)
+// itinerary per (arrival, transfers) cell. When several
+// (first_line, *) options share a downstream hub where multiple
+// connector lines converge, the rider's actual best move is to ride
+// the first leg to that hub and board whichever connector arrives
+// first. MOTIS doesn't surface that "common-transfer-point" itinerary;
+// it only surfaces the per-connector specific paths, each forcing the
+// rider to pre-commit. This synthesizer fills that gap.
+//
+// Algorithm: group MOTIS itineraries by first transit line; for groups
+// with ≥2 distinct second-lines, scan the full downstream stop
+// sequence of an exemplar first-leg trip; at each stop on that
+// sequence, find every line that ALSO stops there AND reaches a stop
+// near the destination; pick the transfer stop maximising connector
+// union size, breaking ties by earliest expected arrival at the
+// destination. Build one synthetic card with the fastest connector as
+// primary and the rest as alternates.
+//
+// Replacement: the caller drops component itineraries whose arrival
+// is within 3 min of the synthetic's earliest. Slower components
+// (>3 min off) stay so the rider sees that committing to a specific
+// connector buys nothing.
+
+const COMMON_TRANSFER_DEST_RADIUS_M = 500;
+const COMMON_TRANSFER_PLATFORM_WAIT_CAP_SEC = 20 * 60;
+const COMMON_TRANSFER_HARD_CAP = 10;
+const COMMON_TRANSFER_CONNECTORS_PER_CARD = 5;
+// Drop a component itinerary if the synthetic's earliest arrival is
+// within this many seconds of it. The synth covers it.
+const COMMON_TRANSFER_REPLACE_TOLERANCE_SEC = 3 * 60;
+
+type DestNearStop = {
+  stop_id: string;
+  stop_name: string;
+  stop_lat: number;
+  stop_lon: number;
+  dest_walk_m: number;
+};
+
+async function fetchDestNearStops(opts: {
+  toLat: number;
+  toLon: number;
+}): Promise<DestNearStop[]> {
+  return (await sql`
+    SELECT
+      s.stop_id,
+      s.stop_name,
+      s.stop_lat,
+      s.stop_lon,
+      CEIL(
+        ST_Distance(
+          s.geom::geography,
+          ST_MakePoint(${opts.toLon}, ${opts.toLat})::geography
+        )
+      )::int AS dest_walk_m
+    FROM stops s
+    WHERE ST_DWithin(
+            s.geom::geography,
+            ST_MakePoint(${opts.toLon}, ${opts.toLat})::geography,
+            ${COMMON_TRANSFER_DEST_RADIUS_M}
+          )
+      AND COALESCE(s.location_type, 0) = 0
+  `) as DestNearStop[];
+}
+
+type FirstLegTripStopRow = {
+  trip_id: string;
+  stop_sequence: number;
+  stop_id: string;
+  stop_name: string;
+  stop_lat: number;
+  stop_lon: number;
+  arrival_time: string;
+  departure_time: string;
+};
+
+// Resolve each (first_line, board_stop, alight_stop, dep_hms) tuple to
+// a concrete trip_id, then return the FULL downstream stop sequence
+// from the boarding stop onward. We need stops AFTER the alight too —
+// the synthesizer might choose a transfer stop later in the trip than
+// MOTIS picked.
+async function fetchFirstLegTripSequences(
+  legs: Array<{
+    fromId: string;
+    line: string;
+    depHms: string;
+    targetSec: number;
+  }>,
+  date: string,
+): Promise<Map<string, FirstLegTripStopRow[]>> {
+  if (legs.length === 0) return new Map();
+
+  const fromIds = Array.from(new Set(legs.map((l) => l.fromId)));
+  const lines = Array.from(new Set(legs.map((l) => l.line)));
+
+  const candidates = (await sql`
+    WITH active_today AS (
+      SELECT service_id FROM calendar
+      WHERE ${date}::date BETWEEN start_date AND end_date
+        AND CASE EXTRACT(DOW FROM ${date}::date)::int
+              WHEN 0 THEN sunday WHEN 1 THEN monday WHEN 2 THEN tuesday
+              WHEN 3 THEN wednesday WHEN 4 THEN thursday
+              WHEN 5 THEN friday WHEN 6 THEN saturday
+            END = 1
+    )
+    SELECT
+      st.trip_id,
+      st.stop_id AS from_stop,
+      st.stop_sequence AS from_seq,
+      r.route_short_name,
+      (
+        SPLIT_PART(st.departure_time, ':', 1)::int * 3600
+        + SPLIT_PART(st.departure_time, ':', 2)::int * 60
+        + SPLIT_PART(st.departure_time, ':', 3)::int
+      ) AS dep_sec
+    FROM stop_times st
+    JOIN trips t ON t.trip_id = st.trip_id
+      AND t.service_id IN (SELECT service_id FROM active_today)
+    JOIN routes r ON r.route_id = t.route_id
+    WHERE st.stop_id IN ${sql(fromIds)}
+      AND r.route_short_name IN ${sql(lines)}
+      AND r.route_type = 3
+      AND COALESCE(st.pickup_type, 0) = 0
+  `) as Array<{
+    trip_id: string;
+    from_stop: string;
+    from_seq: number;
+    route_short_name: string;
+    dep_sec: number;
+  }>;
+
+  // Match each requested leg to its closest-dep_time trip (within a
+  // ±2 min tolerance — same heuristic fetchIntermediateStops uses).
+  const picks = new Map<string, { tripId: string; fromSeq: number }>();
+  for (const leg of legs) {
+    let best: (typeof candidates)[number] | null = null;
+    let bestDelta = Infinity;
+    for (const c of candidates) {
+      if (c.from_stop !== leg.fromId || c.route_short_name !== leg.line) {
+        continue;
+      }
+      const delta = Math.abs(c.dep_sec - leg.targetSec);
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = c;
+      }
+    }
+    if (best && bestDelta <= TRIP_MATCH_TOLERANCE_SEC) {
+      picks.set(`${leg.fromId}|${leg.line}|${leg.depHms}`, {
+        tripId: best.trip_id,
+        fromSeq: best.from_seq,
+      });
+    }
+  }
+  if (picks.size === 0) return new Map();
+
+  const tripIds = Array.from(new Set(Array.from(picks.values()).map((p) => p.tripId)));
+  const stopRows = (await sql`
+    SELECT
+      st.trip_id,
+      st.stop_sequence,
+      st.stop_id,
+      s.stop_name,
+      s.stop_lat,
+      s.stop_lon,
+      st.arrival_time,
+      st.departure_time
+    FROM stop_times st
+    JOIN stops s ON s.stop_id = st.stop_id
+    WHERE st.trip_id IN ${sql(tripIds)}
+    ORDER BY st.trip_id, st.stop_sequence
+  `) as FirstLegTripStopRow[];
+
+  const stopsByTrip = new Map<string, FirstLegTripStopRow[]>();
+  for (const r of stopRows) {
+    const list = stopsByTrip.get(r.trip_id) ?? [];
+    list.push(r);
+    stopsByTrip.set(r.trip_id, list);
+  }
+
+  // Return per-leg-key the downstream stop sequence (from boarding
+  // onward, EXCLUSIVE of the boarding stop itself — the rider can't
+  // alight where they boarded).
+  const out = new Map<string, FirstLegTripStopRow[]>();
+  for (const [legKey, pick] of picks) {
+    const all = stopsByTrip.get(pick.tripId) ?? [];
+    out.set(
+      legKey,
+      all.filter((s) => s.stop_sequence > pick.fromSeq),
+    );
+  }
+  return out;
+}
+
+type ConnectorTripRow = {
+  transfer_stop: string;
+  trip_id: string;
+  conn_dep_hms: string;
+  conn_dep_sec: number;
+  conn_line: string;
+  conn_long_name: string | null;
+  conn_route_id: string;
+  conn_headsign: string | null;
+  conn_end_stop: string;
+  conn_end_stop_name: string;
+  conn_end_stop_lat: number;
+  conn_end_stop_lon: number;
+  conn_end_walk_m: number;
+  conn_arr_hms: string;
+  conn_arr_sec: number;
+};
+
+// For each candidate transfer stop, return every connector trip that
+// boards at that stop AND alights at a stop within
+// COMMON_TRANSFER_DEST_RADIUS_M of the destination. Window-bounded.
+async function fetchConnectorsAtTransferStops(opts: {
+  transferStops: string[];
+  toLat: number;
+  toLon: number;
+  earliestSec: number;
+  latestSec: number;
+  date: string;
+}): Promise<ConnectorTripRow[]> {
+  if (opts.transferStops.length === 0) return [];
+  return (await sql`
+    WITH active_today AS (
+      SELECT service_id FROM calendar
+      WHERE ${opts.date}::date BETWEEN start_date AND end_date
+        AND CASE EXTRACT(DOW FROM ${opts.date}::date)::int
+              WHEN 0 THEN sunday WHEN 1 THEN monday WHEN 2 THEN tuesday
+              WHEN 3 THEN wednesday WHEN 4 THEN thursday
+              WHEN 5 THEN friday WHEN 6 THEN saturday
+            END = 1
+    ),
+    dest_near AS (
+      SELECT
+        s.stop_id,
+        s.stop_name,
+        s.stop_lat,
+        s.stop_lon,
+        CEIL(
+          ST_Distance(
+            s.geom::geography,
+            ST_MakePoint(${opts.toLon}, ${opts.toLat})::geography
+          )
+        )::int AS dest_walk_m
+      FROM stops s
+      WHERE ST_DWithin(
+              s.geom::geography,
+              ST_MakePoint(${opts.toLon}, ${opts.toLat})::geography,
+              ${COMMON_TRANSFER_DEST_RADIUS_M}
+            )
+        AND COALESCE(s.location_type, 0) = 0
+    )
+    SELECT
+      st1.stop_id AS transfer_stop,
+      st1.trip_id,
+      st1.departure_time AS conn_dep_hms,
+      (
+        SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
+        + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
+        + SPLIT_PART(st1.departure_time, ':', 3)::int
+      ) AS conn_dep_sec,
+      r.route_short_name AS conn_line,
+      r.route_long_name AS conn_long_name,
+      r.route_id AS conn_route_id,
+      t.trip_headsign AS conn_headsign,
+      st2.stop_id AS conn_end_stop,
+      dn.stop_name AS conn_end_stop_name,
+      dn.stop_lat AS conn_end_stop_lat,
+      dn.stop_lon AS conn_end_stop_lon,
+      dn.dest_walk_m AS conn_end_walk_m,
+      st2.arrival_time AS conn_arr_hms,
+      (
+        SPLIT_PART(st2.arrival_time, ':', 1)::int * 3600
+        + SPLIT_PART(st2.arrival_time, ':', 2)::int * 60
+        + SPLIT_PART(st2.arrival_time, ':', 3)::int
+      ) AS conn_arr_sec
+    FROM stop_times st1
+    JOIN stop_times st2 ON st2.trip_id = st1.trip_id
+      AND st2.stop_sequence > st1.stop_sequence
+    JOIN trips t ON t.trip_id = st1.trip_id
+      AND t.service_id IN (SELECT service_id FROM active_today)
+    JOIN routes r ON r.route_id = t.route_id
+    JOIN dest_near dn ON dn.stop_id = st2.stop_id
+    WHERE st1.stop_id IN ${sql(opts.transferStops)}
+      AND r.route_type = 3
+      AND r.route_short_name IS NOT NULL
+      AND (
+        SPLIT_PART(st1.departure_time, ':', 1)::int * 3600
+        + SPLIT_PART(st1.departure_time, ':', 2)::int * 60
+        + SPLIT_PART(st1.departure_time, ':', 3)::int
+      ) BETWEEN ${opts.earliestSec} AND ${opts.latestSec}
+      AND COALESCE(st1.pickup_type, 0) = 0
+      AND COALESCE(st2.drop_off_type, 0) = 0
+  `) as ConnectorTripRow[];
+}
+
+type CommonTransferOutput = {
+  synthetic: ShapedItinerary[];
+  // Keys (stable per-itinerary) of MOTIS itineraries the caller
+  // should drop because a synthetic card supersedes them within the
+  // 3-min replace tolerance.
+  replacedItineraryKeys: Set<string>;
+};
+
+function itineraryReplaceKey(it: ShapedItinerary): string {
+  // Stable key for replace bookkeeping. start_time + first transit
+  // leg's (line, from, to) is unique enough across our candidate set.
+  const transit = it.legs.find((l) => l.mode.toUpperCase() !== "WALK");
+  return `${it.start_time}|${transit?.route_short_name ?? ""}|${transit?.from.stop_id ?? ""}|${transit?.to.stop_id ?? ""}`;
+}
+
+async function synthesizeCommonTransferPoint(
+  shaped: ShapedItinerary[],
+  toLat: number,
+  toLon: number,
+  requestTimeIso: string,
+  date: string,
+): Promise<CommonTransferOutput> {
+  const empty: CommonTransferOutput = {
+    synthetic: [],
+    replacedItineraryKeys: new Set(),
+  };
+
+  // Group MOTIS itineraries with shape walk-bus-walk-bus-walk by their
+  // first transit line. Bus→train and longer shapes are handled by
+  // their own synthesizers.
+  type GroupItin = {
+    firstLineLeg: ShapedItinerary["legs"][number];
+    secondLineLeg: ShapedItinerary["legs"][number];
+    full: ShapedItinerary;
+    finalWalkLeg: ShapedItinerary["legs"][number] | null;
+  };
+  const byFirstLine = new Map<string, GroupItin[]>();
+  for (const it of shaped) {
+    const transit = it.legs.filter((l) => l.mode.toUpperCase() !== "WALK");
+    if (transit.length !== 2) continue;
+    if (
+      transit[0].mode.toUpperCase() !== "BUS" ||
+      transit[1].mode.toUpperCase() !== "BUS"
+    ) {
+      continue;
+    }
+    if (!transit[0].route_short_name || !transit[1].route_short_name) continue;
+    if (!transit[0].from.stop_id) continue;
+    const lastLeg = it.legs[it.legs.length - 1];
+    const finalWalk =
+      lastLeg && lastLeg.mode.toUpperCase() === "WALK" ? lastLeg : null;
+    const arr = byFirstLine.get(transit[0].route_short_name) ?? [];
+    arr.push({
+      firstLineLeg: transit[0],
+      secondLineLeg: transit[1],
+      full: it,
+      finalWalkLeg: finalWalk,
+    });
+    byFirstLine.set(transit[0].route_short_name, arr);
+  }
+
+  // Only synthesize where ≥2 distinct second-lines exist on the same
+  // first line.
+  type Candidate = {
+    firstLine: string;
+    items: GroupItin[];
+    distinctSecond: Set<string>;
+    exemplar: GroupItin;
+  };
+  const candidates: Candidate[] = [];
+  for (const [firstLine, items] of byFirstLine) {
+    const distinctSecond = new Set<string>();
+    for (const i of items) {
+      if (i.secondLineLeg.route_short_name) {
+        distinctSecond.add(i.secondLineLeg.route_short_name);
+      }
+    }
+    if (distinctSecond.size < 2) continue;
+    // Exemplar = the one whose first-leg trip we'll enumerate. Pick the
+    // earliest-departing first leg in the group — gives us the longest
+    // downstream window to find connectors in.
+    const exemplar = items.reduce((a, b) =>
+      new Date(a.firstLineLeg.start_time).getTime() <
+      new Date(b.firstLineLeg.start_time).getTime()
+        ? a
+        : b,
+    );
+    candidates.push({ firstLine, items, distinctSecond, exemplar });
+  }
+  if (candidates.length === 0) return empty;
+
+  // Stage A: dest-near stops + first-leg trip downstream stop sequences
+  // (parallel).
+  const firstLegLookups = candidates.map((c) => ({
+    fromId: c.exemplar.firstLineLeg.from.stop_id!,
+    line: c.firstLine,
+    depHms: timeInJerusalem(c.exemplar.firstLineLeg.start_time),
+    targetSec: hmsToSeconds(timeInJerusalem(c.exemplar.firstLineLeg.start_time)),
+  }));
+  const [destNearStops, firstLegSequences] = await Promise.all([
+    fetchDestNearStops({ toLat, toLon }).catch((err) => {
+      console.error("[plan] dest-near lookup failed:", err);
+      return [] as DestNearStop[];
+    }),
+    fetchFirstLegTripSequences(firstLegLookups, date).catch((err) => {
+      console.error("[plan] first-leg trip sequence lookup failed:", err);
+      return new Map<string, FirstLegTripStopRow[]>();
+    }),
+  ]);
+  if (destNearStops.length === 0) return empty;
+
+  // Build the global candidate-transfer-stop set from all first-leg
+  // sequences. Single bulk connector query keyed on this set.
+  const transferStopSet = new Set<string>();
+  for (const seq of firstLegSequences.values()) {
+    for (const s of seq) transferStopSet.add(s.stop_id);
+  }
+  if (transferStopSet.size === 0) return empty;
+
+  const requestSec = hmsToSeconds(timeInJerusalem(requestTimeIso));
+  const SYNTHESIS_WINDOW_SEC = 90 * 60;
+  const connectorRows = await fetchConnectorsAtTransferStops({
+    transferStops: Array.from(transferStopSet),
+    toLat,
+    toLon,
+    earliestSec: Math.max(0, requestSec - 60),
+    latestSec: requestSec + SYNTHESIS_WINDOW_SEC,
+    date,
+  }).catch((err) => {
+    console.error("[plan] connector lookup failed:", err);
+    return [] as ConnectorTripRow[];
+  });
+  if (connectorRows.length === 0) return empty;
+
+  // Index connectors by transfer stop for quick lookup per candidate.
+  const connectorsByStop = new Map<string, ConnectorTripRow[]>();
+  for (const r of connectorRows) {
+    const list = connectorsByStop.get(r.transfer_stop) ?? [];
+    list.push(r);
+    connectorsByStop.set(r.transfer_stop, list);
+  }
+
+  const synthetic: ShapedItinerary[] = [];
+  const replacedItineraryKeys = new Set<string>();
+
+  for (const cand of candidates) {
+    if (synthetic.length >= COMMON_TRANSFER_HARD_CAP) {
+      console.warn(
+        `[plan] common-transfer synth hit hard cap of ${COMMON_TRANSFER_HARD_CAP}, skipping remaining candidates`,
+      );
+      break;
+    }
+    const exemplarLegKey = `${cand.exemplar.firstLineLeg.from.stop_id}|${cand.firstLine}|${timeInJerusalem(cand.exemplar.firstLineLeg.start_time)}`;
+    const seq = firstLegSequences.get(exemplarLegKey);
+    if (!seq || seq.length === 0) continue;
+
+    // For each candidate transfer stop on the exemplar's downstream
+    // sequence, compute (a) the union of connector lines that reach
+    // dest, (b) the earliest expected arrival at dest via any
+    // connector. Earliest arrival = conn_arr_sec + end_walk_sec.
+    type StopScore = {
+      seq: FirstLegTripStopRow;
+      firstLegArrSec: number;
+      // Per-line: the chosen (earliest-dest-arrival) connector trip.
+      bestPerLine: Map<string, ConnectorTripRow>;
+      earliestDestArrSec: number;
+      lineUnion: string[];
+    };
+    const stopScores: StopScore[] = [];
+    for (const stop of seq) {
+      const conns = connectorsByStop.get(stop.stop_id);
+      if (!conns) continue;
+      const firstLegArrSec = hmsToSeconds(stop.arrival_time);
+      // Pick the earliest viable trip per line at this stop. "Viable" =
+      // connector dep ≥ first-leg arrival (with a minimum boarding
+      // buffer of 60s — pickup_type filtering already excludes
+      // forbidden boards), within the platform-wait cap, and not
+      // before the request time.
+      const bestPerLine = new Map<string, ConnectorTripRow>();
+      for (const c of conns) {
+        const wait = c.conn_dep_sec - firstLegArrSec;
+        if (wait < 0 || wait > COMMON_TRANSFER_PLATFORM_WAIT_CAP_SEC) continue;
+        if (c.conn_dep_sec < requestSec - 60) continue;
+        const existing = bestPerLine.get(c.conn_line);
+        // Earliest dest arrival = conn_arr_sec + end_walk_sec. Pick
+        // the connector trip+endpoint that minimises that, per line.
+        const candArr = c.conn_arr_sec + Math.ceil((c.conn_end_walk_m * WALK_CIRCUITY) / 1.2);
+        const existingArr = existing
+          ? existing.conn_arr_sec + Math.ceil((existing.conn_end_walk_m * WALK_CIRCUITY) / 1.2)
+          : Infinity;
+        if (candArr < existingArr) bestPerLine.set(c.conn_line, c);
+      }
+      // Exclude the exemplar's own first line from the connector union
+      // — riding 47 then transferring to 47 is not a transfer.
+      bestPerLine.delete(cand.firstLine);
+      if (bestPerLine.size < 2) continue;
+      let earliestDestArrSec = Infinity;
+      for (const c of bestPerLine.values()) {
+        const arr = c.conn_arr_sec + Math.ceil((c.conn_end_walk_m * WALK_CIRCUITY) / 1.2);
+        if (arr < earliestDestArrSec) earliestDestArrSec = arr;
+      }
+      stopScores.push({
+        seq: stop,
+        firstLegArrSec,
+        bestPerLine,
+        earliestDestArrSec,
+        lineUnion: Array.from(bestPerLine.keys()),
+      });
+    }
+    if (stopScores.length === 0) continue;
+
+    // Score: (connector union size DESC, earliest dest arrival ASC).
+    stopScores.sort((a, b) => {
+      const sizeDiff = b.bestPerLine.size - a.bestPerLine.size;
+      if (sizeDiff !== 0) return sizeDiff;
+      return a.earliestDestArrSec - b.earliestDestArrSec;
+    });
+    const winner = stopScores[0];
+
+    // Cap connectors per card by combined-walking proxy (origin walk
+    // is fixed per card; rank by (conn_dep_wait + conn_ride +
+    // end_walk) ascending and keep top N).
+    const connectorList = Array.from(winner.bestPerLine.values());
+    connectorList.sort((a, b) => {
+      const aArr = a.conn_arr_sec + Math.ceil((a.conn_end_walk_m * WALK_CIRCUITY) / 1.2);
+      const bArr = b.conn_arr_sec + Math.ceil((b.conn_end_walk_m * WALK_CIRCUITY) / 1.2);
+      return aArr - bArr;
+    });
+    if (connectorList.length > COMMON_TRANSFER_CONNECTORS_PER_CARD) {
+      const dropped = connectorList
+        .slice(COMMON_TRANSFER_CONNECTORS_PER_CARD)
+        .map((c) => c.conn_line);
+      const kept = connectorList
+        .slice(0, COMMON_TRANSFER_CONNECTORS_PER_CARD)
+        .map((c) => c.conn_line);
+      console.warn(
+        `[plan] common-transfer (${cand.firstLine} @ ${winner.seq.stop_id}) ${connectorList.length} connectors, capped to ${COMMON_TRANSFER_CONNECTORS_PER_CARD}. kept=${kept.join(",")} dropped=${dropped.join(",")}`,
+      );
+      connectorList.length = COMMON_TRANSFER_CONNECTORS_PER_CARD;
+    }
+
+    const primaryConnector = connectorList[0];
+    const requestMs = new Date(requestTimeIso).getTime();
+
+    // Build the synthetic card. Legs: walk(origin→firstLeg-board) +
+    // bus(firstLine, board→transfer_stop) + walk(transfer_stop→
+    // primaryConnector.transfer_stop, 0m if same) + bus(connector,
+    // transfer_stop→connector_end) + walk(connector_end→dest).
+    const firstLeg = cand.exemplar.firstLineLeg;
+    const originWalk = cand.exemplar.full.legs[0];
+    if (!originWalk || originWalk.mode.toUpperCase() !== "WALK") continue;
+
+    const firstLegRideStartIso = originWalk.end_time;
+    const firstLegArrIso = hmsToIsoUtc(winner.seq.arrival_time, date);
+    const transferWaitEndIso = hmsToIsoUtc(primaryConnector.conn_dep_hms, date);
+    const connectorArrIso = hmsToIsoUtc(primaryConnector.conn_arr_hms, date);
+    const endWalkSec = Math.max(
+      60,
+      Math.ceil((primaryConnector.conn_end_walk_m * WALK_CIRCUITY) / 1.2),
+    );
+    const destArrIso = new Date(
+      new Date(connectorArrIso).getTime() + endWalkSec * 1000,
+    ).toISOString();
+    if (new Date(originWalk.start_time).getTime() < requestMs - 60_000) {
+      continue;
+    }
+    if (
+      new Date(firstLegArrIso).getTime() > new Date(transferWaitEndIso).getTime()
+    ) {
+      // Should not happen given our filter, but guard.
+      continue;
+    }
+
+    const legs: ShapedItinerary["legs"] = [
+      // Reuse exemplar's origin walk verbatim — start coordinate, walk
+      // duration, distance all already correct.
+      { ...originWalk },
+      {
+        ...firstLeg,
+        to: {
+          name: winner.seq.stop_name,
+          lat: winner.seq.stop_lat,
+          lon: winner.seq.stop_lon,
+          stop_id: winner.seq.stop_id,
+        },
+        end_time: firstLegArrIso,
+        duration_seconds:
+          (new Date(firstLegArrIso).getTime() -
+            new Date(firstLegRideStartIso).getTime()) /
+          1000,
+      },
+      {
+        mode: "WALK",
+        from: {
+          name: winner.seq.stop_name,
+          lat: winner.seq.stop_lat,
+          lon: winner.seq.stop_lon,
+          stop_id: winner.seq.stop_id,
+        },
+        to: {
+          name: winner.seq.stop_name,
+          lat: winner.seq.stop_lat,
+          lon: winner.seq.stop_lon,
+          stop_id: winner.seq.stop_id,
+        },
+        start_time: firstLegArrIso,
+        end_time: transferWaitEndIso,
+        duration_seconds:
+          (new Date(transferWaitEndIso).getTime() -
+            new Date(firstLegArrIso).getTime()) /
+          1000,
+        distance_m: 0,
+      },
+      {
+        mode: "BUS",
+        from: {
+          name: winner.seq.stop_name,
+          lat: winner.seq.stop_lat,
+          lon: winner.seq.stop_lon,
+          stop_id: winner.seq.stop_id,
+        },
+        to: {
+          name: primaryConnector.conn_end_stop_name,
+          lat: primaryConnector.conn_end_stop_lat,
+          lon: primaryConnector.conn_end_stop_lon,
+          stop_id: primaryConnector.conn_end_stop,
+        },
+        start_time: transferWaitEndIso,
+        end_time: connectorArrIso,
+        duration_seconds:
+          (new Date(connectorArrIso).getTime() -
+            new Date(transferWaitEndIso).getTime()) /
+          1000,
+        route_short_name: primaryConnector.conn_line,
+        route_long_name: primaryConnector.conn_long_name ?? undefined,
+        headsign: primaryConnector.conn_headsign ?? undefined,
+        // Surface the full connector union as alternates so the mobile
+        // /-separated display reads "47 → 89/176/271".
+        alternate_lines: connectorList.map((c) => c.conn_line),
+      },
+      {
+        mode: "WALK",
+        from: {
+          name: primaryConnector.conn_end_stop_name,
+          lat: primaryConnector.conn_end_stop_lat,
+          lon: primaryConnector.conn_end_stop_lon,
+          stop_id: primaryConnector.conn_end_stop,
+        },
+        to: { name: "END", lat: toLat, lon: toLon },
+        start_time: connectorArrIso,
+        end_time: destArrIso,
+        duration_seconds: endWalkSec,
+        distance_m: primaryConnector.conn_end_walk_m,
+      },
+    ];
+
+    const startTime = legs[0].start_time;
+    const endTime = legs[legs.length - 1].end_time;
+    const durationSec =
+      (new Date(endTime).getTime() - new Date(startTime).getTime()) / 1000;
+
+    synthetic.push({
+      duration_seconds: durationSec,
+      start_time: startTime,
+      end_time: endTime,
+      transfers: 1,
+      legs,
+    });
+
+    // Mark replaced components: any group member whose second-line
+    // is in the synthetic's connector union AND who arrives no more
+    // than COMMON_TRANSFER_REPLACE_TOLERANCE_SEC LATER than the
+    // synthetic. Asymmetric on purpose — if the synth is faster, the
+    // component is dominated and should drop. If the synth is
+    // meaningfully slower (>3 min), keep both so the rider sees the
+    // commit-now-for-faster trade-off.
+    const synthEndMs = new Date(endTime).getTime();
+    for (const member of cand.items) {
+      const memberEndMs = new Date(member.full.end_time).getTime();
+      const synthSlowerBy = (synthEndMs - memberEndMs) / 1000;
+      if (
+        synthSlowerBy <= COMMON_TRANSFER_REPLACE_TOLERANCE_SEC &&
+        member.secondLineLeg.route_short_name &&
+        winner.bestPerLine.has(member.secondLineLeg.route_short_name)
+      ) {
+        replacedItineraryKeys.add(itineraryReplaceKey(member.full));
+      }
+    }
+  }
+
+  return { synthetic, replacedItineraryKeys };
+}
+
 app.post("/", async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = planRequest.safeParse(body);
@@ -1726,10 +2419,63 @@ app.post("/", async (c) => {
     console.error("[plan] alt bus→train synthesis failed:", err);
   }
 
+  // Common-transfer-point synthesis: for any first-leg line where
+  // MOTIS emitted ≥2 distinct second-line variants, find a downstream
+  // hub on the first-leg trip where those connectors converge, and
+  // emit one card "first → connector_alternates at hub". Fills the
+  // gap MOTIS V1's Pareto front leaves: it picks one
+  // (arrival, transfers) winner per cell, so siblings that share an
+  // upstream hub never surface as a single transfer-flexible card.
+  let commonTransferSynth: ShapedItinerary[] = [];
+  let commonTransferReplacedKeys = new Set<string>();
+  try {
+    const result = await synthesizeCommonTransferPoint(
+      // Feed all bus→bus shapes into the candidate pool — including
+      // synthesizeEarlierItineraries' output, which adds (47, X)
+      // variants at additional dep-times that MOTIS itself didn't
+      // surface. The replacement pass below then filters across all
+      // three sources, not just MOTIS-direct.
+      [...enrichedItineraries, ...synthetic, ...alternateBusToTrain],
+      to.lat,
+      to.lon,
+      requestedTimeIso,
+      requestedDate,
+    );
+    commonTransferSynth = result.synthetic.map((it) => ({
+      ...it,
+      legs: it.legs.map((leg) => {
+        if (leg.mode.toUpperCase() === "WALK") return leg;
+        if (!leg.from.stop_id || !leg.to.stop_id) return leg;
+        // Don't overwrite the connector leg's alternates — synthesizer
+        // already populated them with the connector union. Only apply
+        // alternate-line enrichment to the first leg.
+        if (leg.alternate_lines && leg.alternate_lines.length > 0) return leg;
+        const alts = alternateMap.get(
+          `${leg.from.stop_id}|${leg.to.stop_id}`,
+        );
+        return alts && alts.length > 0
+          ? { ...leg, alternate_lines: alts }
+          : leg;
+      }),
+    }));
+    commonTransferReplacedKeys = result.replacedItineraryKeys;
+  } catch (err) {
+    console.error("[plan] common-transfer synthesis failed:", err);
+  }
+
+  // Drop component itineraries the common-transfer synth supersedes
+  // (their second-line is in the synthetic's connector union AND the
+  // synth's arrival is no more than 3 min slower). Filter applies to
+  // all three upstream sources — MOTIS-direct, synthesizeEarlier,
+  // and the bus→train synth — so the synth-derived components don't
+  // leak past the replace.
+  const dropReplaced = (its: ShapedItinerary[]) =>
+    its.filter((it) => !commonTransferReplacedKeys.has(itineraryReplaceKey(it)));
   const itineraries = [
-    ...enrichedItineraries,
-    ...synthetic,
-    ...alternateBusToTrain,
+    ...dropReplaced(enrichedItineraries),
+    ...dropReplaced(synthetic),
+    ...dropReplaced(alternateBusToTrain),
+    ...commonTransferSynth,
   ];
 
   // Clean-name override — replace MOTIS's polluted display names with
