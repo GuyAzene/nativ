@@ -65,6 +65,19 @@ if [ "$ACTIVE" != "t" ]; then
   log "WARNING: today's date is outside the calendar window — feed may be stale"
 fi
 
+# Build the route_headway materialized view (and its dependency
+# route_rep_stop). Used by the routing pipeline's risk_premium(headway)
+# and missed-cycle buffer. CREATE IF NOT EXISTS handles first run;
+# REFRESH CONCURRENTLY handles subsequent runs (unique indexes satisfy
+# CONCURRENTLY's requirement). Refresh order: rep_stop first, headway
+# second (headway selects from rep_stop).
+log "Building route_headway materialized view..."
+docker exec -i nativ-pg psql -U nativ -d nativ -q -f - < headway.sql > /dev/null
+docker exec -i nativ-pg psql -U nativ -d nativ -q \
+  -c "REFRESH MATERIALIZED VIEW CONCURRENTLY route_rep_stop;" \
+  -c "REFRESH MATERIALIZED VIEW CONCURRENTLY route_headway;" > /dev/null
+log "route_headway refreshed"
+
 # Synthesize parent_station + transfers.txt so MOTIS treats clustered
 # bus poles as one logical station (eliminates spurious double-transfer
 # itineraries like "66 → walk → 7 → walk → 347" where 13721 and 13722
