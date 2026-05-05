@@ -16,6 +16,10 @@ export type NearbyStop = {
   stop_name: string;
   stop_lat: number;
   stop_lon: number;
+  // COALESCE(parent_station, stop_id) — every stop is its own parent
+  // when no SYN_ or native parent exists. Always present. Phase 2
+  // plumbing; aggregation consumers land in Phase 3+.
+  parent_station: string;
   // Postgres returns the rounded numeric as a string; parse before use.
   distance_m: string;
 };
@@ -164,10 +168,22 @@ export type IntermediateStop = {
   departure_time: string;
 };
 
+// Endpoint of a leg. parent_station is COALESCE(parent_station, stop_id)
+// when the endpoint resolves to a known stop. Endpoints without stop_id
+// (raw start/end coords on terminal walk legs) carry no parent_station.
+// Phase 2 plumbing; aggregation consumers land in Phase 3+.
+export type PlanLegEndpoint = {
+  name: string;
+  lat: number;
+  lon: number;
+  stop_id?: string;
+  parent_station?: string;
+};
+
 export type PlanLeg = {
   mode: string;
-  from: { name: string; lat: number; lon: number; stop_id?: string };
-  to: { name: string; lat: number; lon: number; stop_id?: string };
+  from: PlanLegEndpoint;
+  to: PlanLegEndpoint;
   start_time: string;
   end_time: string;
   duration_seconds: number;

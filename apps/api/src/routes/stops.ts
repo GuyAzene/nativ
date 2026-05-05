@@ -31,6 +31,10 @@ app.get("/", async (c) => {
       stop_name,
       stop_lat,
       stop_lon,
+      -- Phase 2 plumbing: every stop is its own parent if no SYN_ or
+      -- native parent exists. Consumers (mobile aggregation, Phase 3+)
+      -- can group nearby stops by parent without null-handling.
+      COALESCE(parent_station, stop_id) AS parent_station,
       ROUND(
         ST_Distance(geom, ST_MakePoint(${lon}, ${lat})::geography)::numeric,
         1

@@ -379,6 +379,21 @@ type IntermediateStop = {
   departure_time: string;
 };
 
+// Shape of a leg's stop endpoint. parent_station is COALESCE(parent_station,
+// stop_id) when the endpoint resolves to a known stop — every populated
+// stop is its own parent if no SYN_ or native parent exists. Endpoints
+// without a stop_id (raw start/end coords on terminal walk legs) carry no
+// parent_station. Phase 2 plumbing only — populated by a backfill pass
+// at response time, no consumer reads it yet (Phase 3+ is when the
+// aggregation pipeline groups legs by parent_station).
+type LegEndpoint = {
+  name: string;
+  lat: number;
+  lon: number;
+  stop_id?: string;
+  parent_station?: string;
+};
+
 type ShapedItinerary = {
   duration_seconds: number;
   start_time: string;
@@ -386,8 +401,8 @@ type ShapedItinerary = {
   transfers: number;
   legs: Array<{
     mode: string;
-    from: { name: string; lat: number; lon: number; stop_id?: string };
-    to: { name: string; lat: number; lon: number; stop_id?: string };
+    from: LegEndpoint;
+    to: LegEndpoint;
     start_time: string;
     end_time: string;
     duration_seconds: number;
@@ -614,6 +629,25 @@ async function fetchCleanStopNames(
   `) as Array<{ stop_id: string; stop_name: string }>;
   const map = new Map<string, string>();
   for (const r of rows) map.set(r.stop_id, r.stop_name);
+  return map;
+}
+
+// Resolve every stop's parent_station for the leg-endpoint backfill.
+// COALESCE(parent_station, stop_id) — every stop is its own parent when
+// it has neither a native (MoT-provided) nor SYN_ (cluster.sql-assigned)
+// parent. Phase 2 plumbing: populated, not consumed; Phase 3 groups
+// legs by parent_station for boarding-strategy aggregation.
+async function fetchParentStations(
+  stopIds: string[],
+): Promise<Map<string, string>> {
+  if (stopIds.length === 0) return new Map();
+  const rows = (await sql`
+    SELECT stop_id, COALESCE(parent_station, stop_id) AS parent_station
+    FROM stops
+    WHERE stop_id IN ${sql(stopIds)}
+  `) as Array<{ stop_id: string; parent_station: string }>;
+  const map = new Map<string, string>();
+  for (const r of rows) map.set(r.stop_id, r.parent_station);
   return map;
 }
 
@@ -2920,6 +2954,33 @@ app.post("/", async (c) => {
         if (leg.to.stop_id) {
           const n = cleanNames.get(leg.to.stop_id);
           if (n) leg.to.name = n;
+        }
+      }
+    }
+  }
+
+  // parent_station backfill — for every leg endpoint that has a stop_id,
+  // resolve COALESCE(parent_station, stop_id) so consumers (Phase 3
+  // boarding-strategy aggregation) can group legs by parent. Best-effort
+  // like clean-names; a DB blip leaves parent_station undefined and
+  // downstream code is expected to fall back to stop_id directly.
+  // Reuses allStopIds collected above for clean-names — same set.
+  let parentMap = new Map<string, string>();
+  try {
+    parentMap = await fetchParentStations(Array.from(allStopIds));
+  } catch (err) {
+    console.error("[plan] parent_station lookup failed:", err);
+  }
+  if (parentMap.size > 0) {
+    for (const it of itineraries) {
+      for (const leg of it.legs) {
+        if (leg.from.stop_id) {
+          const p = parentMap.get(leg.from.stop_id);
+          if (p) leg.from.parent_station = p;
+        }
+        if (leg.to.stop_id) {
+          const p = parentMap.get(leg.to.stop_id);
+          if (p) leg.to.parent_station = p;
         }
       }
     }
