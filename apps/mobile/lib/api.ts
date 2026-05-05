@@ -277,12 +277,15 @@ export type PlanCardTierReason =
   | "default";
 
 export type PlanCard = {
-  // Composite group identity. Stable across requests.
+  // Composite group identity. Format:
+  // "<from1>|<to1>|<from2>|<to2>|...#<mode_pattern>". Two cards
+  // share a group_key iff they traverse the same physical sequence
+  // of (parent_station, mode) pairs.
   group_key: string;
+  // First and last endpoints of the transit-endpoint sequence.
   boarding_parent: string;
   alighting_parent: string;
   mode_pattern: string;
-  duration_band: number;
   // Index into PlanV2Response.itineraries — the "shown" representative.
   representative_idx: number;
   // One slot per transit leg in mode_pattern. transit_slots[0] is the

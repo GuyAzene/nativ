@@ -18,12 +18,6 @@
 
 // ─── Tunable constants ──────────────────────────────────────────────
 
-// Duration band size for the composite group key. Two itineraries
-// land in the same band iff floor(dur_a / N) === floor(dur_b / N).
-// 600s (10 min) is conservative; coarser values favor more
-// aggregation. v1 default; tune from real-world ranking debugging.
-export const DURATION_BAND_SEC = 600;
-
 // Max lines to render in the first-leg slot of a card. Beyond this,
 // the rest are surfaced as "+N more" in trip-detail. Caps prevent
 // the 13-line connector-union problem from yesterday's bad ship.
@@ -121,12 +115,17 @@ export type CardVariant = {
 
 export type AggregatedCard = {
   // Composite group identity. Useful for debugging which key produced
-  // which card.
+  // which card. Format: "<from1>|<to1>|<from2>|<to2>|...#<mode_pattern>"
+  // where each transit leg contributes its (from, to) parent_station
+  // pair. Two itineraries share a group_key iff they traverse the same
+  // physical sequence of (parent_station, mode) pairs.
   group_key: string;
+  // First and last endpoints of the transit-endpoint sequence,
+  // exposed for display and same-line-collapse use. Derived from the
+  // sequence; not used for grouping in their own right.
   boarding_parent: string;
   alighting_parent: string;
   mode_pattern: string;
-  duration_band: number;
 
   // Index into the input itineraries — the "shown" representative.
   // Picked as the itinerary with the earliest start_time in the group.
@@ -203,7 +202,6 @@ export type AggregateDiagnostics = {
 
 export type AggregateOptions = {
   destination: { lat: number; lon: number };
-  duration_band_sec?: number;
 };
 
 // ─── Helpers ────────────────────────────────────────────────────────
@@ -338,35 +336,58 @@ function capLines(lines: LineInfo[], cap: number): {
 }
 
 // ─── Group key construction ─────────────────────────────────────────
+//
+// Two itineraries aggregate iff they traverse the same physical
+// sequence of (parent_station, mode) pairs across all transit legs.
+// The full endpoint sequence (not just first-boarding/last-alighting)
+// is in the key, so itineraries that happen to start and end at the
+// same parents but transfer at different intermediate stations stay
+// in separate groups — fixes the bug where "55/61/90 → train" cards
+// surfaced a single union even though the lines route through
+// different connection points.
+//
+// Lines can differ within slots (FIRST_LEG_UNION_CAP / CONNECTOR_
+// UNION_CAP collect them); departure times can differ; connection
+// waits can differ; total durations can differ. Same physical-modal
+// shape required, that's it.
+//
+// Earlier versions also keyed on a duration_band (10-min bucket).
+// That over-split: same-shape multi-leg trips legitimately have
+// different total durations because of varying connection waits
+// (catching an earlier vs later train at the same transfer station),
+// and they ended up in separate cards with identical line variants.
 
 type GroupKeyParts = {
+  // Pipe-joined sequence: (from_parent | to_parent) for every transit
+  // leg, in order.
+  transit_endpoints: string;
+  mode_pattern: string;
+  // Derived: first and last endpoint of the sequence. Same-line
+  // collapse and card display read these.
   boarding_parent: string;
   alighting_parent: string;
-  mode_pattern: string;
-  duration_band: number;
 };
 
-function groupKeyParts(
-  it: EnrichedItinerary,
-  durationBandSec: number,
-): GroupKeyParts | null {
+function groupKeyParts(it: EnrichedItinerary): GroupKeyParts | null {
   const ts = transitLegsOf(it);
   if (ts.length === 0) return null; // walk-only — can't group
-  const first = ts[0];
-  const last = ts[ts.length - 1];
-  const boarding = endpointKey(first.from);
-  const alighting = endpointKey(last.to);
-  if (!boarding || !alighting) return null;
+  const endpoints: string[] = [];
+  for (const leg of ts) {
+    const fromKey = endpointKey(leg.from);
+    const toKey = endpointKey(leg.to);
+    if (!fromKey || !toKey) return null;
+    endpoints.push(fromKey, toKey);
+  }
   return {
-    boarding_parent: boarding,
-    alighting_parent: alighting,
+    transit_endpoints: endpoints.join("|"),
     mode_pattern: modePatternOf(it),
-    duration_band: Math.floor(it.duration_seconds / durationBandSec),
+    boarding_parent: endpoints[0],
+    alighting_parent: endpoints[endpoints.length - 1],
   };
 }
 
 function partsToKey(p: GroupKeyParts): string {
-  return `${p.boarding_parent}|${p.alighting_parent}|${p.mode_pattern}|${p.duration_band}`;
+  return `${p.transit_endpoints}#${p.mode_pattern}`;
 }
 
 // ─── Card emission ──────────────────────────────────────────────────
@@ -431,7 +452,6 @@ function buildCard(
     boarding_parent: parts.boarding_parent,
     alighting_parent: parts.alighting_parent,
     mode_pattern: parts.mode_pattern,
-    duration_band: parts.duration_band,
     representative_idx: repIdx,
     transit_slots,
     effective_headway_seconds,
@@ -558,14 +578,12 @@ function collapseAdjacentAlightings(
 function buildWalkOnlyCard(
   it: EnrichedItinerary,
   idx: number,
-  bandSec: number,
 ): AggregatedCard {
   return {
     group_key: `WALK|${idx}`,
     boarding_parent: "",
     alighting_parent: "",
     mode_pattern: "WALK",
-    duration_band: Math.floor(it.duration_seconds / bandSec),
     representative_idx: idx,
     transit_slots: [],
     effective_headway_seconds: null,
@@ -581,7 +599,6 @@ export function aggregateItineraries(
   options: AggregateOptions,
 ): AggregateResult {
   const dest = options.destination;
-  const bandSec = options.duration_band_sec ?? DURATION_BAND_SEC;
 
   // Group by composite key — transit itineraries flow through
   // groupKeyParts; walk-only ones return null and are emitted as
@@ -589,9 +606,9 @@ export function aggregateItineraries(
   const groups = new Map<string, { parts: GroupKeyParts; indexes: number[] }>();
   const walkCards: AggregatedCard[] = [];
   itineraries.forEach((it, idx) => {
-    const parts = groupKeyParts(it, bandSec);
+    const parts = groupKeyParts(it);
     if (!parts) {
-      walkCards.push(buildWalkOnlyCard(it, idx, bandSec));
+      walkCards.push(buildWalkOnlyCard(it, idx));
       return;
     }
     const k = partsToKey(parts);
