@@ -13,6 +13,7 @@ import {
   type EnrichedItinerary,
 } from "./plan/aggregate";
 import { scoreAndSort } from "./plan/score";
+import { classifyTiers } from "./plan/tier";
 
 const app = new Hono();
 
@@ -3065,24 +3066,52 @@ app.post("/", async (c) => {
     }
 
     // Phase 4: experience-cost scoring + sort. Cards return in score
-    // order (best first). Phase 5 will tier-classify; Phase 6 will
-    // apply missed-cycle buffer ranking. For now this is the v2
-    // ordering — strictly cost-based.
+    // order (best first).
+    const nowDate = new Date(time ?? new Date().toISOString());
     const scored = scoreAndSort(
       aggregateResult.cards,
       allCandidates as EnrichedItinerary[],
-      { now: new Date(time ?? new Date().toISOString()) },
+      { now: nowDate },
+    );
+
+    // Phase 5: tier classification. Tier 3 dismissed (proximity
+    // violations + depart-cutoff). Tier 2 cards held in reserve;
+    // surfaced only as fallback when Tier 1 is empty (the Eilat
+    // case). Phase 6 will add the missed-cycle buffer rule that
+    // promotes 3+-transfer cards to Tier 1 when they save 2h+ over
+    // alternatives.
+    const proximityKeys = new Set(
+      diag.proximity_violations.map((v) => v.group_key),
+    );
+    const tierResult = classifyTiers(
+      scored,
+      allCandidates as EnrichedItinerary[],
+      {
+        now: nowDate,
+        proximity_violation_group_keys: proximityKeys,
+      },
+    );
+    console.log(
+      `[plan v2] tiers: t1=${tierResult.counts.tier_1} t2=${tierResult.counts.tier_2} t3=${tierResult.counts.tier_3} shipped=${tierResult.shipped.length}${tierResult.fallback_active ? " [FALLBACK]" : ""}`,
     );
 
     return c.json({
       realtime: false,
       pipeline: "v2",
-      count: scored.length,
-      cards: scored,
+      count: tierResult.shipped.length,
+      cards: tierResult.shipped,
       // Source itineraries for trip-detail lookup by index. variants[].itinerary_idx
       // and representative_idx point into this array.
       itineraries: allCandidates,
-      diagnostics: diag,
+      diagnostics: {
+        ...diag,
+        tier_counts: tierResult.counts,
+        fallback_active: tierResult.fallback_active,
+      },
+      // Full classification for debugging — every card with its
+      // tier and reason. Useful when "why didn't card X show?" comes
+      // up. UI can ignore.
+      all_classified: tierResult.all_classified,
     });
   }
 
