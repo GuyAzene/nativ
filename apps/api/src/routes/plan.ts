@@ -12,6 +12,7 @@ import {
   aggregateItineraries,
   type EnrichedItinerary,
 } from "./plan/aggregate";
+import { scoreAndSort } from "./plan/score";
 
 const app = new Hono();
 
@@ -3063,13 +3064,23 @@ app.post("/", async (c) => {
       );
     }
 
+    // Phase 4: experience-cost scoring + sort. Cards return in score
+    // order (best first). Phase 5 will tier-classify; Phase 6 will
+    // apply missed-cycle buffer ranking. For now this is the v2
+    // ordering — strictly cost-based.
+    const scored = scoreAndSort(
+      aggregateResult.cards,
+      allCandidates as EnrichedItinerary[],
+      { now: new Date(time ?? new Date().toISOString()) },
+    );
+
     return c.json({
       realtime: false,
       pipeline: "v2",
-      count: aggregateResult.cards.length,
-      cards: aggregateResult.cards,
+      count: scored.length,
+      cards: scored,
       // Source itineraries for trip-detail lookup by index. variants[].itinerary_idx
-      // points into this array.
+      // and representative_idx point into this array.
       itineraries: allCandidates,
       diagnostics: diag,
     });
