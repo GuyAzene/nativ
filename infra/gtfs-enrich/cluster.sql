@@ -14,6 +14,15 @@
 
 \set ON_ERROR_STOP on
 
+-- Idempotence: clear any SYN_ parent_station assignments from a
+-- previous refresh before recomputing clusters. The components CTE
+-- below filters on `parent_station IS NULL OR ''`, so without this
+-- reset a re-run would skip every stop we previously parented and
+-- emit an empty stations table. Native (MoT-provided) non-SYN_
+-- parent_stations are untouched.
+UPDATE stops SET parent_station = NULL
+WHERE parent_station LIKE 'SYN_%';
+
 DROP TABLE IF EXISTS pg_temp.components;
 DROP TABLE IF EXISTS pg_temp.stations;
 
@@ -55,6 +64,44 @@ FROM components c
 JOIN stops s USING (stop_id)
 GROUP BY comp_id
 HAVING COUNT(*) >= 2;
+
+-- Conflict guard: every stop slated for SYN_ assignment must have NULL
+-- (or formerly-SYN_, now reset to NULL) parent_station. The components
+-- CTE already filters on this, so the count below should always be 0
+-- — the guard is defense-in-depth in case the MoT feed ever populates
+-- a native parent_station on a stop that also lands in a cluster.
+-- Fail loudly so the conflict surfaces in refresh.sh's log instead of
+-- silently overwriting (or silently being skipped by the UPDATE filter).
+DO $$
+DECLARE
+  conflict_count int;
+BEGIN
+  SELECT COUNT(*) INTO conflict_count
+  FROM components co
+  JOIN stops s USING (stop_id)
+  WHERE co.comp_id IN (SELECT comp_id FROM stations)
+    AND s.parent_station IS NOT NULL
+    AND s.parent_station NOT LIKE 'SYN_%';
+  IF conflict_count > 0 THEN
+    RAISE EXCEPTION
+      'cluster.sql: % stop(s) would receive a SYN_ parent_station '
+      'but already have a non-SYN_ parent. Investigate the feed.',
+      conflict_count;
+  END IF;
+END $$;
+
+-- Persist SYN_ assignments back to the stops table so the API's SQL
+-- queries see the same parenting MOTIS sees through the enriched feed
+-- (Phase 2 of the routing pipeline rebuild reads stops.parent_station
+-- for aggregation). The defensive filter on the UPDATE row mirrors
+-- the components CTE's input filter (NULL parent_station only) —
+-- belt-and-suspenders given the conflict guard above.
+UPDATE stops s
+SET parent_station = 'SYN_' || c.comp_id
+FROM components c
+WHERE s.stop_id = c.stop_id
+  AND c.comp_id IN (SELECT comp_id FROM stations)
+  AND (s.parent_station IS NULL OR s.parent_station LIKE 'SYN_%');
 
 -- Server-side COPY into the container's /tmp. The orchestrator script
 -- docker-cps these out.
