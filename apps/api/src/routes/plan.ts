@@ -3052,6 +3052,20 @@ app.post("/", async (c) => {
           const p = v2Parents.get(leg.to.stop_id);
           if (p) leg.to.parent_station = p;
         }
+        // v2 uses transit_slots[].lines as the line-union source of
+        // truth (Phase 3 aggregation, keyed on the full transit-
+        // endpoint sequence). leg.alternate_lines was populated by
+        // v1's fetchAlternateLines for synthesizer line-discovery —
+        // it's stop-pair-keyed (from_stop, to_stop) and can include
+        // lines that route through different intermediate parents
+        // than the representative's actual path. Surfacing it in v2
+        // trip detail led to the rider seeing 24/25/125/126 in the
+        // ALSO picker for a card that's actually 25/125 only — a
+        // tap on 24 would land at a different destination. Strip it
+        // here so v2 consumers can only read the card's slot lines.
+        if (leg.alternate_lines) {
+          leg.alternate_lines = undefined;
+        }
       }
     }
     await enrichLegsWithHeadway(allCandidates);

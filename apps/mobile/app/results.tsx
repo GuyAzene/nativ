@@ -99,6 +99,18 @@ type AggregatedItinerary = {
 // pipelines. Maps each transit slot's line union back onto the
 // representative's per-leg index (walks contribute empty arrays).
 //
+// In addition to the linesByLeg the card glyph reads, this also
+// produces an augmented representative whose transit legs carry the
+// card's slot lines as `alternate_lines`. Trip detail's ALSO picker
+// reads `leg.alternate_lines` directly; without this injection it
+// would either be empty (server now strips its v1 fetchAlternateLines
+// output on the v2 path) or, prior to the strip, would surface lines
+// keyed on (from_stop, to_stop) that can route through different
+// intermediate parents than the rep's actual path — leading to the
+// "list says 25/125 but trip detail says 24/25/125/126" inconsistency.
+// Card transit_slots are the source of truth in v2; aligning trip
+// detail to them keeps the two views in agreement.
+//
 // Truncation count (PlanCardSlot.truncated_count > 0 means the server
 // dropped lower-priority lines beyond FIRST_LEG_UNION_CAP=3) is not
 // surfaced on the card glyph in this minimum-viable cutover — kept
@@ -124,14 +136,32 @@ function cardToAggregated(
       score: card.score,
     };
   }
+  // Single pass: walk rep.legs, build linesByLeg AND inject the card's
+  // slot lines as alternate_lines on each transit leg. Both consumers
+  // (LegStrip via linesByLeg, trip detail via leg.alternate_lines) end
+  // up reading from the same source — card.transit_slots — guaranteeing
+  // list/detail consistency.
   let slotIdx = 0;
-  const linesByLeg = rep.legs.map((leg) => {
-    if (leg.mode.toUpperCase() === 'WALK') return [];
+  const linesByLeg: string[][] = [];
+  const augmentedLegs = rep.legs.map((leg) => {
+    if (leg.mode.toUpperCase() === 'WALK') {
+      linesByLeg.push([]);
+      return leg;
+    }
     const slot = card.transit_slots[slotIdx++];
-    if (!slot) return [];
-    return slot.lines.map((l) => l.route_short_name);
+    if (!slot) {
+      linesByLeg.push([]);
+      return leg;
+    }
+    const slotLines = slot.lines.map((l) => l.route_short_name);
+    linesByLeg.push(slotLines);
+    return { ...leg, alternate_lines: slotLines };
   });
-  return { representative: rep, linesByLeg, score: card.score };
+  return {
+    representative: { ...rep, legs: augmentedLegs },
+    linesByLeg,
+    score: card.score,
+  };
 }
 
 function legSignature(l: PlanLeg): string {
