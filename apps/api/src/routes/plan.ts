@@ -2664,6 +2664,11 @@ app.post("/", async (c) => {
     return c.json({ error: "invalid_body", issues: parsed.error.issues }, 400);
   }
   const { from, to, time, arriveBy } = parsed.data;
+  // Read pipeline early — affects MOTIS call parameters (v2 fetches
+  // deeper transfers with retry-on-empty; v1 stays at maxTransfers=2
+  // because v1's synthesizers had latent construction bugs that only
+  // surfaced when MOTIS started returning 3-transfer itineraries).
+  const pipeline = c.req.query("pipeline") === "v2" ? "v2" : "v1";
 
   // Multi-query enumeration: fire the standard maxTransfers=2 query
   // AND a parallel maxTransfers=0 query, then merge. Per the research,
@@ -2676,6 +2681,12 @@ app.post("/", async (c) => {
   // for the direct option separately and merge.
   let result: { itineraries?: MotisItinerary[] };
   try {
+    // Phase 7 retry pattern: v2 starts at maxTransfers=3 with
+    // retryOnEmpty=true (motisPlan retries with maxTransfers=5 if the
+    // initial call returns 0). v1 stays at maxTransfers=2 (default
+    // inside motis.ts) — see retryOnEmpty comment in motis.ts for the
+    // synth-bug rationale. The maxTransfers=0 parallel call is
+    // unchanged on both pipelines (canonical Pareto-direct workaround).
     const [standard, direct] = await Promise.all([
       motisPlan({
         fromLat: from.lat,
@@ -2684,6 +2695,9 @@ app.post("/", async (c) => {
         toLon: to.lon,
         time: time ?? new Date().toISOString(),
         arriveBy,
+        ...(pipeline === "v2"
+          ? { maxTransfers: 3, retryOnEmpty: true }
+          : {}),
       }) as Promise<{ itineraries?: MotisItinerary[] }>,
       motisPlan({
         fromLat: from.lat,
@@ -3002,12 +3016,10 @@ app.post("/", async (c) => {
   ];
 
   // v2 pipeline branch — boarding-strategy aggregation. Feature-flagged
-  // via `?pipeline=v2` query param; default falls through to v1's
+  // via `?pipeline=v2` query param (already read at handler entry to
+  // gate the MOTIS retry pattern); default falls through to v1's
   // filter chain unchanged. v2 skips the filters entirely and runs
-  // aggregation over the full synth pool. Phase 3 is plumbing —
-  // emits aggregated cards in MOTIS-default order, no scoring or
-  // tier classification yet (Phases 4-6 add those).
-  const pipeline = c.req.query("pipeline") === "v2" ? "v2" : "v1";
+  // aggregation over the full synth pool.
   if (pipeline === "v2") {
     // Enrichment: clean names + parent_station + headway. v1 path
     // does the first two after filters (line ~2900); we duplicate
