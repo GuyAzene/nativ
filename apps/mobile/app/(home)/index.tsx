@@ -29,7 +29,7 @@ import {
   type NearbyStop as ApiStop,
   type UpcomingDeparture,
 } from '@/lib/api';
-import { useDeviceLocation } from '@/lib/location';
+import { useDeviceLocation, getFreshDeviceCoords } from '@/lib/location';
 import { Chevron } from '@/components/Chevron';
 import { LineBadge } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
@@ -275,18 +275,23 @@ export default function HomeTab() {
     [loadUpcoming],
   );
 
-  // Pull-to-refresh: re-fetch nearby stops with cached coords (no
-  // re-prompt), preserve the expanded stop's existing rows so the user
-  // keeps reading, and let the eager-load effect repopulate the rest as
-  // soon as the new stops list lands.
+  // Pull-to-refresh: re-query device location FRESH (the watcher in
+  // useDeviceLocation can be up to 30s stale or 50m off if the user
+  // just moved; pull-to-refresh is the explicit "get me where I am
+  // right now" gesture and should reflect that), then re-fetch nearby
+  // stops against the fresh coords. Preserves the expanded stop's
+  // existing rows so the user keeps reading, and lets the eager-load
+  // effect repopulate the rest as soon as the new stops list lands.
   const [refreshing, setRefreshing] = useState(false);
   const onRefresh = useCallback(async () => {
-    if (!location.coords) return;
     setRefreshing(true);
     try {
+      const fresh =
+        (await getFreshDeviceCoords()) ?? location.coords;
+      if (!fresh) return;
       const result = await fetchNearbyStops(
-        location.coords.lat,
-        location.coords.lon,
+        fresh.lat,
+        fresh.lon,
         STOPS_RADIUS_M,
       );
       const sliced = result.slice(0, STOPS_LIMIT);
