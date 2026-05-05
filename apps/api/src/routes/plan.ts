@@ -4,6 +4,14 @@ import { sql } from "../db";
 import { motisPlan } from "../motis";
 import { extractStopId } from "../motis-helpers";
 import { coordSchema } from "../schemas";
+import {
+  type DowBucket,
+  getHeadway,
+} from "../headway";
+import {
+  aggregateItineraries,
+  type EnrichedItinerary,
+} from "./plan/aggregate";
 
 const app = new Hono();
 
@@ -649,6 +657,125 @@ async function fetchParentStations(
   const map = new Map<string, string>();
   for (const r of rows) map.set(r.stop_id, r.parent_station);
   return map;
+}
+
+// Resolve trip_id → (route_id, direction_id) for v2 headway lookups.
+// Phase 1's getHeadway keys on (route_id, direction_id, dow, hour);
+// MOTIS legs carry trip_id natively but not route_id. Single batched
+// SQL.
+async function fetchTripRouteMap(
+  tripIds: string[],
+): Promise<Map<string, { route_id: string; direction_id: number }>> {
+  if (tripIds.length === 0) return new Map();
+  const rows = (await sql`
+    SELECT trip_id, route_id, COALESCE(direction_id, 0)::int AS direction_id
+    FROM trips
+    WHERE trip_id IN ${sql(tripIds)}
+  `) as Array<{ trip_id: string; route_id: string; direction_id: number }>;
+  const map = new Map<string, { route_id: string; direction_id: number }>();
+  for (const r of rows) {
+    map.set(r.trip_id, { route_id: r.route_id, direction_id: r.direction_id });
+  }
+  return map;
+}
+
+// dow_bucket + hour-of-day in Asia/Jerusalem for a leg's start_time.
+// JS getDay()/getHours() use the server's local TZ — UTC servers
+// would compute Friday-22:00-IDT as Saturday. Use Intl.DateTimeFormat
+// with explicit timeZone="Asia/Jerusalem" to anchor the buckets to
+// the GTFS feed's calendar timezone.
+function dowAndHourInIdt(iso: string): { dow: DowBucket; hour: number } {
+  const date = new Date(iso);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jerusalem",
+    weekday: "short",
+    hour: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const weekday = parts.find((p) => p.type === "weekday")?.value ?? "Mon";
+  const hourStr = parts.find((p) => p.type === "hour")?.value ?? "0";
+  // Intl can render hour as "24" for midnight in some locales/options;
+  // normalize to 0-23.
+  const hour = parseInt(hourStr, 10) % 24;
+  let dow: DowBucket = "weekday";
+  if (weekday === "Fri") dow = "fri";
+  else if (weekday === "Sat") dow = "sat";
+  return { dow, hour };
+}
+
+// v2-only: enrich every transit leg with route_id, direction_id, and
+// headway_seconds (median for the leg's dow_bucket + hour-of-day in
+// IDT). Cached per (route_id, direction_id, dow, hour) to avoid
+// duplicate getHeadway calls when many legs share keys. Mutates the
+// passed itineraries in place. Best-effort: a DB blip leaves
+// route_id/headway undefined and aggregate() falls back to short_name
+// grouping with no risk premium.
+async function enrichLegsWithHeadway(
+  itineraries: ShapedItinerary[],
+): Promise<void> {
+  const tripIds = new Set<string>();
+  for (const it of itineraries) {
+    for (const leg of it.legs) {
+      if (leg.mode.toUpperCase() === "WALK") continue;
+      if (leg.trip_id) tripIds.add(leg.trip_id);
+    }
+  }
+  if (tripIds.size === 0) return;
+
+  let tripMap = new Map<string, { route_id: string; direction_id: number }>();
+  try {
+    tripMap = await fetchTripRouteMap([...tripIds]);
+  } catch (err) {
+    console.error("[plan v2] trip→route lookup failed:", err);
+    return;
+  }
+
+  // Cache headway lookups per (route_id, direction_id, dow, hour).
+  const headwayCache = new Map<
+    string,
+    Promise<number | null>
+  >();
+  const lookupHeadway = (
+    routeId: string,
+    directionId: number,
+    dow: DowBucket,
+    hour: number,
+  ): Promise<number | null> => {
+    const k = `${routeId}|${directionId}|${dow}|${hour}`;
+    let p = headwayCache.get(k);
+    if (!p) {
+      p = getHeadway(routeId, directionId, dow, hour)
+        .then((h) => h?.medianHeadwaySeconds ?? null)
+        .catch(() => null);
+      headwayCache.set(k, p);
+    }
+    return p;
+  };
+
+  // Walk legs and queue lookups in parallel.
+  type LegRef = ShapedItinerary["legs"][number] & {
+    route_id?: string;
+    direction_id?: number;
+    headway_seconds?: number | null;
+  };
+  const tasks: Promise<void>[] = [];
+  for (const it of itineraries) {
+    for (const leg of it.legs as LegRef[]) {
+      if (leg.mode.toUpperCase() === "WALK") continue;
+      if (!leg.trip_id) continue;
+      const ri = tripMap.get(leg.trip_id);
+      if (!ri) continue;
+      leg.route_id = ri.route_id;
+      leg.direction_id = ri.direction_id;
+      const { dow, hour } = dowAndHourInIdt(leg.start_time);
+      tasks.push(
+        lookupHeadway(ri.route_id, ri.direction_id, dow, hour).then((h) => {
+          leg.headway_seconds = h;
+        }),
+      );
+    }
+  }
+  await Promise.all(tasks);
 }
 
 // For each first-transit-leg signature MOTIS returned, look up the
@@ -2870,6 +2997,84 @@ app.post("/", async (c) => {
     ...alternateBusToTrain,
     ...commonTransferSynth,
   ];
+
+  // v2 pipeline branch — boarding-strategy aggregation. Feature-flagged
+  // via `?pipeline=v2` query param; default falls through to v1's
+  // filter chain unchanged. v2 skips the filters entirely and runs
+  // aggregation over the full synth pool. Phase 3 is plumbing —
+  // emits aggregated cards in MOTIS-default order, no scoring or
+  // tier classification yet (Phases 4-6 add those).
+  const pipeline = c.req.query("pipeline") === "v2" ? "v2" : "v1";
+  if (pipeline === "v2") {
+    // Enrichment: clean names + parent_station + headway. v1 path
+    // does the first two after filters (line ~2900); we duplicate
+    // upstream so aggregation has parent_station available. Headway
+    // is v2-only (DB lookup; v1 doesn't read it).
+    const v2StopIds = new Set<string>();
+    for (const it of allCandidates) {
+      for (const leg of it.legs) {
+        if (leg.from.stop_id) v2StopIds.add(leg.from.stop_id);
+        if (leg.to.stop_id) v2StopIds.add(leg.to.stop_id);
+      }
+    }
+    const [v2Names, v2Parents] = await Promise.all([
+      fetchCleanStopNames([...v2StopIds]).catch(() => new Map<string, string>()),
+      fetchParentStations([...v2StopIds]).catch(
+        () => new Map<string, string>(),
+      ),
+    ]);
+    for (const it of allCandidates) {
+      for (const leg of it.legs) {
+        if (leg.from.stop_id) {
+          const n = v2Names.get(leg.from.stop_id);
+          if (n) leg.from.name = n;
+          const p = v2Parents.get(leg.from.stop_id);
+          if (p) leg.from.parent_station = p;
+        }
+        if (leg.to.stop_id) {
+          const n = v2Names.get(leg.to.stop_id);
+          if (n) leg.to.name = n;
+          const p = v2Parents.get(leg.to.stop_id);
+          if (p) leg.to.parent_station = p;
+        }
+      }
+    }
+    await enrichLegsWithHeadway(allCandidates);
+
+    const aggregateResult = aggregateItineraries(
+      allCandidates as EnrichedItinerary[],
+      { destination: { lat: to.lat, lon: to.lon } },
+    );
+
+    const diag = aggregateResult.diagnostics;
+    console.log(
+      `[plan v2] input=${diag.input_itineraries_count} walk_only=${diag.walk_only_card_count} transit_groups=${diag.transit_groups_count} after_grouping=${diag.cards_after_grouping} merged=${diag.merged_in_collapse} after_collapse=${diag.cards_after_collapse} emitted=${diag.cards_emitted}`,
+    );
+    if (diag.slot_caps_hit.length > 0) {
+      for (const s of diag.slot_caps_hit) {
+        console.log(
+          `[plan v2] slot cap hit: group=${s.group_key} slot=${s.slot_idx} +${s.truncated_count} more`,
+        );
+      }
+    }
+    for (const v of diag.proximity_violations) {
+      console.error(
+        `[plan v2 ASSERTION VIOLATION] card #${v.card_idx} (group=${v.group_key}) last leg ends at (${v.last_leg_to_lat},${v.last_leg_to_lon}), ${v.distance_m}m from destination — Phase 5 Tier 3 will dismiss`,
+      );
+    }
+
+    return c.json({
+      realtime: false,
+      pipeline: "v2",
+      count: aggregateResult.cards.length,
+      cards: aggregateResult.cards,
+      // Source itineraries for trip-detail lookup by index. variants[].itinerary_idx
+      // points into this array.
+      itineraries: allCandidates,
+      diagnostics: diag,
+    });
+  }
+
   const { kept: afterDominance, drops: dominanceDrops } =
     strictDominanceFilter(allCandidates);
   if (dominanceDrops.length > 0) {
