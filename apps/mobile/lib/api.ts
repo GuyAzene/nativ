@@ -214,6 +214,125 @@ type PlanResponse = {
   itineraries: Itinerary[];
 };
 
+// ─── /plan v2 (boarding-strategy aggregation) ────────────────────────
+//
+// Server-side rebuild Phases 3-7. Cards are pre-aggregated, scored,
+// tier-classified, and buffer-ranked. Mobile just consumes — no
+// client-side aggregation, distance-merge, diversity, or rail-ensure
+// needed (server's parent_station-keyed groups + tier system handle
+// all of those concerns deterministically).
+//
+// The v1 PlanResponse (above) stays alive for emergency rollback —
+// the server still answers v1 by default, so flipping
+// `EXPO_PUBLIC_USE_PIPELINE_V1=true` (or the const flag in
+// results.tsx) restores the old path immediately, no server change.
+
+export type PlanCardLineInfo = {
+  route_short_name: string;
+  // Multiple route_ids may co-aggregate under one short_name when the
+  // feed has unrelated routes sharing names (the documented "32"/"47"
+  // pattern). Display is by short_name; identity is by route_id.
+  route_ids: string[];
+  // Combined headway across this line's route_ids via 1/sum(1/h_i).
+  // null when no route_id has data.
+  headway_seconds: number | null;
+};
+
+export type PlanCardSlot = {
+  // Mode of this transit slot — BUS/RAIL/REGIONAL_RAIL/etc.
+  mode: string;
+  // Up to FIRST_LEG_UNION_CAP=3 (first slot) or CONNECTOR_UNION_CAP=3
+  // (subsequent slots) lines. Sorted numeric-first then lexical.
+  lines: PlanCardLineInfo[];
+  // Lines beyond the cap surface as "+N more" in trip detail.
+  truncated_count: number;
+};
+
+export type PlanCardVariant = {
+  // Index into PlanV2Response.itineraries — points to the underlying
+  // Itinerary for this specific departure. Lets trip detail show the
+  // rider "next departure 14:02, then 14:14, then 14:26" and pick.
+  itinerary_idx: number;
+  // Ordered route_short_names per transit slot for this variant.
+  transit_lines: string[];
+};
+
+export type PlanCardScoreBreakdown = {
+  initial_wait: number;
+  walk: number;
+  in_vehicle: number;
+  wait_at_stop: number;
+  transfer_wait: number;
+  transfer_penalty: number;
+  transit_leg_count: number;
+  transfer_count: number;
+};
+
+export type PlanCardTier = 1 | 2 | 3;
+
+export type PlanCardTierReason =
+  | "proximity_violation"
+  | "depart_cutoff_exceeded"
+  | "transfer_ceiling_exceeded"
+  | "default";
+
+export type PlanCard = {
+  // Composite group identity. Stable across requests.
+  group_key: string;
+  boarding_parent: string;
+  alighting_parent: string;
+  mode_pattern: string;
+  duration_band: number;
+  // Index into PlanV2Response.itineraries — the "shown" representative.
+  representative_idx: number;
+  // One slot per transit leg in mode_pattern. transit_slots[0] is the
+  // first-leg slot (where pre-trip wait cost lives).
+  transit_slots: PlanCardSlot[];
+  // Combined effective headway for the FIRST-leg slot.
+  effective_headway_seconds: number | null;
+  displayed_time: string;
+  variants: PlanCardVariant[];
+  // Phase 4 score (lower = better; cards arrive sorted ascending).
+  score: number;
+  score_breakdown: PlanCardScoreBreakdown;
+  // Phase 5 tier classification + Phase 6 buffer adjustment.
+  tier: PlanCardTier;
+  tier_reason: PlanCardTierReason;
+  buffer_adjustment: number;
+  buffer_seconds: number | null;
+  effective_savings_seconds: number | null;
+  best_simpler_alt_group_key: string | null;
+};
+
+export type PlanV2Diagnostics = {
+  input_itineraries_count: number;
+  walk_only_card_count: number;
+  transit_groups_count: number;
+  cards_after_grouping: number;
+  cards_after_collapse: number;
+  cards_emitted: number;
+  merged_in_collapse: number;
+  tier_counts: { tier_1: number; tier_2: number; tier_3: number };
+  fallback_active: boolean;
+  buffer_adjusted_count: number;
+  proximity_violations: Array<{
+    card_idx: number;
+    group_key: string;
+    distance_m: number;
+  }>;
+};
+
+export type PlanV2Response = {
+  realtime: boolean;
+  pipeline: "v2";
+  count: number;
+  cards: PlanCard[];
+  // Source itineraries — variants[].itinerary_idx and
+  // representative_idx index into this array.
+  itineraries: Itinerary[];
+  diagnostics: PlanV2Diagnostics;
+};
+
 // ─── Generalized-cost itinerary scoring ──────────────────────────────
 //
 // Calibrated to production OTP2 deployments (HSL Helsinki, Entur
@@ -363,6 +482,42 @@ export async function plan(
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('Request timed out: /plan');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onCallerAbort);
+  }
+}
+
+// v2 client. Calls /plan?pipeline=v2 and returns the full envelope —
+// cards + source itineraries (for trip-detail variant lookup) +
+// diagnostics. Mobile's results screen consumes cards directly; the
+// server has already done aggregation, scoring, tier classification,
+// and buffer ranking.
+export async function planV2(
+  req: PlanRequest,
+  signal?: AbortSignal,
+): Promise<PlanV2Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  const onCallerAbort = () => controller.abort();
+  signal?.addEventListener('abort', onCallerAbort);
+
+  try {
+    const res = await fetch(`${BASE_URL}/plan?pipeline=v2`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`${res.status} ${res.statusText} for /plan?pipeline=v2`);
+    }
+    return (await res.json()) as PlanV2Response;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Request timed out: /plan?pipeline=v2');
     }
     throw err;
   } finally {

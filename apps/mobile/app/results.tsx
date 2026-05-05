@@ -13,9 +13,12 @@ import Svg, { Path } from 'react-native-svg';
 import { colors, radii, spacing, typography } from '@/lib/design';
 import {
   plan,
+  planV2,
   scoreItinerary,
   type Itinerary,
+  type PlanCard,
   type PlanLeg,
+  type PlanV2Response,
 } from '@/lib/api';
 import { formatDuration, formatTimeRange } from '@/lib/format';
 import { Chevron } from '@/components/Chevron';
@@ -23,6 +26,17 @@ import { LineBadge } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
 import { IsraelRailLogo } from '@/components/icons/IsraelRailLogo';
 import { LINE_COLORS } from '@/lib/design';
+
+// Pipeline selection. v2 = boarding-strategy aggregation (server-side
+// rebuild Phases 3-7); v1 = legacy filter chain. Default v2.
+//
+// Emergency rollback: flip USE_V1 to true. The server still answers
+// v1 by default (?pipeline=v2 is opt-in), so this single change in
+// the mobile bundle restores the old user-facing path with no server
+// changes. The v1 helper functions below (aggregate, mergeAdjacent
+// StopDuplicates, diversityFilter, ensureRailInVisible) stay alive
+// for the v1 branch — unused under v2 but ready to swap.
+const USE_V1 = false;
 
 // Cap on visible distinct shapes. Seven is the Moovit-style sweet
 // spot — with the production-calibrated score weights below, the
@@ -63,12 +77,62 @@ const ADJACENT_STOP_MERGE_RADIUS_M = 500;
 // the distinct route_short_names per leg position. The earliest
 // occurrence becomes the representative (so its start/end times are the
 // next departure of this route).
+//
+// v2 cards arrive pre-aggregated from the server; the bridge function
+// `cardToAggregated` adapts a PlanCard into this shape so the rendering
+// code stays uniform across pipelines. The optional `score` field is
+// populated from the v2 card's server-computed score (Phase 4) so the
+// 'best' sort tab uses the canonical scoring instead of mobile's old
+// SCORE_WEIGHTS.
 type AggregatedItinerary = {
   representative: Itinerary;
   // Same length as representative.legs; transit legs hold the unique
   // line numbers seen across all merged itineraries, walk legs are [].
   linesByLeg: string[][];
+  // Server-computed score (v2 only). When present, sortByMode 'best'
+  // uses this; when absent (v1 path), falls back to scoreItinerary().
+  score?: number;
 };
+
+// Bridge: v2 PlanCard → AggregatedItinerary (the existing render-side
+// shape). Lets the card-rendering code stay identical across v1/v2
+// pipelines. Maps each transit slot's line union back onto the
+// representative's per-leg index (walks contribute empty arrays).
+//
+// Truncation count (PlanCardSlot.truncated_count > 0 means the server
+// dropped lower-priority lines beyond FIRST_LEG_UNION_CAP=3) is not
+// surfaced on the card glyph in this minimum-viable cutover — kept
+// available on the source PlanCard for trip detail to render "+N more"
+// later if useful.
+function cardToAggregated(
+  card: PlanCard,
+  itineraries: Itinerary[],
+): AggregatedItinerary {
+  const rep = itineraries[card.representative_idx];
+  if (!rep) {
+    // Defensive — shouldn't happen given server invariants, but better
+    // than crashing on an out-of-bounds index.
+    return {
+      representative: {
+        duration_seconds: 0,
+        start_time: '',
+        end_time: '',
+        transfers: 0,
+        legs: [],
+      },
+      linesByLeg: [],
+      score: card.score,
+    };
+  }
+  let slotIdx = 0;
+  const linesByLeg = rep.legs.map((leg) => {
+    if (leg.mode.toUpperCase() === 'WALK') return [];
+    const slot = card.transit_slots[slotIdx++];
+    if (!slot) return [];
+    return slot.lines.map((l) => l.route_short_name);
+  });
+  return { representative: rep, linesByLeg, score: card.score };
+}
 
 function legSignature(l: PlanLeg): string {
   const fromKey = l.from.stop_id ?? `${l.from.lat.toFixed(4)},${l.from.lon.toFixed(4)}`;
@@ -306,6 +370,14 @@ function totalWalkSec(it: Itinerary): number {
   return s;
 }
 
+// Use the v2 server-computed score when present (Phase 4 weights are
+// the canonical ranking); fall back to mobile's scoreItinerary on the
+// v1 path. Wrapped in this helper so 'best' sort + computeLabels stay
+// in agreement.
+function bestScore(it: AggregatedItinerary): number {
+  return it.score ?? scoreItinerary(it.representative);
+}
+
 function sortByMode(
   items: AggregatedItinerary[],
   mode: SortMode,
@@ -313,10 +385,7 @@ function sortByMode(
   const cloned = [...items];
   switch (mode) {
     case 'best':
-      cloned.sort(
-        (a, b) =>
-          scoreItinerary(a.representative) - scoreItinerary(b.representative),
-      );
+      cloned.sort((a, b) => bestScore(a) - bestScore(b));
       break;
     case 'fastest':
       cloned.sort(
@@ -386,11 +455,10 @@ export function computeLabels(
   const labels = new Map<string, CardLabel>();
   if (visibleSet.length === 0) return labels;
 
-  // Recommended = lowest score in visible set.
-  const byScore = [...visibleSet].sort(
-    (a, b) =>
-      scoreItinerary(a.representative) - scoreItinerary(b.representative),
-  );
+  // Recommended = lowest score in visible set. Uses v2's score when
+  // present (canonical ranking from the server); falls back to
+  // mobile-side scoreItinerary on the v1 path.
+  const byScore = [...visibleSet].sort((a, b) => bestScore(a) - bestScore(b));
   const rec = byScore[0];
   labels.set(idOf(rec), 'RECOMMENDED');
 
@@ -540,30 +608,37 @@ export default function ResultsScreen() {
 
   const params = parseParams(raw);
 
-  const [itineraries, setItineraries] = useState<Itinerary[] | null>(null);
+  // State holds either v1 itineraries (legacy aggregation pipeline) or
+  // v2 pre-aggregated cards. Discriminated union so the data fetch
+  // and the selection memo can match the right branch.
+  type FetchState =
+    | { kind: 'v1'; itineraries: Itinerary[] }
+    | { kind: 'v2'; response: PlanV2Response };
+  const [fetchState, setFetchState] = useState<FetchState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
   const [sortMode, setSortMode] = useState<SortMode>('best');
   const abortRef = useRef<AbortController | null>(null);
 
   // Pipeline split into "selection" (stable across sort tabs) and
-  // "ordering" (per tab). The selection set is sorted by Best, run
-  // through diversity, capped at top-N, and rail-guaranteed — all
-  // before the user picks a sort mode. Switching tabs only re-orders
-  // the same set; it never resamples or reprunes.
-  //
-  // Without this, sortByMode ran ahead of diversityFilter so each
-  // tab walked the candidate list in a different order and the
-  // diversity filter "first encountered" different shapes per tab.
-  // Result: 34→train was rank 1 in Best but disappeared entirely
-  // in Fastest.
-  const selectedCards = useMemo(() => {
-    if (!itineraries) return [];
-    const grouped = aggregate(itineraries, raw.time);
+  // "ordering" (per tab). v2: server already aggregated, scored,
+  // tier-classified, and buffer-ranked. Mobile just slices top-N
+  // (server returns the full Tier-1 set; visible cap is mobile's UX
+  // call). v1: legacy aggregate → diversity → rail-ensure path.
+  // Switching tabs only re-orders the selection set, never resamples.
+  const selectedCards = useMemo<AggregatedItinerary[]>(() => {
+    if (!fetchState) return [];
+    if (fetchState.kind === 'v2') {
+      return fetchState.response.cards
+        .slice(0, MAX_VISIBLE_CARDS)
+        .map((card) => cardToAggregated(card, fetchState.response.itineraries));
+    }
+    // v1 emergency rollback path.
+    const grouped = aggregate(fetchState.itineraries, raw.time);
     const sortedByBest = sortByMode(grouped, 'best');
     const top = diversityFilter(sortedByBest, MAX_VISIBLE_CARDS);
     return ensureRailInVisible(top, sortedByBest);
-  }, [itineraries, raw.time]);
+  }, [fetchState, raw.time]);
 
   const visibleCards = useMemo(
     () => sortByMode(selectedCards, sortMode),
@@ -576,27 +651,34 @@ export default function ResultsScreen() {
   );
 
   // Fetch the plan whenever the params or retry counter change. Aborts
-  // any in-flight request on unmount or re-trigger.
+  // any in-flight request on unmount or re-trigger. v2 path by
+  // default; USE_V1 flips to legacy.
   useEffect(() => {
     if (!params) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setItineraries(null);
+    setFetchState(null);
     setError(null);
 
-    plan(
-      {
-        from: { lat: params.from.lat, lon: params.from.lon },
-        to: { lat: params.to.lat, lon: params.to.lon },
-        time: raw.time,
-      },
-      controller.signal,
-    )
+    const req = {
+      from: { lat: params.from.lat, lon: params.from.lon },
+      to: { lat: params.to.lat, lon: params.to.lon },
+      time: raw.time,
+    };
+    const fetchPromise: Promise<FetchState> = USE_V1
+      ? plan(req, controller.signal).then(
+          (itineraries) => ({ kind: 'v1', itineraries }) as const,
+        )
+      : planV2(req, controller.signal).then(
+          (response) => ({ kind: 'v2', response }) as const,
+        );
+
+    fetchPromise
       .then((result) => {
         if (controller.signal.aborted) return;
-        setItineraries(result);
+        setFetchState(result);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -645,7 +727,7 @@ export default function ResultsScreen() {
         onBack={() => router.back()}
       />
 
-      {itineraries === null && !error && (
+      {fetchState === null && !error && (
         <View style={styles.statusBox}>
           <ActivityIndicator color={colors.accent} />
           <Text style={styles.statusText}>Finding routes…</Text>
@@ -667,13 +749,13 @@ export default function ResultsScreen() {
         </View>
       )}
 
-      {itineraries !== null && itineraries.length === 0 && !error && (
+      {fetchState !== null && selectedCards.length === 0 && !error && (
         <View style={styles.statusBox}>
           <Text style={styles.statusText}>No routes found</Text>
         </View>
       )}
 
-      {itineraries && itineraries.length > 0 && (
+      {fetchState !== null && selectedCards.length > 0 && (
         <>
           <SortBar value={sortMode} onChange={setSortMode} />
           <FlatList
