@@ -14,6 +14,7 @@ import {
 } from "./plan/aggregate";
 import { scoreAndSort } from "./plan/score";
 import { classifyTiers } from "./plan/tier";
+import { applyMissedCycleBuffer } from "./plan/buffer";
 
 const app = new Hono();
 
@@ -3095,11 +3096,28 @@ app.post("/", async (c) => {
       `[plan v2] tiers: t1=${tierResult.counts.tier_1} t2=${tierResult.counts.tier_2} t3=${tierResult.counts.tier_3} shipped=${tierResult.shipped.length}${tierResult.fallback_active ? " [FALLBACK]" : ""}`,
     );
 
+    // Phase 6: missed-cycle buffer ranking. Ranking heuristic only —
+    // adds a per-card penalty to scores when a transfer's time
+    // savings don't survive its connector's headway. Re-sorts the
+    // shipped set by adjusted score. No tier changes.
+    const finalCards = applyMissedCycleBuffer(
+      tierResult.shipped,
+      allCandidates as EnrichedItinerary[],
+    );
+    const bufferAdjusted = finalCards.filter(
+      (c) => c.buffer_adjustment > 0,
+    ).length;
+    if (bufferAdjusted > 0) {
+      console.log(
+        `[plan v2] buffer adjusted ${bufferAdjusted}/${finalCards.length} card(s)`,
+      );
+    }
+
     return c.json({
       realtime: false,
       pipeline: "v2",
-      count: tierResult.shipped.length,
-      cards: tierResult.shipped,
+      count: finalCards.length,
+      cards: finalCards,
       // Source itineraries for trip-detail lookup by index. variants[].itinerary_idx
       // and representative_idx point into this array.
       itineraries: allCandidates,
@@ -3107,6 +3125,7 @@ app.post("/", async (c) => {
         ...diag,
         tier_counts: tierResult.counts,
         fallback_active: tierResult.fallback_active,
+        buffer_adjusted_count: bufferAdjusted,
       },
       // Full classification for debugging — every card with its
       // tier and reason. Useful when "why didn't card X show?" comes
