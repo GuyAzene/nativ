@@ -155,12 +155,21 @@ function checkDominance(
 
   // Strict-advantage gate: B must have at least one objective edge
   // over A so we don't drop arbitrarily on identity-equal pairs.
-  // Arrivals within tolerance are treated as a tie (no advantage)
-  // so the line count must differentiate.
+  //
+  // Asymmetric tolerance: the GATE above (bArr > aArr + tol → return)
+  // uses tolerance so B can arrive slightly later than A and still
+  // dominate via line advantage (the original commit-0344093 case:
+  // multi-line slot 28s later than its single-line subset). The
+  // ADVANTAGE check here uses STRICT less-than so that any earlier
+  // arrival counts when lines are equal — without this, two near-
+  // duplicate cards (equal lines, arrivals within 60s) both survive
+  // the dominance pass and clutter the visible set. Truly identical
+  // arrivals (bArr === aArr) still return false in both directions
+  // and neither dominates, preserving the original gate's intent.
   const aLineCount = totalLineCount(aSlots);
   const bLineCount = totalLineCount(bSlots);
   const lineAdvantage = bLineCount > aLineCount;
-  const arrivalAdvantage = bArr < aArr - ARRIVAL_TIE_TOLERANCE_MS;
+  const arrivalAdvantage = bArr < aArr;
   if (!lineAdvantage && !arrivalAdvantage) return null;
 
   const reasons: DominanceDrop["reasons"] = [];
