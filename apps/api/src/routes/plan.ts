@@ -12,6 +12,10 @@ import {
   aggregateItineraries,
   type EnrichedItinerary,
 } from "./plan/aggregate";
+import {
+  computeServiceDateInIdt,
+  enrichCardsFromPostgres,
+} from "./plan/enrich";
 import { scoreAndSort } from "./plan/score";
 import { classifyTiers } from "./plan/tier";
 import { applyMissedCycleBuffer } from "./plan/buffer";
@@ -3254,6 +3258,38 @@ app.post("/", async (c) => {
       `[plan v2] tiers: t1=${tierResult.counts.tier_1} t2=${tierResult.counts.tier_2} t3=${tierResult.counts.tier_3} shipped=${tierResult.shipped.length}${tierResult.fallback_active ? " [FALLBACK]" : ""}${tierResult.two_xfer_demoted_count > 0 ? ` two_xfer_demoted=${tierResult.two_xfer_demoted_count}` : ""}`,
     );
 
+    // Post-classify Postgres line enrichment. MOTIS Pareto-prunes
+    // slower-headway feeders during routing (correct for routing,
+    // wrong for the rider's line surface — see plan/enrich.ts header).
+    // Re-query the corridor per slot and merge missing routes into
+    // slot.lines so cards reflect every viable boarding option, not
+    // just the ones MOTIS happened to return.
+    //
+    // Run AFTER tier classification (on tierResult.shipped) instead
+    // of before scoring: enriching all 30+ aggregated cards costs
+    // ~750ms in queries; restricting to the ~10 shipped cards keeps
+    // the pass under the 100ms budget. Trade-off: scores were
+    // computed against pre-enrichment effective_headway, so the
+    // missed-cycle buffer pass below sees the slightly improved
+    // headway but the score's risk_premium dimension does not. In
+    // practice the headway delta from adding low-frequency lines is
+    // small enough not to reorder cards across the dominance
+    // boundary.
+    const queryTimeIso = time ?? new Date().toISOString();
+    const serviceDate = computeServiceDateInIdt(queryTimeIso);
+    const enrichmentResult = await enrichCardsFromPostgres(
+      tierResult.shipped,
+      serviceDate,
+      new Date(queryTimeIso),
+      sql,
+    );
+    if (enrichmentResult.lines_added > 0) {
+      console.log(
+        `[plan v2] enrichment added ${enrichmentResult.lines_added} line(s) across slots ` +
+          `(${enrichmentResult.queries_executed} queries, ${enrichmentResult.cache_hits} cache hits, ${enrichmentResult.query_time_ms}ms total)`,
+      );
+    }
+
     // Phase 6: missed-cycle buffer ranking. Ranking heuristic only —
     // adds a per-card penalty to scores when a transfer's time
     // savings don't survive its connector's headway. Re-sorts the
@@ -3318,6 +3354,13 @@ app.post("/", async (c) => {
         dominance_dropped_count: dominanceResult.diagnostics.dropped_count,
         dominance_drops: dominanceResult.diagnostics.drops,
         enrichment_sync: enrichmentStats,
+        // Postgres line enrichment (post-aggregate). See plan/enrich.ts
+        // header for principle (MOTIS = Pareto-routing, aggregator =
+        // rider-facing surface). Counts are for telemetry; UI ignores.
+        enrichment_lines_added_count: enrichmentResult.lines_added,
+        enrichment_queries_executed_count: enrichmentResult.queries_executed,
+        enrichment_query_time_ms: enrichmentResult.query_time_ms,
+        enrichment_cache_hits: enrichmentResult.cache_hits,
       },
       // Full classification for debugging — every card with its
       // tier and reason. Useful when "why didn't card X show?" comes

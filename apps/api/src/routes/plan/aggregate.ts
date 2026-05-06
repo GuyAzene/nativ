@@ -94,6 +94,11 @@ export type LineInfo = {
   // Combined headway across this line's route_ids using
   // 1 / sum(1/h_i). null if no route_id has data.
   headway_seconds: number | null;
+  // Diagnostic-only: "enriched" when the line was added by the
+  // post-aggregate Postgres enrichment pass (plan/enrich.ts), absent
+  // otherwise. Lets debugging tools distinguish MOTIS-returned lines
+  // from corridor-completion lines without affecting display logic.
+  source?: "enriched";
 };
 
 export type CardLegSlot = {
