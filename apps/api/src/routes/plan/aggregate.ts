@@ -516,6 +516,16 @@ function firstLegShortName(it: EnrichedItinerary): string | null {
 
 // Collapse same-line + adjacent-alighting cards. Two cards are
 // eligible iff:
+//   - mode_pattern is single-transit-leg (no "-"). Multi-transit-leg
+//     trips have intermediate transfer parents that are part of the
+//     journey identity — collapsing two cards with different
+//     intermediates merges itineraries that go through different
+//     physical paths. Phase 3's group key already keys on the full
+//     transit-endpoint sequence, so multi-leg cards with matching
+//     intermediates would already be in the same group; the only way
+//     two multi-leg cards reach this collapse pass is by having
+//     DIFFERENT intermediates, which is exactly the case we never
+//     want to merge.
 //   - same first-leg route_short_name (representative's first transit
 //     leg)
 //   - same boarding_parent
@@ -539,6 +549,13 @@ function collapseAdjacentAlightings(
         const b = working[j];
         if (a.boarding_parent !== b.boarding_parent) continue;
         if (a.mode_pattern !== b.mode_pattern) continue;
+        // Single-transit-leg only. The collapse was designed for the
+        // "ride-further, walk-less on the same single bus" case
+        // (different alighting points within the same physical hub).
+        // Multi-leg trips through different intermediates are
+        // different journeys; merging hides the non-matching
+        // connector lines from the displayed slot.
+        if (a.mode_pattern.includes("-")) continue;
         const aFirst = firstLegShortName(itineraries[a.representative_idx]);
         const bFirst = firstLegShortName(itineraries[b.representative_idx]);
         if (!aFirst || aFirst !== bFirst) continue;
