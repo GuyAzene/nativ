@@ -354,7 +354,10 @@ function StopMarker({ stop }: { stop: NearbyStop }) {
     <Marker
       coordinate={{ latitude: stop.stop_lat, longitude: stop.stop_lon }}
       title={stop.stop_name}
-      description={`#${stop.stop_id}`}
+      // Rider-visible station number = stop_code from the physical
+      // bus-stop sign. Falls back to stop_id when the feed didn't
+      // populate a code, so the marker still has an identifier.
+      description={`#${stop.stop_code ?? stop.stop_id}`}
       anchor={{ x: 0.5, y: 0.5 }}
       tracksViewChanges={tracking}
     >

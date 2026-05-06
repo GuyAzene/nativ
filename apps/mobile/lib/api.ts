@@ -169,15 +169,18 @@ export type IntermediateStop = {
 };
 
 // Endpoint of a leg. parent_station is COALESCE(parent_station, stop_id)
-// when the endpoint resolves to a known stop. Endpoints without stop_id
-// (raw start/end coords on terminal walk legs) carry no parent_station.
-// Phase 2 plumbing; aggregation consumers land in Phase 3+.
+// when the endpoint resolves to a known stop. stop_code is the
+// rider-visible "station number" printed on the physical bus-stop sign
+// (MoT GTFS populates it separately from stop_id). Endpoints without
+// stop_id (raw start/end coords on terminal walk legs) carry no
+// parent_station or stop_code.
 export type PlanLegEndpoint = {
   name: string;
   lat: number;
   lon: number;
   stop_id?: string;
   parent_station?: string;
+  stop_code?: string;
 };
 
 export type PlanLeg = {

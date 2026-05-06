@@ -392,17 +392,19 @@ type IntermediateStop = {
 
 // Shape of a leg's stop endpoint. parent_station is COALESCE(parent_station,
 // stop_id) when the endpoint resolves to a known stop — every populated
-// stop is its own parent if no SYN_ or native parent exists. Endpoints
-// without a stop_id (raw start/end coords on terminal walk legs) carry no
-// parent_station. Phase 2 plumbing only — populated by a backfill pass
-// at response time, no consumer reads it yet (Phase 3+ is when the
-// aggregation pipeline groups legs by parent_station).
+// stop is its own parent if no SYN_ or native parent exists. stop_code is
+// the rider-visible "station number" printed on the physical bus-stop
+// sign (MoT GTFS populates this separately from stop_id; sample mapping:
+// stop_id=13685 → stop_code=25835). Endpoints without a stop_id (raw
+// start/end coords on terminal walk legs) carry neither. Plumbing only —
+// populated by a backfill pass at response time alongside parent_station.
 type LegEndpoint = {
   name: string;
   lat: number;
   lon: number;
   stop_id?: string;
   parent_station?: string;
+  stop_code?: string;
 };
 
 type ShapedItinerary = {
@@ -643,22 +645,40 @@ async function fetchCleanStopNames(
   return map;
 }
 
-// Resolve every stop's parent_station for the leg-endpoint backfill.
-// COALESCE(parent_station, stop_id) — every stop is its own parent when
-// it has neither a native (MoT-provided) nor SYN_ (cluster.sql-assigned)
-// parent. Phase 2 plumbing: populated, not consumed; Phase 3 groups
-// legs by parent_station for boarding-strategy aggregation.
-async function fetchParentStations(
+// Resolve per-stop metadata for the leg-endpoint backfill: parent_station
+// (COALESCE'd with stop_id so every populated stop is its own parent when
+// no native or SYN_ parent exists — the boarding-strategy aggregation key),
+// and stop_code (the rider-visible "station number" printed on the
+// physical bus-stop sign; null when the feed doesn't populate one).
+// Single SQL hit feeds both the v2 grouping logic (parent_station) and
+// the rider-visible station-number display (stop_code).
+type StopMetadata = {
+  parent_station: string;
+  stop_code: string | null;
+};
+async function fetchStopMetadata(
   stopIds: string[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, StopMetadata>> {
   if (stopIds.length === 0) return new Map();
   const rows = (await sql`
-    SELECT stop_id, COALESCE(parent_station, stop_id) AS parent_station
+    SELECT
+      stop_id,
+      COALESCE(parent_station, stop_id) AS parent_station,
+      stop_code
     FROM stops
     WHERE stop_id IN ${sql(stopIds)}
-  `) as Array<{ stop_id: string; parent_station: string }>;
-  const map = new Map<string, string>();
-  for (const r of rows) map.set(r.stop_id, r.parent_station);
+  `) as Array<{
+    stop_id: string;
+    parent_station: string;
+    stop_code: string | null;
+  }>;
+  const map = new Map<string, StopMetadata>();
+  for (const r of rows) {
+    map.set(r.stop_id, {
+      parent_station: r.parent_station,
+      stop_code: r.stop_code,
+    });
+  }
   return map;
 }
 
@@ -3032,10 +3052,10 @@ app.post("/", async (c) => {
         if (leg.to.stop_id) v2StopIds.add(leg.to.stop_id);
       }
     }
-    const [v2Names, v2Parents] = await Promise.all([
+    const [v2Names, v2Meta] = await Promise.all([
       fetchCleanStopNames([...v2StopIds]).catch(() => new Map<string, string>()),
-      fetchParentStations([...v2StopIds]).catch(
-        () => new Map<string, string>(),
+      fetchStopMetadata([...v2StopIds]).catch(
+        () => new Map<string, StopMetadata>(),
       ),
     ]);
     for (const it of allCandidates) {
@@ -3043,14 +3063,20 @@ app.post("/", async (c) => {
         if (leg.from.stop_id) {
           const n = v2Names.get(leg.from.stop_id);
           if (n) leg.from.name = n;
-          const p = v2Parents.get(leg.from.stop_id);
-          if (p) leg.from.parent_station = p;
+          const m = v2Meta.get(leg.from.stop_id);
+          if (m) {
+            leg.from.parent_station = m.parent_station;
+            if (m.stop_code) leg.from.stop_code = m.stop_code;
+          }
         }
         if (leg.to.stop_id) {
           const n = v2Names.get(leg.to.stop_id);
           if (n) leg.to.name = n;
-          const p = v2Parents.get(leg.to.stop_id);
-          if (p) leg.to.parent_station = p;
+          const m = v2Meta.get(leg.to.stop_id);
+          if (m) {
+            leg.to.parent_station = m.parent_station;
+            if (m.stop_code) leg.to.stop_code = m.stop_code;
+          }
         }
         // v2 uses transit_slots[].lines as the line-union source of
         // truth (Phase 3 aggregation, keyed on the full transit-
@@ -3249,28 +3275,35 @@ app.post("/", async (c) => {
     }
   }
 
-  // parent_station backfill — for every leg endpoint that has a stop_id,
-  // resolve COALESCE(parent_station, stop_id) so consumers (Phase 3
-  // boarding-strategy aggregation) can group legs by parent. Best-effort
-  // like clean-names; a DB blip leaves parent_station undefined and
-  // downstream code is expected to fall back to stop_id directly.
-  // Reuses allStopIds collected above for clean-names — same set.
-  let parentMap = new Map<string, string>();
+  // Stop-metadata backfill — for every leg endpoint that has a stop_id,
+  // resolve COALESCE(parent_station, stop_id) (so consumers can group
+  // legs by parent without null-handling) and stop_code (rider-visible
+  // station-number from the bus-stop sign). Best-effort like
+  // clean-names; a DB blip leaves both undefined and downstream code
+  // is expected to fall back gracefully. Reuses allStopIds collected
+  // above for clean-names — same set.
+  let metaMap = new Map<string, StopMetadata>();
   try {
-    parentMap = await fetchParentStations(Array.from(allStopIds));
+    metaMap = await fetchStopMetadata(Array.from(allStopIds));
   } catch (err) {
-    console.error("[plan] parent_station lookup failed:", err);
+    console.error("[plan] stop-metadata lookup failed:", err);
   }
-  if (parentMap.size > 0) {
+  if (metaMap.size > 0) {
     for (const it of itineraries) {
       for (const leg of it.legs) {
         if (leg.from.stop_id) {
-          const p = parentMap.get(leg.from.stop_id);
-          if (p) leg.from.parent_station = p;
+          const m = metaMap.get(leg.from.stop_id);
+          if (m) {
+            leg.from.parent_station = m.parent_station;
+            if (m.stop_code) leg.from.stop_code = m.stop_code;
+          }
         }
         if (leg.to.stop_id) {
-          const p = parentMap.get(leg.to.stop_id);
-          if (p) leg.to.parent_station = p;
+          const m = metaMap.get(leg.to.stop_id);
+          if (m) {
+            leg.to.parent_station = m.parent_station;
+            if (m.stop_code) leg.to.stop_code = m.stop_code;
+          }
         }
       }
     }

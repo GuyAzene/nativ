@@ -599,7 +599,10 @@ function NearbyStop({
     );
   }, [departures]);
 
-  const idLabel = `#${stop.stop_id}`;
+  // Rider-visible station number = stop_code from the physical
+  // bus-stop sign. Falls back to stop_id when the feed didn't populate
+  // a code so the card still shows a stable identifier.
+  const idLabel = `#${stop.stop_code ?? stop.stop_id}`;
 
   return (
     <View style={styles.stopCard}>
