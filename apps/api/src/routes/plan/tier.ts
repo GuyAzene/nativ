@@ -41,6 +41,17 @@ export const DEPART_CUTOFF_SEC = 60 * 60;
 // over alternatives (the Eilat case structure).
 export const TIER_1_MAX_TRANSFERS = 2;
 
+// 2-transfer demote: when at least this many 1-or-fewer-transfer
+// cards are in Tier 1 with arrivals within
+// TWO_XFER_DEMOTE_ARRIVAL_WINDOW_SEC of the best 1-transfer arrival,
+// demote any 2-transfer cards out of Tier 1. The rider preference is
+// "if I have a reasonable 1-transfer alternative, don't make me look
+// at 2-transfer cards." Threshold of 1 (i.e. even ONE good 1-xfer
+// alternative is enough to suppress 2-xfer cards) is what the rider
+// asked for; tightening to ≥2 or ≥3 would soften the rule.
+export const TWO_XFER_DEMOTE_MIN_ALTS = 1;
+export const TWO_XFER_DEMOTE_ARRIVAL_WINDOW_SEC = 30 * 60;
+
 // ─── Types ──────────────────────────────────────────────────────────
 
 export type Tier = 1 | 2 | 3;
@@ -51,6 +62,7 @@ export type TierReason =
   | "depart_cutoff_exceeded"
   // Tier 2
   | "transfer_ceiling_exceeded"
+  | "demoted_two_xfer_when_one_xfer_abundant"
   // Tier 1 default
   | "default";
 
@@ -81,6 +93,9 @@ export type TierResult = {
   fallback_active: boolean;
   // Counts per tier for diagnostics.
   counts: { tier_1: number; tier_2: number; tier_3: number };
+  // Number of cards demoted by the 2-xfer-when-1-xfer-abundant rule.
+  // 0 when the rule didn't fire.
+  two_xfer_demoted_count: number;
 };
 
 // ─── Classification ─────────────────────────────────────────────────
@@ -127,6 +142,51 @@ export function classifyTiers(
     return { ...card, tier, tier_reason: reason };
   });
 
+  // Apply the 2-xfer demote pass: if we have at least
+  // TWO_XFER_DEMOTE_MIN_ALTS Tier-1 cards with ≤1 transfer arriving
+  // within TWO_XFER_DEMOTE_ARRIVAL_WINDOW_SEC of the best 1-or-fewer-
+  // transfer arrival, demote every Tier-1 card with ≥2 transfers to
+  // Tier 2. Rider preference: surfacing 2-xfer cards next to a
+  // perfectly fine 1-xfer alternative is noise.
+  const tier1OneXferOrLess = all_classified.filter(
+    (c) =>
+      c.tier === 1 && c.score_breakdown.transfer_count <= 1,
+  );
+  let two_xfer_demoted_count = 0;
+  if (tier1OneXferOrLess.length >= TWO_XFER_DEMOTE_MIN_ALTS) {
+    // Reference: best (earliest) arrival across the qualifying
+    // 1-or-fewer-xfer set.
+    let bestArrivalMs = Infinity;
+    for (const c of tier1OneXferOrLess) {
+      const it = itineraries[c.representative_idx];
+      if (!it) continue;
+      const arr = new Date(it.end_time).getTime();
+      if (arr < bestArrivalMs) bestArrivalMs = arr;
+    }
+    // How many qualifying 1-or-fewer-xfer cards arrive within the
+    // window of the best?
+    let withinWindow = 0;
+    if (Number.isFinite(bestArrivalMs)) {
+      const windowMs =
+        bestArrivalMs + TWO_XFER_DEMOTE_ARRIVAL_WINDOW_SEC * 1000;
+      for (const c of tier1OneXferOrLess) {
+        const it = itineraries[c.representative_idx];
+        if (!it) continue;
+        if (new Date(it.end_time).getTime() <= windowMs) withinWindow++;
+      }
+    }
+    if (withinWindow >= TWO_XFER_DEMOTE_MIN_ALTS) {
+      // Demote every Tier-1 card with ≥2 transfers.
+      for (const c of all_classified) {
+        if (c.tier === 1 && c.score_breakdown.transfer_count >= 2) {
+          c.tier = 2;
+          c.tier_reason = "demoted_two_xfer_when_one_xfer_abundant";
+          two_xfer_demoted_count++;
+        }
+      }
+    }
+  }
+
   const tier1 = all_classified.filter((c) => c.tier === 1);
   const tier2 = all_classified.filter((c) => c.tier === 2);
   const tier3 = all_classified.filter((c) => c.tier === 3);
@@ -143,5 +203,6 @@ export function classifyTiers(
       tier_2: tier2.length,
       tier_3: tier3.length,
     },
+    two_xfer_demoted_count,
   };
 }

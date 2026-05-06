@@ -3200,7 +3200,7 @@ app.post("/", async (c) => {
       },
     );
     console.log(
-      `[plan v2] tiers: t1=${tierResult.counts.tier_1} t2=${tierResult.counts.tier_2} t3=${tierResult.counts.tier_3} shipped=${tierResult.shipped.length}${tierResult.fallback_active ? " [FALLBACK]" : ""}`,
+      `[plan v2] tiers: t1=${tierResult.counts.tier_1} t2=${tierResult.counts.tier_2} t3=${tierResult.counts.tier_3} shipped=${tierResult.shipped.length}${tierResult.fallback_active ? " [FALLBACK]" : ""}${tierResult.two_xfer_demoted_count > 0 ? ` two_xfer_demoted=${tierResult.two_xfer_demoted_count}` : ""}`,
     );
 
     // Phase 6: missed-cycle buffer ranking. Ranking heuristic only —
@@ -3262,6 +3262,7 @@ app.post("/", async (c) => {
         ...diag,
         tier_counts: tierResult.counts,
         fallback_active: tierResult.fallback_active,
+        two_xfer_demoted_count: tierResult.two_xfer_demoted_count,
         buffer_adjusted_count: bufferAdjusted,
         dominance_dropped_count: dominanceResult.diagnostics.dropped_count,
         dominance_drops: dominanceResult.diagnostics.drops,
