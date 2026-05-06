@@ -236,11 +236,24 @@ function endpointKey(ep: EnrichedLegEndpoint): string {
   return ep.parent_station ?? ep.stop_id ?? "";
 }
 
-// Effective headway of independent lines: 1 / sum(1/h_i). Skips null
-// and non-positive values. Returns null if no valid headway is
-// available. Approximation when some are null: computed over the
-// available subset (slightly overstates frequency since unknowns are
-// excluded). Documented in the brief.
+/**
+ * Effective headway across INDEPENDENT lines (different
+ * route_short_names serving overlapping stops): 1 / Σ(1/h_i). Skips
+ * null and non-positive values. Returns null if no valid headway is
+ * available.
+ *
+ * DO NOT use for SAME-LINE variants (multiple itineraries that all
+ * share one route_short_name — directional variants, agency variants,
+ * calendar-day variants of the same physical bus). Same-line variants
+ * represent the SAME arrival process; combining them via 1/Σ(1/h)
+ * artificially inflates frequency by N×, e.g. 4 × 900s line variants
+ * would aggregate to 225s, which is wildly wrong. For same-line
+ * aggregation use `min(headways)` — see `buildLineUnion`.
+ *
+ * Approximation when some headways are null: computed over the
+ * available subset (slightly overstates frequency since unknowns are
+ * excluded). Documented in the brief.
+ */
 function combineHeadways(
   headways: Array<number | null | undefined>,
 ): number | null {
@@ -254,6 +267,31 @@ function combineHeadways(
   }
   if (count === 0) return null;
   return Math.round(1 / sumInv);
+}
+
+/**
+ * Per-line effective headway across SAME-LINE variants — the smallest
+ * variant headway. Used inside `buildLineUnion` where each group is
+ * the set of itineraries that share a single `route_short_name` for
+ * a slot.
+ *
+ * Min (not harmonic) because the variants are the same arrival
+ * process: the rider boards line N once, and the headway they
+ * experience is whatever the line's actual schedule is. Picking the
+ * smallest of the observed variant headways approximates "best-case
+ * variant the planner picked"; in practice the variants are nearly
+ * identical, so min is a clean safe choice.
+ */
+function minHeadway(
+  headways: Array<number | null | undefined>,
+): number | null {
+  let m: number | null = null;
+  for (const h of headways) {
+    if (typeof h === "number" && h > 0) {
+      if (m === null || h < m) m = h;
+    }
+  }
+  return m;
 }
 
 // numeric-first ascending, then lexical. Matches the mobile sortLines
@@ -298,10 +336,14 @@ function buildLineUnion(
 
   const lines: LineInfo[] = [];
   for (const [sn, e] of byShortName) {
+    // Same-line variants → min, NOT harmonic mean. See `combineHeadways`
+    // and `minHeadway` JSDoc for the full rationale. Cross-line
+    // (different route_short_names within a slot) combination happens
+    // at slot level, not here.
     lines.push({
       route_short_name: sn,
       route_ids: [...e.routeIds].sort(),
-      headway_seconds: combineHeadways(e.headways),
+      headway_seconds: minHeadway(e.headways),
     });
   }
   // Sort by short_name (numeric-first) so the slot's display order is
