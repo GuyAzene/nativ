@@ -46,11 +46,34 @@ export type DominanceResult = {
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
+// Tolerance for the dominance arrival comparison. Two arrivals
+// within this many milliseconds are treated as a tie — display
+// rounds to the minute, so 28s of clock difference is invisible to
+// the rider and shouldn't block dominance. 60_000ms matches the
+// largest gap two times can have while rounding to the same
+// displayed minute (e.g. 11:56:00 and 11:56:59).
+//
+// This is NOT a model knob; it's a display-equivalence guard. The
+// dominance pass already requires a strict line advantage when
+// arrivals tie. Without the tolerance, a multi-line card that
+// happens to land 28s later than its single-line subset would fail
+// to dominate — leaving both visible as effectively-identical
+// duplicates from the rider's perspective.
+const ARRIVAL_TIE_TOLERANCE_MS = 60 * 1000;
+
 // Per-slot full line union from card.variants. Server's
 // transit_slots[i].lines is capped to top-N by frequency for the
 // display glyph; the dominance check needs the uncapped truth so
 // "B's slot has 4 lines, A's has 1 of those 4" reads correctly even
 // when both have been display-capped to 3 visible lines.
+//
+// Lines are compared by route_short_name only — the cross-city
+// protection ("BUS 32 in TLV vs BUS 32 in Jerusalem") lives at
+// dominance criterion 2 (same first-leg boarding_parent), so the
+// slot-level subset check doesn't need redundant scoping by
+// boarding_parent. Two same-short_name lines that share a card's
+// first-leg boarding_parent are by construction the same physical
+// route family.
 function fullSlotLineSets(card: BufferedCard): Set<string>[] {
   const slotCount = card.transit_slots.length;
   const sets: Set<string>[] = Array.from(
@@ -113,7 +136,11 @@ function checkDominance(
 
   const aArr = new Date(aRep.end_time).getTime();
   const bArr = new Date(bRep.end_time).getTime();
-  if (bArr > aArr) return null;
+  // B may arrive within ARRIVAL_TIE_TOLERANCE_MS of A (display
+  // rounds at minute precision; sub-minute differences are
+  // invisible to the rider). The strict-advantage gate below
+  // requires a real edge for dominance to fire on tied arrivals.
+  if (bArr > aArr + ARRIVAL_TIE_TOLERANCE_MS) return null;
 
   // Transfer count is implicit in mode_pattern; check anyway as
   // defense-in-depth in case score_breakdown drifts from
@@ -128,10 +155,12 @@ function checkDominance(
 
   // Strict-advantage gate: B must have at least one objective edge
   // over A so we don't drop arbitrarily on identity-equal pairs.
+  // Arrivals within tolerance are treated as a tie (no advantage)
+  // so the line count must differentiate.
   const aLineCount = totalLineCount(aSlots);
   const bLineCount = totalLineCount(bSlots);
   const lineAdvantage = bLineCount > aLineCount;
-  const arrivalAdvantage = bArr < aArr;
+  const arrivalAdvantage = bArr < aArr - ARRIVAL_TIE_TOLERANCE_MS;
   if (!lineAdvantage && !arrivalAdvantage) return null;
 
   const reasons: DominanceDrop["reasons"] = [];
