@@ -87,3 +87,24 @@ log "Enriching GTFS zip with synthetic parent_station + transfers.txt..."
   >> "$LOG" 2>&1
 
 log "=== Refresh complete ==="
+
+# Chain MOTIS refresh: the routing index must be rebuilt from the same
+# GTFS feed we just imported, otherwise MOTIS emits trip_ids that
+# don't exist in our trips table and enrichLegsWithHeadway silently
+# returns null (every leg's headway becomes null → risk_premium=0 →
+# scoring degrades to "missed-cycle is free"). Failure here is
+# non-fatal to Postgres but routing will be in degraded state until
+# MOTIS is rebuilt; the sync sentinel in plan.ts will surface that
+# via degraded_routing=true on responses.
+MOTIS_REFRESH="${SCRIPT_DIR}/../motis/refresh.sh"
+if [ -x "$MOTIS_REFRESH" ]; then
+  log "Chaining MOTIS refresh..."
+  if "$MOTIS_REFRESH"; then
+    log "MOTIS refresh complete"
+  else
+    log "ERROR: MOTIS refresh failed — routing will run in degraded state"
+    exit 2
+  fi
+else
+  log "WARNING: $MOTIS_REFRESH not executable; skipping chain"
+fi

@@ -238,20 +238,30 @@ These get added when their consumer arrives.
 ## Refresh pipeline
 
 `infra/postgres/refresh.sh` runs on guy-cloud nightly via cron (23:30 Israel
-time), then `infra/motis/refresh.sh` runs 15 minutes later (23:45) to rebuild
-the MOTIS routing index against the freshly-imported GTFS. Manual runs anywhere.
-Postgres takes ~90s on M4 Pro and ~3min on A1; MOTIS refresh takes ~30s on
-M4 Pro and ~78s on A1.
+time). On success it CHAINS into `infra/motis/refresh.sh` so the MOTIS
+routing index is rebuilt against the same GTFS feed in one atomic
+sequence. Manual runs anywhere. Postgres takes ~90s on M4 Pro and ~3min
+on A1; MOTIS refresh takes ~30s on M4 Pro and ~78s on A1.
 
-Crontab on guy-cloud:
+Crontab on guy-cloud (single entry — chaining moved to refresh.sh
+itself, so there is no longer a separate motis cron):
 ```
 30 23 * * * /home/guy/nativ/infra/postgres/refresh.sh >> /home/guy/nativ/infra/postgres/refresh-cron.log 2>&1
-45 23 * * * /home/guy/nativ/infra/motis/refresh.sh    >> /home/guy/nativ/infra/motis/refresh-cron.log    2>&1
 ```
 
-Without the second cron, MOTIS would silently start serving empty itineraries
-~10 days after the last manual rebuild, when the GTFS validity window
-expired in the static index.
+Why chained, not two crons: the original 15-minute gap between separate
+crons was a silent-degradation window. If Postgres refreshed but MOTIS
+hadn't yet, MOTIS would emit trip_ids that don't exist in the freshly-
+imported `trips` table; `enrichLegsWithHeadway` would then return null
+for every leg, risk_premium would silently degrade to 0, and the
+ranking would be off without anything alerting. Chaining makes the
+sequence atomic. The API also surfaces `degraded_routing: true` on
+v2 responses when the trips↔MOTIS skew exceeds 50% (sentinel inside
+`enrichLegsWithHeadway`), so any residual skew is observable.
+
+Without the chain, MOTIS would also silently start serving empty
+itineraries ~10 days after the last manual rebuild, when the GTFS
+validity window expired in the static index.
 
 ## Things to NOT do
 

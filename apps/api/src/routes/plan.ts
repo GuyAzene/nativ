@@ -734,24 +734,53 @@ function dowAndHourInIdt(iso: string): { dow: DowBucket; hour: number } {
 // passed itineraries in place. Best-effort: a DB blip leaves
 // route_id/headway undefined and aggregate() falls back to short_name
 // grouping with no risk premium.
+//
+// Returns a sync-health summary so the caller can surface a
+// `degraded_routing` flag on the response when the MOTIS index
+// disagrees with the trips table (the most common cause of trip_id
+// lookup misses). The sentinel matters because risk_premium(null)
+// is 0 and the score silently loses its risk dimension —
+// degraded_routing makes that visible to clients.
+interface EnrichmentSyncStats {
+  total_transit_legs: number;
+  legs_with_trip_id: number;
+  trip_id_hits: number;
+  trip_id_misses: number;
+  /** True when more than half the trip_id lookups missed. Indicates
+   *  MOTIS index is out of sync with Postgres trips table. */
+  degraded: boolean;
+}
+
 async function enrichLegsWithHeadway(
   itineraries: ShapedItinerary[],
-): Promise<void> {
+): Promise<EnrichmentSyncStats> {
+  const stats: EnrichmentSyncStats = {
+    total_transit_legs: 0,
+    legs_with_trip_id: 0,
+    trip_id_hits: 0,
+    trip_id_misses: 0,
+    degraded: false,
+  };
+
   const tripIds = new Set<string>();
   for (const it of itineraries) {
     for (const leg of it.legs) {
       if (leg.mode.toUpperCase() === "WALK") continue;
-      if (leg.trip_id) tripIds.add(leg.trip_id);
+      stats.total_transit_legs += 1;
+      if (leg.trip_id) {
+        tripIds.add(leg.trip_id);
+        stats.legs_with_trip_id += 1;
+      }
     }
   }
-  if (tripIds.size === 0) return;
+  if (tripIds.size === 0) return stats;
 
   let tripMap = new Map<string, { route_id: string; direction_id: number }>();
   try {
     tripMap = await fetchTripRouteMap([...tripIds]);
   } catch (err) {
     console.error("[plan v2] trip→route lookup failed:", err);
-    return;
+    return stats;
   }
 
   // Cache headway lookups per (route_id, direction_id, dow, hour).
@@ -788,7 +817,11 @@ async function enrichLegsWithHeadway(
       if (leg.mode.toUpperCase() === "WALK") continue;
       if (!leg.trip_id) continue;
       const ri = tripMap.get(leg.trip_id);
-      if (!ri) continue;
+      if (!ri) {
+        stats.trip_id_misses += 1;
+        continue;
+      }
+      stats.trip_id_hits += 1;
       leg.route_id = ri.route_id;
       leg.direction_id = ri.direction_id;
       const { dow, hour } = dowAndHourInIdt(leg.start_time);
@@ -800,6 +833,27 @@ async function enrichLegsWithHeadway(
     }
   }
   await Promise.all(tasks);
+
+  // MOTIS↔Postgres sync sentinel. If more than half of the legs that
+  // carry a trip_id can't be resolved against the trips table, the
+  // MOTIS index almost certainly predates the most recent Postgres
+  // refresh. Risk premium silently degrades to 0 in that state.
+  // Threshold of 0.5 is intentionally loose: a fraction of legitimate
+  // misses is normal (synth legs, edge-case routes), but >50% means
+  // structural skew that calls for an out-of-band MOTIS refresh.
+  if (stats.legs_with_trip_id > 0) {
+    const missRate = stats.trip_id_misses / stats.legs_with_trip_id;
+    if (missRate > 0.5) {
+      stats.degraded = true;
+      // Log once per request — caller surfaces degraded_routing on
+      // the response, no need to spam per-leg.
+      console.warn(
+        `[plan] MOTIS↔Postgres sync skew: ${stats.trip_id_misses}/${stats.legs_with_trip_id} trip_ids missing from trips table — risk_premium will degrade to 0. Run infra/motis/refresh.sh.`,
+      );
+    }
+  }
+
+  return stats;
 }
 
 // For each first-transit-leg signature MOTIS returned, look up the
@@ -3095,7 +3149,7 @@ app.post("/", async (c) => {
         }
       }
     }
-    await enrichLegsWithHeadway(allCandidates);
+    const enrichmentStats = await enrichLegsWithHeadway(allCandidates);
 
     const aggregateResult = aggregateItineraries(
       allCandidates as EnrichedItinerary[],
@@ -3192,6 +3246,13 @@ app.post("/", async (c) => {
     return c.json({
       realtime: false,
       pipeline: "v2",
+      // True when the MOTIS routing index disagrees with the
+      // Postgres trips table (most often: a Postgres refresh ran
+      // without the chained MOTIS refresh). In that state risk
+      // premium silently degrades to 0 because headway lookups can't
+      // resolve route_id. Clients can use this flag to surface a
+      // "results may be off" indicator.
+      degraded_routing: enrichmentStats.degraded,
       count: finalCards.length,
       cards: finalCards,
       // Source itineraries for trip-detail lookup by index. variants[].itinerary_idx
@@ -3204,6 +3265,7 @@ app.post("/", async (c) => {
         buffer_adjusted_count: bufferAdjusted,
         dominance_dropped_count: dominanceResult.diagnostics.dropped_count,
         dominance_drops: dominanceResult.diagnostics.drops,
+        enrichment_sync: enrichmentStats,
       },
       // Full classification for debugging — every card with its
       // tier and reason. Useful when "why didn't card X show?" comes
