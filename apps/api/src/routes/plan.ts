@@ -1072,6 +1072,32 @@ async function synthesizeEarlierItineraries(
           ).toISOString(),
         };
       }
+      // Single-transit-leg case: post-first-transit WALK legs need to
+      // re-anchor to the alt bus alighting time. Without this branch,
+      // the terminal walk keeps the original MOTIS timestamp while the
+      // bus leg has been shifted to an earlier window — creating the
+      // 3+ hour phantom gap reported as Bug 1 (e.g. card claims dur=237m
+      // for a 28-min trip because rep.end_time anchors to the original
+      // MOTIS walk end, not the alt arrival + walk duration). Mirrors
+      // the post-second-leg branch above, anchored on the alt FIRST-leg
+      // arrival.
+      if (
+        i > firstTransitIdx &&
+        secondTransitIdx === -1 &&
+        leg.mode.toUpperCase() === "WALK"
+      ) {
+        const motisFirstEndMs = new Date(motisFirst.end_time).getTime();
+        const offsetMs =
+          new Date(leg.start_time).getTime() - motisFirstEndMs;
+        const newStartMs = new Date(altArrIso).getTime() + offsetMs;
+        return {
+          ...leg,
+          start_time: new Date(newStartMs).toISOString(),
+          end_time: new Date(
+            newStartMs + leg.duration_seconds * 1000,
+          ).toISOString(),
+        };
+      }
       return leg;
     });
 
