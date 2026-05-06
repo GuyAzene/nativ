@@ -102,6 +102,19 @@ export type CardLegSlot = {
   // (or CONNECTOR_UNION_CAP) entries; rest are summarized as truncated_count.
   lines: LineInfo[];
   truncated_count: number;
+  // Combined effective headway across the slot's lines, using
+  // 1 / Σ(1/h_i) across DIFFERENT route_short_names (independent
+  // arrival processes serving overlapping stops). Null if no usable
+  // per-line headways are available.
+  //
+  // Score against THIS, not leg.headway_seconds. The slot represents
+  // the rider's actual boarding strategy (any line in the slot is
+  // acceptable), so the combined headway captures real expected wait
+  // for missed-cycle reasoning. For multi-line slots like
+  // [24, 25, 125, 126], this is the value that correctly reflects
+  // the rider's reduced missed-cycle risk relative to a single-line
+  // slot like [21] alone.
+  effective_headway_seconds: number | null;
 };
 
 export type CardVariant = {
@@ -460,10 +473,26 @@ function buildCard(
     const cap = slotIdx === 0 ? FIRST_LEG_UNION_CAP : CONNECTOR_UNION_CAP;
     const { kept, truncatedCount } = capLines(allLines, cap);
     const repTransit = transitLegsOf(rep)[slotIdx];
+
+    // Slot-level effective headway across DIFFERENT lines in the
+    // slot. Each kept LineInfo already carries the per-line min
+    // headway (post-Step 1, B2 fix). Combining via 1/Σ(1/h) across
+    // distinct lines is correct here — these ARE independent
+    // arrival processes (different routes) and the rider can board
+    // any of them.
+    //
+    // We aggregate from `allLines` (pre-cap) rather than `kept` so
+    // the effective headway reflects every line the rider could
+    // realistically board, not just the displayed N. Truncation is
+    // a display concern; scoring should see the full union.
+    const slotLineHeadways = allLines.map((l) => l.headway_seconds);
+    const slotEffectiveHeadway = combineHeadways(slotLineHeadways);
+
     transit_slots.push({
       mode: repTransit?.mode ?? "?",
       lines: kept,
       truncated_count: truncatedCount,
+      effective_headway_seconds: slotEffectiveHeadway,
     });
     if (truncatedCount > 0) {
       capsHit.push({

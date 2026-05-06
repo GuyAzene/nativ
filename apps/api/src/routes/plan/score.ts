@@ -198,7 +198,18 @@ export function scoreCard(
 
   // Walk through legs. Track waits between legs, in-vehicle costs,
   // transit-leg count.
+  //
+  // transitSlotIdx tracks position into card.transit_slots — the
+  // slot index of the NEXT transit leg we'll see (or, equivalently,
+  // the index of the transit leg currently being processed when
+  // we're inside the post-leg block). This lets us look up the
+  // slot's effective_headway_seconds for risk-premium calculation
+  // on connector waits, instead of the leg's single-line headway.
+  // Slot effective headway captures multi-line boarding strategy
+  // (e.g. [24, 25, 125, 126] has lower missed-cycle risk than [21]
+  // alone), which leg.headway_seconds can't represent.
   let transitSeen = false;
+  let transitSlotIdx = 0;
   for (let i = 0; i < rep.legs.length; i++) {
     const leg = rep.legs[i];
 
@@ -222,9 +233,17 @@ export function scoreCard(
           breakdown.wait_at_stop += WEIGHTS.WAIT_AT_STOP * gapSec;
         } else {
           // Wait at a transfer stop between transit legs. Risk
-          // premium scales by the connecting line's headway —
-          // missing this connection costs you a full headway.
-          const premium = riskPremium(leg.headway_seconds);
+          // premium scales by the connecting SLOT's combined
+          // headway across all boardable lines — missing one line
+          // means waiting for any of the slot's lines, not
+          // specifically the rep leg's line.
+          //
+          // Fallback to leg.headway_seconds when slot data is
+          // missing (defensive — should be present post-aggregate).
+          const slotHeadway =
+            card.transit_slots[transitSlotIdx]?.effective_headway_seconds ??
+            leg.headway_seconds;
+          const premium = riskPremium(slotHeadway);
           breakdown.transfer_wait +=
             WEIGHTS.TRANSFER_WAIT * gapSec * (1 + premium);
         }
@@ -241,6 +260,7 @@ export function scoreCard(
         WEIGHTS.IN_VEHICLE * leg.duration_seconds * factor;
       breakdown.transit_leg_count += 1;
       transitSeen = true;
+      transitSlotIdx += 1;
     }
   }
 
