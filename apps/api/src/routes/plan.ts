@@ -1461,7 +1461,17 @@ async function synthesizeAlternateBusToTrain(
     railBoardLon: number;
     railBoardName: string;
     railDestStopId: string;
-    finalWalkLeg: ShapedItinerary["legs"][number] | null;
+    // Every leg AFTER the rail leg in this exemplar itinerary. For
+    // 5-leg WBWRW exemplars this is just the terminal walk; for
+    // 7-leg WBWRWBW exemplars (the inter-city case where MOTIS
+    // emits a final BUS connection) it's [walk, bus, walk]. Synth
+    // shifts the entire tail to anchor at the alt train arrival —
+    // without this, the synth previously took only legs[i+1] (the
+    // in-station transfer walk) and dropped the post-rail BUS +
+    // final WALK, producing structurally truncated cards that ended
+    // 2.6 km from the destination and got dismissed as
+    // proximity_violation. Real-device Bug 2.
+    postRailTail: ShapedItinerary["legs"];
     exemplarTrainLeg: ShapedItinerary["legs"][number];
   };
   const corridors = new Map<string, Corridor>();
@@ -1473,18 +1483,14 @@ async function synthesizeAlternateBusToTrain(
       if (!leg.from.stop_id || !leg.to.stop_id) continue;
       const key = `${leg.from.stop_id}|${leg.to.stop_id}`;
       if (corridors.has(key)) continue;
-      const finalWalk =
-        i + 1 < it.legs.length &&
-        it.legs[i + 1].mode.toUpperCase() === "WALK"
-          ? it.legs[i + 1]
-          : null;
+      const postRailTail = it.legs.slice(i + 1);
       corridors.set(key, {
         railBoardStopId: leg.from.stop_id,
         railBoardLat: leg.from.lat,
         railBoardLon: leg.from.lon,
         railBoardName: leg.from.name,
         railDestStopId: leg.to.stop_id,
-        finalWalkLeg: finalWalk,
+        postRailTail,
         exemplarTrainLeg: leg,
       });
     }
@@ -1753,14 +1759,33 @@ async function synthesizeAlternateBusToTrain(
             alternate_lines: undefined,
           },
         ];
-        // Slide the final walk to anchor at the new train arrival.
-        if (corridor.finalWalkLeg) {
-          const fw = corridor.finalWalkLeg;
-          const newStart = trainArrIso;
-          const newEnd = new Date(
-            new Date(newStart).getTime() + fw.duration_seconds * 1000,
-          ).toISOString();
-          legs.push({ ...fw, start_time: newStart, end_time: newEnd });
+        // Shift the entire post-rail tail (every leg after the rail
+        // leg in the exemplar) to anchor at the new alt train arrival.
+        // For 5-leg exemplars this is just the terminal walk; for
+        // 7-leg WBWRWBW exemplars it includes the in-station transfer
+        // walk + post-rail BUS + final walk to destination.
+        //
+        // Each leg's start/end shifts uniformly by
+        // (newTrainArr − exemplarTrainArr). The synthesized post-rail
+        // BUS leg keeps the exemplar's trip_id (which references a
+        // different train arrival's connection) — known debt accepted
+        // for this round. route_short_name, stops, and timing all
+        // display correctly; the stale trip_id only affects the
+        // intermediate-stops list in trip-detail rendering. Option 2
+        // (DB-look-up post-rail bus per cell) queued as follow-up.
+        const exemplarTrainArrMs = new Date(
+          corridor.exemplarTrainLeg.end_time,
+        ).getTime();
+        const newTrainArrMs = new Date(trainArrIso).getTime();
+        const tailShiftMs = newTrainArrMs - exemplarTrainArrMs;
+        for (const tailLeg of corridor.postRailTail) {
+          const origStartMs = new Date(tailLeg.start_time).getTime();
+          const origEndMs = new Date(tailLeg.end_time).getTime();
+          legs.push({
+            ...tailLeg,
+            start_time: new Date(origStartMs + tailShiftMs).toISOString(),
+            end_time: new Date(origEndMs + tailShiftMs).toISOString(),
+          });
         }
 
         const startTime = legs[0].start_time;
