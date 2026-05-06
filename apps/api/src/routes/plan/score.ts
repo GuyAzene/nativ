@@ -37,6 +37,24 @@ export const WEIGHTS = {
   TRANSFER_PENALTY: 300,
 } as const;
 
+// Floor multiplier on the connector-wait term. Even when MOTIS
+// schedules a 0-second connection (its optimizer minimizes inter-leg
+// gap by tying arrival to departure), charge transfer_wait as if the
+// rider waited at least HEADWAY_FLOOR_RATIO × headway. This captures
+// the missed-cycle risk that risk_premium alone can't model: any
+// positive risk_premium times an actual_gap of 0 is still 0, so the
+// risk dimension silently disappears from MOTIS-tight connections.
+//
+// 0.5 = random-arrival expected wait (textbook). The rider doesn't
+// know exactly when their connection will arrive; under independent
+// SIRI uncertainty, expected wait is half a headway.
+//
+// Tunable. Increase if real-world experience shows the floor is too
+// soft (riders still get bad-feeling connections through to the top).
+// Decrease (toward 0.25) if SIRI is wired up and the rider has live
+// arrival data to ground their boarding decisions.
+export const HEADWAY_FLOOR_RATIO = 0.5;
+
 // ─── Mode classification ────────────────────────────────────────────
 
 export type ModeBucket = "BUS" | "LRT" | "TRAIN";
@@ -224,13 +242,16 @@ export function scoreCard(
           new Date(prev.end_time).getTime()) /
           1000,
       );
-      if (gapSec > 0 && leg.mode.toUpperCase() !== "WALK") {
+      if (leg.mode.toUpperCase() !== "WALK") {
         if (!transitSeen) {
           // Wait at the boarding stop before the FIRST transit leg.
           // Higher than initial wait (exposure to stop environment),
           // no risk premium (rider chose to leave home knowing the
-          // schedule).
-          breakdown.wait_at_stop += WEIGHTS.WAIT_AT_STOP * gapSec;
+          // schedule). No floor applied — initial-wait term covers
+          // pre-trip planning anxiety, this is just the residual.
+          if (gapSec > 0) {
+            breakdown.wait_at_stop += WEIGHTS.WAIT_AT_STOP * gapSec;
+          }
         } else {
           // Wait at a transfer stop between transit legs. Risk
           // premium scales by the connecting SLOT's combined
@@ -243,9 +264,23 @@ export function scoreCard(
           const slotHeadway =
             card.transit_slots[transitSlotIdx]?.effective_headway_seconds ??
             leg.headway_seconds;
-          const premium = riskPremium(slotHeadway);
-          breakdown.transfer_wait +=
-            WEIGHTS.TRANSFER_WAIT * gapSec * (1 + premium);
+          // Headway floor: even when MOTIS optimizes gap to 0,
+          // charge transfer_wait as if the rider waited
+          // HEADWAY_FLOOR_RATIO × headway. The floor MUST be
+          // evaluated even when gapSec is 0 — that's the whole
+          // point. (A naive `if gapSec > 0` short-circuits past
+          // it, defeating the floor on every schedule-tight
+          // connection.) When gapSec > floor, gap dominates.
+          const floorSec =
+            typeof slotHeadway === "number" && slotHeadway > 0
+              ? slotHeadway * HEADWAY_FLOOR_RATIO
+              : 0;
+          const effectiveGap = Math.max(gapSec, floorSec);
+          if (effectiveGap > 0) {
+            const premium = riskPremium(slotHeadway);
+            breakdown.transfer_wait +=
+              WEIGHTS.TRANSFER_WAIT * effectiveGap * (1 + premium);
+          }
         }
       }
     }
