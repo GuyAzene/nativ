@@ -88,7 +88,19 @@ type AggregatedItinerary = {
   representative: Itinerary;
   // Same length as representative.legs; transit legs hold the unique
   // line numbers seen across all merged itineraries, walk legs are [].
+  // For v2 cards this is the *display-capped* line set (top-3 by
+  // frequency from card.transit_slots[i].lines). The full uncapped
+  // union is in fullLinesByLeg (used by trip detail's ALSO picker).
   linesByLeg: string[][];
+  // Per-leg full line union, reconstructed from card.variants[].
+  // transit_lines on v2; equal to linesByLeg on v1. Trip detail uses
+  // this for the picker so the rider can switch to any line in the
+  // group, even ones the glyph capped out.
+  fullLinesByLeg?: string[][];
+  // Per-leg display truncation count from the server's slot cap. >0
+  // means the glyph should render "+N" alongside the visible lines.
+  // 0 or undefined → no indicator.
+  truncatedByLeg?: number[];
   // Server-computed score (v2 only). When present, sortByMode 'best'
   // uses this; when absent (v1 path), falls back to scoreItinerary().
   score?: number;
@@ -136,30 +148,65 @@ function cardToAggregated(
       score: card.score,
     };
   }
-  // Single pass: walk rep.legs, build linesByLeg AND inject the card's
-  // slot lines as alternate_lines on each transit leg. Both consumers
-  // (LegStrip via linesByLeg, trip detail via leg.alternate_lines) end
-  // up reading from the same source — card.transit_slots — guaranteeing
-  // list/detail consistency.
+  // Build per-transit-slot full line union from card.variants (uncapped).
+  // The server's transit_slots[i].lines is capped to top-3 by frequency
+  // for the display glyph; variants[].transit_lines is the full set
+  // each variant traverses, so the union across variants gives the
+  // pre-cap line list used by trip detail's ALSO picker.
+  const transitSlotCount = card.transit_slots.length;
+  const fullByTransitSlot: string[][] = Array.from(
+    { length: transitSlotCount },
+    () => [],
+  );
+  for (const variant of card.variants) {
+    variant.transit_lines.forEach((line, idx) => {
+      if (
+        idx < transitSlotCount &&
+        line &&
+        !fullByTransitSlot[idx].includes(line)
+      ) {
+        fullByTransitSlot[idx].push(line);
+      }
+    });
+  }
+
+  // Single pass: walk rep.legs, populate linesByLeg (capped, for the
+  // list-view glyph), fullLinesByLeg (uncapped, for trip detail), and
+  // truncatedByLeg (server's per-slot truncated_count → glyph "+N").
+  // Inject fullLines as the leg's alternate_lines so trip detail's
+  // legacy fallback path (raw-itinerary navigation shape) still gets
+  // the full union.
   let slotIdx = 0;
   const linesByLeg: string[][] = [];
+  const fullLinesByLeg: string[][] = [];
+  const truncatedByLeg: number[] = [];
   const augmentedLegs = rep.legs.map((leg) => {
     if (leg.mode.toUpperCase() === 'WALK') {
       linesByLeg.push([]);
+      fullLinesByLeg.push([]);
+      truncatedByLeg.push(0);
       return leg;
     }
-    const slot = card.transit_slots[slotIdx++];
+    const slot = card.transit_slots[slotIdx];
+    const fullLines = fullByTransitSlot[slotIdx] ?? [];
+    slotIdx++;
     if (!slot) {
       linesByLeg.push([]);
+      fullLinesByLeg.push(fullLines);
+      truncatedByLeg.push(0);
       return leg;
     }
     const slotLines = slot.lines.map((l) => l.route_short_name);
     linesByLeg.push(slotLines);
-    return { ...leg, alternate_lines: slotLines };
+    fullLinesByLeg.push(fullLines);
+    truncatedByLeg.push(slot.truncated_count);
+    return { ...leg, alternate_lines: fullLines };
   });
   return {
     representative: { ...rep, legs: augmentedLegs },
     linesByLeg,
+    fullLinesByLeg,
+    truncatedByLeg,
     score: card.score,
   };
 }
@@ -808,20 +855,18 @@ export default function ResultsScreen() {
                   router.push({
                     pathname: '/trip',
                     params: {
-                      // Pass both the representative and the per-leg
-                      // line union (linesByLeg) explicitly. Trip detail
-                      // reads linesByLeg directly instead of inferring
-                      // from leg.alternate_lines — the previous flow
-                      // relied on Phase 8's cardToAggregated injection
-                      // surviving JSON.stringify → useLocalSearchParams
-                      // → JSON.parse, which was opaque enough that
-                      // an empty ALSO picker on a card displaying
-                      // 25/125 was hard to diagnose. linesByLeg is the
-                      // authoritative line union for both views (list
-                      // glyph + trip ALSO picker), passed explicitly.
+                      // Pass the rep + per-leg line union to trip
+                      // detail. fullLinesByLeg (uncapped, derived
+                      // from card.variants) is the picker source so
+                      // the rider can switch to any line in the
+                      // aggregation group — including ones the list
+                      // glyph capped out and showed only as "+N".
+                      // Falls back to linesByLeg on the v1 path
+                      // where fullLinesByLeg isn't built.
                       data: JSON.stringify({
                         rep: item.representative,
-                        linesByLeg: item.linesByLeg,
+                        linesByLeg:
+                          item.fullLinesByLeg ?? item.linesByLeg,
                       }),
                       fromLabel: params.from.label,
                       toLabel: params.to.label,
@@ -966,7 +1011,11 @@ function ItineraryCard({
         <Chevron size={16} />
       </View>
 
-      <LegStrip legs={itinerary.legs} linesByLeg={item.linesByLeg} />
+      <LegStrip
+        legs={itinerary.legs}
+        linesByLeg={item.linesByLeg}
+        truncatedByLeg={item.truncatedByLeg}
+      />
     </Pressable>
   );
 }
@@ -976,15 +1025,21 @@ function ItineraryCard({
 function LegStrip({
   legs,
   linesByLeg,
+  truncatedByLeg,
 }: {
   legs: PlanLeg[];
   linesByLeg: string[][];
+  truncatedByLeg?: number[];
 }) {
   return (
     <View style={styles.legStrip}>
       {legs.map((leg, i) => (
         <View key={i} style={styles.legGroup}>
-          <LegGlyph leg={leg} lines={linesByLeg[i] ?? []} />
+          <LegGlyph
+            leg={leg}
+            lines={linesByLeg[i] ?? []}
+            truncatedCount={truncatedByLeg?.[i] ?? 0}
+          />
           {i < legs.length - 1 && <Text style={styles.legSeparator}>›</Text>}
         </View>
       ))}
@@ -1011,7 +1066,15 @@ function modeKind(mode: string): 'bus' | 'rail' | 'lightRail' {
   return 'bus';
 }
 
-function LegGlyph({ leg, lines }: { leg: PlanLeg; lines: string[] }) {
+function LegGlyph({
+  leg,
+  lines,
+  truncatedCount = 0,
+}: {
+  leg: PlanLeg;
+  lines: string[];
+  truncatedCount?: number;
+}) {
   const mode = leg.mode.toUpperCase();
 
   if (mode === 'WALK') {
@@ -1023,11 +1086,15 @@ function LegGlyph({ leg, lines }: { leg: PlanLeg; lines: string[] }) {
   }
 
   const presentable = lines.filter(isPresentableLine);
-  if (presentable.length === 1) {
+  // Single-line glyph + truncation: still render multi-badge so the
+  // "+N" indicator has somewhere to live.
+  if (presentable.length === 1 && truncatedCount === 0) {
     return <LineBadge id={presentable[0]} size={22} />;
   }
-  if (presentable.length > 1) {
-    return <MultiLineBadge lines={presentable} />;
+  if (presentable.length >= 1) {
+    return (
+      <MultiLineBadge lines={presentable} truncatedCount={truncatedCount} />
+    );
   }
 
   // No usable line label — render the mode glyph. For heavy rail use
@@ -1049,14 +1116,28 @@ function LegGlyph({ leg, lines }: { leg: PlanLeg; lines: string[] }) {
   );
 }
 
-function MultiLineBadge({ lines }: { lines: string[] }) {
+function MultiLineBadge({
+  lines,
+  truncatedCount = 0,
+}: {
+  lines: string[];
+  truncatedCount?: number;
+}) {
   // Use the first known line's color for the combined pill; default to
   // the gray fallback if none of the lines are in our static palette.
   const firstKnown = lines.find((l) => LINE_COLORS[l]);
   const bg = firstKnown ? LINE_COLORS[firstKnown].color : '#6b7280';
+  // truncatedCount > 0 means the server's slot cap dropped this many
+  // lower-frequency lines from display. Render "+N" so the rider knows
+  // the card aggregates more options than the glyph shows; trip detail
+  // surfaces all of them in the ALSO picker.
+  const label =
+    truncatedCount > 0
+      ? `${lines.join('/')}+${truncatedCount}`
+      : lines.join('/');
   return (
     <View style={[styles.multiBadge, { backgroundColor: bg }]}>
-      <Text style={styles.multiBadgeText}>{lines.join('/')}</Text>
+      <Text style={styles.multiBadgeText}>{label}</Text>
     </View>
   );
 }
