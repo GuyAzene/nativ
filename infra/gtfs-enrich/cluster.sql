@@ -3,10 +3,21 @@
 -- wrapper reads them and merges into stops.txt + transfers.txt of the
 -- GTFS zip.
 --
--- A cluster is a connected component over the relation:
---   (a, b) such that a.geom and b.geom are within 100 m AND
---   a.stop_name and b.stop_name share at least one slash-separated
---   token of length >= 3.
+-- A cluster is a connected component over two relations (OR'd):
+--   (a) a.geom and b.geom are within 100 m AND a.stop_name and
+--       b.stop_name share at least one slash-separated token of
+--       length >= 3.
+--   (b) a.geom and b.geom are within 300 m AND a.stop_name = b.stop_name
+--       (identical name).
+--
+-- Rule (b) is the soft-cluster overlay added 2026-05-06 to handle
+-- large intersections like TAU (האוניברסיטה/חיים לבנון) where four
+-- corner-poles share an identical name but the diagonal pair is
+-- ~137m apart — exceeding rule (a)'s 100m radius. Identical name is
+-- a stronger signal than token-share, so the wider radius is safe.
+-- Cross-city false-positive impossible: generic names like
+-- "מועצה מקומית" appear in every town but the per-town instances
+-- are >100km apart.
 --
 -- Once members share a parent_station, MOTIS won't count intra-station
 -- footpaths as transfers — that fixes spurious "66 → walk → 7 → walk →
@@ -34,13 +45,29 @@ WITH RECURSIVE
     WHERE COALESCE(s.parent_station, '') = ''
       AND COALESCE(s.location_type, 0) = 0
   ),
+  candidate_stops AS (
+    SELECT stop_id, stop_name, geom
+    FROM stops
+    WHERE COALESCE(parent_station, '') = ''
+      AND COALESCE(location_type, 0) = 0
+  ),
   edges AS (
+    -- Rule (a): 100 m + shared name token of length >= 3.
     SELECT DISTINCT a.stop_id AS u, b.stop_id AS v
     FROM stop_tokens a JOIN stop_tokens b
       ON a.stop_id <> b.stop_id
      AND a.token = b.token
      AND length(a.token) >= 3
      AND ST_DWithin(a.geom::geography, b.geom::geography, 100)
+    UNION
+    -- Rule (b): 300 m + identical stop_name. The soft-cluster
+    -- overlay for hubs like TAU where corner-poles share an exact
+    -- name but split across rule (a)'s narrower radius.
+    SELECT DISTINCT a.stop_id AS u, b.stop_id AS v
+    FROM candidate_stops a JOIN candidate_stops b
+      ON a.stop_id <> b.stop_id
+     AND a.stop_name = b.stop_name
+     AND ST_DWithin(a.geom::geography, b.geom::geography, 300)
   ),
   walk_(root, reached) AS (
     SELECT stop_id, stop_id FROM stops
