@@ -15,6 +15,7 @@ import {
 import { scoreAndSort } from "./plan/score";
 import { classifyTiers } from "./plan/tier";
 import { applyMissedCycleBuffer } from "./plan/buffer";
+import { applyStrictDominance } from "./plan/dominance";
 
 const app = new Hono();
 
@@ -3152,17 +3153,40 @@ app.post("/", async (c) => {
     // adds a per-card penalty to scores when a transfer's time
     // savings don't survive its connector's headway. Re-sorts the
     // shipped set by adjusted score. No tier changes.
-    const finalCards = applyMissedCycleBuffer(
+    const bufferedCards = applyMissedCycleBuffer(
       tierResult.shipped,
       allCandidates as EnrichedItinerary[],
     );
-    const bufferAdjusted = finalCards.filter(
+    const bufferAdjusted = bufferedCards.filter(
       (c) => c.buffer_adjustment > 0,
     ).length;
     if (bufferAdjusted > 0) {
       console.log(
-        `[plan v2] buffer adjusted ${bufferAdjusted}/${finalCards.length} card(s)`,
+        `[plan v2] buffer adjusted ${bufferAdjusted}/${bufferedCards.length} card(s)`,
       );
+    }
+
+    // Phase 6.5: strict dominance pass. Drops cards that are pure
+    // subsets of another card on every dimension (same boarding +
+    // alighting + mode_pattern, B's arrival ≤ A's, B's lines ⊇ A's,
+    // with at least one strict advantage). Catches the
+    // "347→25 next to 347→24/25/126+1 at identical 12:09→12:57"
+    // class that buffer ranking can't reach because there's no time
+    // savings to weigh.
+    const dominanceResult = applyStrictDominance(
+      bufferedCards,
+      allCandidates as EnrichedItinerary[],
+    );
+    const finalCards = dominanceResult.kept;
+    if (dominanceResult.diagnostics.dropped_count > 0) {
+      console.log(
+        `[plan v2] strict-dominance dropped ${dominanceResult.diagnostics.dropped_count} card(s)`,
+      );
+      for (const drop of dominanceResult.diagnostics.drops) {
+        console.log(
+          `[plan v2]   ${drop.dropped_group_key} ← ${drop.dominator_group_key} (${drop.reasons.join(",")}, +${drop.extra_lines_count} lines, Δarr=${drop.arrival_delta_seconds}s)`,
+        );
+      }
     }
 
     return c.json({
@@ -3178,6 +3202,8 @@ app.post("/", async (c) => {
         tier_counts: tierResult.counts,
         fallback_active: tierResult.fallback_active,
         buffer_adjusted_count: bufferAdjusted,
+        dominance_dropped_count: dominanceResult.diagnostics.dropped_count,
+        dominance_drops: dominanceResult.diagnostics.drops,
       },
       // Full classification for debugging — every card with its
       // tier and reason. Useful when "why didn't card X show?" comes
