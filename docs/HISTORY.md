@@ -346,6 +346,53 @@ protecting against without the option-spread collateral.
 - Visible-3 is a feature, not a bug. Fewer correct options beats more
   options where some are dominated.
 
+## v2 calibration ship (2026-05-06)
+
+Six commits between `207bbe6` and `0344093` calibrated v2 against the
+rider model, plus three follow-up real-device fixes between `0344093`
+and `4ac2f3a`.
+
+Calibration:
+- `5113077` — chained MOTIS refresh into postgres refresh + sync sentinel
+- `671d9d3` — same-line headway aggregation uses min, not harmonic mean
+- `1aab15e` — score against slot effective_headway, not leg headway
+- `35ca1b7` — headway floor on transfer_wait (ratio = 0.5)
+- `78d031b` — tier-1 demote for 2-xfer cards when 1-xfer alternatives exist
+- `0344093` — strict-dominance subset check by route identity (not boarding_parent)
+
+Real-device follow-up (3 bugs surfaced from rider testing of the calibration ship):
+- `a54c6d4` — Bug 3: dominance strict arrival advantage when lines equal.
+  The `0344093` tolerance was symmetric (gate + advantage check), dead-zoning
+  equal-line cards with sub-tolerance arrival differences. Tolerance kept in
+  the gate; advantage check now strict.
+- `ca53c07` — Bug 1: re-anchor terminal walk on single-transit synth.
+  `synthesizeEarlierItineraries` had no branch for post-first-walk legs
+  when there's no second transit leg, leaving phantom 3+ hour gaps on
+  0-transfer cards. Fix mirrors the post-second-leg branch.
+- `4ac2f3a` — Bug 2: preserve full post-rail tail in bus→train synth.
+  `synthesizeAlternateBusToTrainItineraries` was capturing only `legs[i+1]`
+  as the post-rail walk; for inter-city 7-leg `WBWRWBW` exemplars this
+  dropped the post-rail BUS, producing structurally truncated cards
+  dismissed as proximity_violation. Fix uses `postRailTail = legs.slice(i+1)`
+  and shifts uniformly. Known debt: stale `trip_id` on synthesized
+  post-rail BUS leg (Option 2 follow-up if intermediate-stops display
+  feedback flags it).
+
+Investigation reports under `infra/investigations/2026-05-06-*`.
+
+Lessons:
+- Real-device testing surfaces classes of bugs that local OD verification
+  doesn't (the synth phantom gaps, missed inter-city train cards). Surface
+  preservation across canonical OD1/OD2/OD3 is the discipline that makes
+  iterative fix-shipping safe.
+- The bug 1 fix (terminal walk re-anchor) is display-only — phantom-gap
+  cards had correct scores because score sums `leg.duration_seconds`, not
+  span. Score and display agreed on the broken span pre-fix; fixing
+  display didn't shuffle ranks.
+- Schema confirmed: API request body uses `time` field, not `depart_after`.
+  Mobile correctly sends `time`. Investigation initially used
+  `depart_after` and saw silent drops (Zod strips unknown fields).
+
 ## In-flight: SIRI-SM access request
 
 Emailed MoT to request API access to the SIRI-SM (Stop Monitoring) feed for
