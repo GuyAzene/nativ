@@ -66,6 +66,12 @@ function buildRows(
   itinerary: Itinerary,
   fromLabel: string,
   toLabel: string,
+  // Per-leg line union from the card's transit_slots (v2) or the
+  // mobile-side aggregator (v1). When provided, this is the
+  // authoritative line union for the ALSO picker. When absent (e.g.
+  // an older bundle that didn't pass it), falls back to
+  // leg.alternate_lines so the ALSO picker still surfaces something.
+  linesByLeg?: string[][],
 ): TimelineRow[] {
   const rows: TimelineRow[] = [];
   rows.push({
@@ -74,7 +80,7 @@ function buildRows(
     time: formatTime(itinerary.start_time),
     tag: 'now',
   });
-  for (const leg of itinerary.legs) {
+  itinerary.legs.forEach((leg, legIdx) => {
     if (leg.mode.toUpperCase() === 'WALK') {
       rows.push({
         kind: 'walk',
@@ -85,7 +91,15 @@ function buildRows(
         to: leg.to.name,
       });
     } else {
-      const alts = (leg.alternate_lines ?? []).filter(
+      // Prefer the explicit linesByLeg union (set up at navigation
+      // time from card.transit_slots); fall back to the leg's
+      // alternate_lines if the caller didn't pass linesByLeg. Either
+      // way, filter out the primary line and any unpresentable
+      // entries (e.g. the long Hebrew route_long_name MOTIS surfaces
+      // for rail legs that have an empty short_name).
+      const linesUnion =
+        linesByLeg?.[legIdx] ?? leg.alternate_lines ?? [];
+      const alts = linesUnion.filter(
         (l) => l !== leg.route_short_name && isPresentableLine(l),
       );
       rows.push({
@@ -108,7 +122,7 @@ function buildRows(
         alternates: alts,
       });
     }
-  }
+  });
   rows.push({
     kind: 'endpoint',
     label: toLabel,
@@ -172,14 +186,30 @@ export default function TripScreen() {
     toLabel?: string;
   }>();
 
-  const itinerary: Itinerary | null = useMemo(() => {
-    if (!data) return null;
+  // Data param is one of:
+  //   - { rep: Itinerary; linesByLeg: string[][] } — current shape
+  //     emitted by results.tsx, carries the explicit per-leg line
+  //     union for the ALSO picker
+  //   - Itinerary — legacy shape (older bundles, fallback)
+  // Try the wrapped shape first; fall back to raw itinerary.
+  const parsed = useMemo<{
+    itinerary: Itinerary | null;
+    linesByLeg: string[][] | undefined;
+  }>(() => {
+    if (!data) return { itinerary: null, linesByLeg: undefined };
     try {
-      return JSON.parse(data) as Itinerary;
+      const obj = JSON.parse(data) as
+        | { rep: Itinerary; linesByLeg?: string[][] }
+        | Itinerary;
+      if (obj && typeof obj === 'object' && 'rep' in obj) {
+        return { itinerary: obj.rep, linesByLeg: obj.linesByLeg };
+      }
+      return { itinerary: obj as Itinerary, linesByLeg: undefined };
     } catch {
-      return null;
+      return { itinerary: null, linesByLeg: undefined };
     }
   }, [data]);
+  const itinerary = parsed.itinerary;
 
   const [mapOpen, setMapOpen] = useState(true);
 
@@ -197,7 +227,7 @@ export default function TripScreen() {
   const fromName = fromLabel ?? itinerary.legs[0]?.from.name ?? 'Origin';
   const toName =
     toLabel ?? itinerary.legs[itinerary.legs.length - 1]?.to.name ?? 'Destination';
-  const rows = buildRows(itinerary, fromName, toName);
+  const rows = buildRows(itinerary, fromName, toName, parsed.linesByLeg);
   const totalDur = formatDuration(itinerary.duration_seconds);
   const arrival = formatTime(itinerary.end_time);
   const xfers = itinerary.transfers;

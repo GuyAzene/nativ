@@ -808,7 +808,21 @@ export default function ResultsScreen() {
                   router.push({
                     pathname: '/trip',
                     params: {
-                      data: JSON.stringify(item.representative),
+                      // Pass both the representative and the per-leg
+                      // line union (linesByLeg) explicitly. Trip detail
+                      // reads linesByLeg directly instead of inferring
+                      // from leg.alternate_lines — the previous flow
+                      // relied on Phase 8's cardToAggregated injection
+                      // surviving JSON.stringify → useLocalSearchParams
+                      // → JSON.parse, which was opaque enough that
+                      // an empty ALSO picker on a card displaying
+                      // 25/125 was hard to diagnose. linesByLeg is the
+                      // authoritative line union for both views (list
+                      // glyph + trip ALSO picker), passed explicitly.
+                      data: JSON.stringify({
+                        rep: item.representative,
+                        linesByLeg: item.linesByLeg,
+                      }),
                       fromLabel: params.from.label,
                       toLabel: params.to.label,
                     },
