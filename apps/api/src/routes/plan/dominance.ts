@@ -27,12 +27,26 @@ import type { EnrichedItinerary } from "./aggregate";
 export type DominanceDrop = {
   dropped_group_key: string;
   dominator_group_key: string;
-  // Why B beats A: line-superset and/or earlier arrival.
-  reasons: Array<"strict_line_superset" | "earlier_arrival">;
+  // Why B beats A: line-superset, earlier arrival, or redundant
+  // transfer (last-leg shape mirrors a direct alternative without
+  // saving meaningful walking or arrival).
+  reasons: Array<
+    "strict_line_superset" | "earlier_arrival" | "redundant_transfer"
+  >;
   // Diagnostic: how many extra lines B has across all slots.
+  // Always populated for the strict-dominance rules; 0 for
+  // redundant-transfer drops where the line comparison is on
+  // overlap not subset.
   extra_lines_count: number;
   // Diagnostic: arrival delta in seconds (positive = A arrives later).
+  // For redundant-transfer drops this is set to D.arrival - T.arrival
+  // so the diagnostic reads like the existing rule.
   arrival_delta_seconds: number;
+  // Redundant-transfer-only diagnostics: how much walking and arrival
+  // T was supposedly saving vs D. Both in seconds. Absent for the
+  // strict-dominance rules.
+  walking_savings_seconds?: number;
+  arrival_savings_seconds?: number;
 };
 
 export type DominanceResult = {
@@ -41,6 +55,11 @@ export type DominanceResult = {
   diagnostics: {
     dropped_count: number;
     drops: DominanceDrop[];
+    // Subset of dropped_count attributable to the redundant-transfer
+    // rule (vs the existing strict-dominance rules). Useful for
+    // tuning the 5-min/3-min thresholds without losing the original
+    // rule's signal.
+    redundant_transfer_dropped_count: number;
   };
 };
 
@@ -60,6 +79,30 @@ export type DominanceResult = {
 // to dominate — leaving both visible as effectively-identical
 // duplicates from the rider's perspective.
 const ARRIVAL_TIE_TOLERANCE_MS = 60 * 1000;
+
+// ─── Redundant-transfer thresholds ──────────────────────────────────
+//
+// A transfer card T is dropped against a direct card D when T's last
+// leg shape mirrors D (same alighting parent, line overlap) and T
+// fails to earn its place by saving meaningful walking OR arriving
+// meaningfully earlier.
+//
+// 5-min walking floor: a transfer that saves only 3-4 min of walking
+// vs a direct option doesn't justify its cost (extra wait at transfer,
+// missed-cycle risk, additional cognitive load). Below 5 min the
+// rider would rather walk a bit more and stay on one bus.
+//
+// 3-min arrival floor: same principle, time-axis. A transfer that
+// arrives 1-2 min earlier than the direct alternative is within the
+// noise of headway variance — not a real edge.
+//
+// Either edge alone (≥5 min walking saved OR ≥3 min earlier arrival)
+// keeps T. Both must fall short for the drop to fire. Calibrated to
+// the OD where Guy reported the issue (TLV 06:00, 3 of 7 visible cards
+// were redundant-transfer to the same end-line, all under both
+// thresholds).
+const REDUNDANT_TRANSFER_WALKING_THRESHOLD_S = 300;
+const REDUNDANT_TRANSFER_ARRIVAL_THRESHOLD_S = 180;
 
 // Per-slot full line union from card.variants. Server's
 // transit_slots[i].lines is capped to top-N by frequency for the
@@ -185,6 +228,111 @@ function checkDominance(
   };
 }
 
+// Sum of WALK leg durations across an itinerary, in seconds. Used by
+// the redundant-transfer rule to measure whether a transfer card
+// genuinely saves walking vs its direct alternative.
+function totalWalkingSeconds(it: EnrichedItinerary): number {
+  let s = 0;
+  for (const leg of it.legs) {
+    if (leg.mode.toUpperCase() === "WALK") s += leg.duration_seconds;
+  }
+  return s;
+}
+
+// Does a direct card D dominate a transfer card T as a redundant
+// transfer? Returns null if not, else a DominanceDrop record.
+//
+// Rule (from real-device feedback 2026-05-07):
+//   T has 2+ transit slots, D has exactly 1.
+//   D is in tier 1 (still in the visible set on its own merit).
+//   T's LAST transit slot's lines overlap with D's lines (any common
+//     route_short_name from the displayed slot.lines, including
+//     enrichment additions — the rider perceives them all as
+//     boardable).
+//   T's alighting_parent == D's alighting_parent (both end at the
+//     same physical hub).
+//   T fails the "earn your place" test:
+//     dWalk - tWalk     <  REDUNDANT_TRANSFER_WALKING_THRESHOLD_S  AND
+//     dArrival - tArrival <  REDUNDANT_TRANSFER_ARRIVAL_THRESHOLD_S
+//
+// If T saves ≥5 min walking OR arrives ≥3 min earlier, the transfer
+// earned its place; we keep it. Both must fall short for the drop.
+//
+// Why displayed lines (with enrichment) and not MOTIS-only: enrichment
+// proves that the line-X serves D.boarding_parent → D.alighting_parent
+// with ≥10 trips/day, so the rider COULD ride it direct. If T's last
+// leg is line X to D's alighting parent, T effectively brings the
+// rider to where the enriched-D would have anyway, and the redundancy
+// holds in the rider's mental model.
+function checkRedundantTransfer(
+  transfer: BufferedCard,
+  candidates: BufferedCard[],
+  droppedKeys: Set<string>,
+  itineraries: EnrichedItinerary[],
+): DominanceDrop | null {
+  if (transfer.transit_slots.length < 2) return null;
+
+  const tRep = itineraries[transfer.representative_idx];
+  if (!tRep) return null;
+
+  const lastSlot = transfer.transit_slots[transfer.transit_slots.length - 1];
+  const lastLines = new Set(
+    lastSlot.lines.map((l) => l.route_short_name),
+  );
+  if (lastLines.size === 0) return null;
+
+  const tWalkSec = totalWalkingSeconds(tRep);
+  const tArrMs = new Date(tRep.end_time).getTime();
+
+  for (const d of candidates) {
+    if (d === transfer) continue;
+    if (droppedKeys.has(d.group_key)) continue;
+    if (d.tier !== 1) continue;
+    if (d.transit_slots.length !== 1) continue;
+    if (d.alighting_parent !== transfer.alighting_parent) continue;
+
+    const dSlot = d.transit_slots[0];
+    let hasOverlap = false;
+    for (const dLine of dSlot.lines) {
+      if (lastLines.has(dLine.route_short_name)) {
+        hasOverlap = true;
+        break;
+      }
+    }
+    if (!hasOverlap) continue;
+
+    const dRep = itineraries[d.representative_idx];
+    if (!dRep) continue;
+
+    const dWalkSec = totalWalkingSeconds(dRep);
+    const dArrMs = new Date(dRep.end_time).getTime();
+
+    // Positive walkingSavings = T walks LESS than D (T's advantage).
+    // Positive arrivalSavings = T arrives EARLIER than D (T's advantage).
+    const walkingSavings = dWalkSec - tWalkSec;
+    const arrivalSavings = Math.round((dArrMs - tArrMs) / 1000);
+
+    if (
+      walkingSavings < REDUNDANT_TRANSFER_WALKING_THRESHOLD_S &&
+      arrivalSavings < REDUNDANT_TRANSFER_ARRIVAL_THRESHOLD_S
+    ) {
+      return {
+        dropped_group_key: transfer.group_key,
+        dominator_group_key: d.group_key,
+        reasons: ["redundant_transfer"],
+        // No line-superset semantics here — overlap, not subset.
+        extra_lines_count: 0,
+        // For diagnostic readability, mirror the existing field's
+        // sign convention: positive = T arrives later than D.
+        arrival_delta_seconds: -arrivalSavings,
+        walking_savings_seconds: walkingSavings,
+        arrival_savings_seconds: arrivalSavings,
+      };
+    }
+  }
+  return null;
+}
+
 // ─── Public entry ───────────────────────────────────────────────────
 
 // Iterate cards in their input order (Phase 6 ranking). For each
@@ -222,6 +370,23 @@ export function applyStrictDominance(
     }
   }
 
+  // Second pass: redundant-transfer rule. Runs after the strict-
+  // dominance rules so a transfer T that's already strictly dominated
+  // (line-superset / earlier-arrival) won't double-fire here. Iterate
+  // the original input order so dominator-D candidates are stable
+  // against droppedKeys regardless of pass.
+  let redundantTransferDropped = 0;
+  for (const t of cards) {
+    if (droppedKeys.has(t.group_key)) continue;
+    const drop = checkRedundantTransfer(t, cards, droppedKeys, itineraries);
+    if (drop) {
+      drops.push(drop);
+      dropped.push(t);
+      droppedKeys.add(t.group_key);
+      redundantTransferDropped += 1;
+    }
+  }
+
   const kept = cards.filter((c) => !droppedKeys.has(c.group_key));
   return {
     kept,
@@ -229,6 +394,7 @@ export function applyStrictDominance(
     diagnostics: {
       dropped_count: drops.length,
       drops,
+      redundant_transfer_dropped_count: redundantTransferDropped,
     },
   };
 }

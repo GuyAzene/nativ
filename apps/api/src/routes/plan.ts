@@ -3353,6 +3353,13 @@ app.post("/", async (c) => {
         buffer_adjusted_count: bufferAdjusted,
         dominance_dropped_count: dominanceResult.diagnostics.dropped_count,
         dominance_drops: dominanceResult.diagnostics.drops,
+        // Subset of dominance_dropped_count for the redundant-transfer
+        // rule (transfer cards whose last leg shape mirrors a direct
+        // alternative without earning ≥5 min walking or ≥3 min arrival).
+        // Tracked separately for threshold tuning without losing the
+        // strict-dominance rule's signal.
+        dominance_redundant_transfer_dropped_count:
+          dominanceResult.diagnostics.redundant_transfer_dropped_count,
         enrichment_sync: enrichmentStats,
         // Postgres line enrichment (post-aggregate). See plan/enrich.ts
         // header for principle (MOTIS = Pareto-routing, aggregator =
