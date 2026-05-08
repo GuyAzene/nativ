@@ -3206,9 +3206,22 @@ app.post("/", async (c) => {
     }
     const enrichmentStats = await enrichLegsWithHeadway(allCandidates);
 
+    // queryTime threads through aggregator + enrichment so both
+    // surfaces apply the same temporal-relevance principle: a line
+    // surfaces in slot.lines only if some contributing trip departs
+    // the boarding parent within [queryTime, queryTime + 60min].
+    // Closes the date-agnostic-group-key bug where MOTIS spans
+    // multiple service days and aggregator merges itineraries from
+    // different days into one card.
+    const _queryTimeIso = time ?? new Date().toISOString();
+    const _queryTimeDate = new Date(_queryTimeIso);
     const aggregateResult = aggregateItineraries(
       allCandidates as EnrichedItinerary[],
-      { destination: { lat: to.lat, lon: to.lon } },
+      {
+        destination: { lat: to.lat, lon: to.lon },
+        queryTime: _queryTimeDate,
+        windowMinutes: 60,
+      },
     );
 
     const diag = aggregateResult.diagnostics;
@@ -3275,12 +3288,11 @@ app.post("/", async (c) => {
     // practice the headway delta from adding low-frequency lines is
     // small enough not to reorder cards across the dominance
     // boundary.
-    const queryTimeIso = time ?? new Date().toISOString();
-    const serviceDate = computeServiceDateInIdt(queryTimeIso);
+    const serviceDate = computeServiceDateInIdt(_queryTimeIso);
     const enrichmentResult = await enrichCardsFromPostgres(
       tierResult.shipped,
       serviceDate,
-      new Date(queryTimeIso),
+      _queryTimeDate,
       sql,
     );
     if (enrichmentResult.lines_added > 0) {
@@ -3368,6 +3380,16 @@ app.post("/", async (c) => {
         enrichment_queries_executed_count: enrichmentResult.queries_executed,
         enrichment_query_time_ms: enrichmentResult.query_time_ms,
         enrichment_cache_hits: enrichmentResult.cache_hits,
+        enrichment_lines_excluded_by_time_window_count:
+          enrichmentResult.lines_excluded_by_time_window,
+        // Aggregator-layer time-window filter (closes the date-agnostic
+        // group-key bug — MOTIS-original lines from different service
+        // days were getting co-aggregated into one card). See
+        // aggregate.ts AggregateOptions.queryTime.
+        aggregate_variants_excluded_by_time_window_count:
+          diag.variants_excluded_by_time_window,
+        aggregate_cards_dropped_no_in_window_variants_count:
+          diag.cards_dropped_no_in_window_variants,
       },
       // Full classification for debugging — every card with its
       // tier and reason. Useful when "why didn't card X show?" comes

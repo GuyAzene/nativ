@@ -216,10 +216,31 @@ export type AggregateDiagnostics = {
     last_leg_to_lon: number;
     distance_m: number;
   }>;
+  // Variants stripped from groups by the time-window filter (see
+  // AggregateOptions.queryTime). Counts itineraries whose first
+  // transit leg starts outside [queryTime, queryTime + window]. 0
+  // when no queryTime is set.
+  variants_excluded_by_time_window: number;
+  // Cards dropped entirely because every variant in the group was
+  // outside the window. These would have been emitted with a stale
+  // representative and stale line union; better to drop than mislead.
+  cards_dropped_no_in_window_variants: number;
 };
 
 export type AggregateOptions = {
   destination: { lat: number; lon: number };
+  // Optional time-window filter on contributing variants. When set,
+  // itineraries whose first transit leg starts OUTSIDE the window
+  // [queryTime, queryTime + windowMinutes] are excluded BEFORE
+  // grouping. Without this, MOTIS itineraries spanning multiple
+  // service days (e.g. a Friday-afternoon query returning Saturday-
+  // evening trips because numDays=365) get co-aggregated into one
+  // card with date-irrelevant lines in slot.lines.
+  //
+  // Walk-only itineraries (no transit legs) are always kept — the
+  // window applies only to transit-bearing itineraries.
+  queryTime?: Date;
+  windowMinutes?: number;
 };
 
 // ─── Helpers ────────────────────────────────────────────────────────
@@ -693,9 +714,40 @@ export function aggregateItineraries(
 ): AggregateResult {
   const dest = options.destination;
 
+  // Time-window filter setup. Without queryTime, the filter is a
+  // no-op (window is [-Infinity, +Infinity] effectively).
+  const windowMs = (options.windowMinutes ?? 60) * 60 * 1000;
+  const windowStartMs = options.queryTime
+    ? options.queryTime.getTime()
+    : -Infinity;
+  const windowEndMs = options.queryTime
+    ? options.queryTime.getTime() + windowMs
+    : Infinity;
+
+  // An itinerary is in-window iff its FIRST TRANSIT LEG's start_time
+  // falls in [queryTime, queryTime + windowMinutes]. Walk-only
+  // itineraries have no transit legs → they're always kept (no
+  // boarding to be temporally relevant about).
+  const inWindow = (it: EnrichedItinerary): boolean => {
+    if (!options.queryTime) return true;
+    const ts = transitLegsOf(it);
+    if (ts.length === 0) return true; // walk-only: always kept
+    const firstTransitStart = new Date(ts[0].start_time).getTime();
+    return firstTransitStart >= windowStartMs && firstTransitStart <= windowEndMs;
+  };
+
+  let variantsExcluded = 0;
+  let cardsDroppedNoInWindow = 0;
+
   // Group by composite key — transit itineraries flow through
   // groupKeyParts; walk-only ones return null and are emitted as
   // standalone WALK cards.
+  //
+  // Note: out-of-window variants STILL get added to groups here, so
+  // the group bookkeeping reflects "every itinerary MOTIS returned for
+  // this shape." The in-window filter is applied per-group below
+  // when constructing cards. This separation lets us count
+  // cards_dropped_no_in_window_variants accurately.
   const groups = new Map<string, { parts: GroupKeyParts; indexes: number[] }>();
   const walkCards: AggregatedCard[] = [];
   itineraries.forEach((it, idx) => {
@@ -713,7 +765,17 @@ export function aggregateItineraries(
   const transitCards: AggregatedCard[] = [];
   const slotCapsHit: AggregateDiagnostics["slot_caps_hit"] = [];
   for (const { parts, indexes } of groups.values()) {
-    const { card, capsHit } = buildCard(itineraries, indexes, parts);
+    const inWindowIndexes = indexes.filter((i) => inWindow(itineraries[i]));
+    if (inWindowIndexes.length === 0) {
+      // Every variant of this group was out of window. Don't surface
+      // a card whose representative trip the rider can't actually
+      // catch within the window.
+      cardsDroppedNoInWindow += 1;
+      variantsExcluded += indexes.length;
+      continue;
+    }
+    variantsExcluded += indexes.length - inWindowIndexes.length;
+    const { card, capsHit } = buildCard(itineraries, inWindowIndexes, parts);
     transitCards.push(card);
     slotCapsHit.push(...capsHit);
   }
@@ -760,6 +822,8 @@ export function aggregateItineraries(
       merged_in_collapse: mergedCount,
       slot_caps_hit: slotCapsHit,
       proximity_violations: proximityViolations,
+      variants_excluded_by_time_window: variantsExcluded,
+      cards_dropped_no_in_window_variants: cardsDroppedNoInWindow,
     },
   };
 }

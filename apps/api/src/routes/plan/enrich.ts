@@ -37,12 +37,24 @@ import { getHeadway, type DowBucket } from "../../headway";
 
 // ─── Tunables ──────────────────────────────────────────────────────
 
-// Lines with fewer trips than this on the query date are excluded.
-// 10 trips/day ≈ one bus per 90 min during a 12h service window —
-// below this is too rare to surface as a rider option (effective
-// missed-cycle risk too high). Adjustable per call site if a corridor
-// turns out to have legitimate-but-sparse service we want surfaced.
-export const ENRICHMENT_MIN_TRIPS_DEFAULT = 10;
+// Default window (minutes after queryTime) within which a route's next
+// boarding-stop departure must occur for the route to qualify for
+// enrichment. Captures the rider's intuition: lines whose next
+// departure is hours away on the query day are not actually a rider
+// option right now — even if the calendar says they're "active today."
+// 60 min covers the rider's expected pre-board buffer + a bit of
+// schedule slop. Tunable per call site.
+export const ENRICHMENT_WINDOW_MINUTES_DEFAULT = 60;
+
+// Minimum trip count IN the time window (not all-day) for the route
+// to qualify. The principle is "next departure within window" so
+// ≥1 trip in window is the natural floor — a single qualifying trip
+// makes the line a real boarding option for this rider. The all-day
+// 10-trips-per-day floor from the original implementation no longer
+// applies once the window filter is in place; it would over-exclude
+// otherwise-legitimate qualifying lines whose next departure happens
+// to be the only one in the next hour.
+export const ENRICHMENT_MIN_TRIPS_DEFAULT = 1;
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -51,6 +63,12 @@ export type EnrichmentCandidate = {
   route_short_name: string;
   direction_id: number;
   trip_count: number;
+  // Earliest departure_time from the boarding_parent within the
+  // query window for any trip on this route_id. Stored as the
+  // GTFS time string ("HH:MM:SS", may exceed 24:00 for service-day
+  // overflow). For diagnostics — confirms which trip qualified the
+  // line for enrichment.
+  next_departure_time: string;
 };
 
 export type EnrichmentStats = {
@@ -63,6 +81,12 @@ export type EnrichmentStats = {
   query_time_ms: number;
   // Cache hits — for tuning (high hit rate = cache is paying off).
   cache_hits: number;
+  // Number of routes returned by the SQL but excluded by the time-
+  // window filter (i.e. would have qualified pre-filter but had no
+  // trip in [queryTime, queryTime + windowMinutes]). Tracked at SQL
+  // level by counting the difference between "active service" rows
+  // and "active service AND in-window" rows.
+  lines_excluded_by_time_window: number;
 };
 
 // ─── SQL helper ────────────────────────────────────────────────────
@@ -70,13 +94,25 @@ export type EnrichmentStats = {
 /**
  * Find all (route_id, direction_id) pairs whose trips serve a stop
  * under boardingParent before a stop under alightingParent on the same
- * trip, with at least `minTrips` distinct trips active on serviceDate.
+ * trip, with active service on serviceDate AND at least one boarding
+ * departure in [queryWindowStartSec, queryWindowEndSec].
  *
  * Service-date filter logic:
  *   - calendar.start_date ≤ serviceDate ≤ calendar.end_date
  *   - DOW field matches (sunday/monday/.../saturday = 1)
  * The MoT feed has no calendar_dates table; if one is added later, an
  * AND NOT EXISTS exception clause should be appended.
+ *
+ * Time-window filter: the boarding stop's departure_time (parsed as
+ * an interval — GTFS allows >24h for service-day overflow) is
+ * compared against the rider's query window in seconds-since-
+ * service-date-midnight. Trips departing before the query time or
+ * more than `windowMinutes` minutes after are excluded. The window
+ * is over-the-day, so a query at 23:30 with a 60-min window
+ * accepts departures up to 24:30 (i.e. service-day "24:30:00",
+ * which is calendar-midnight + 30m next day). Conceptually the
+ * boundary is "would the rider catch this if they showed up at
+ * the boarding stop at queryTime?"
  *
  * Direction filter: implicit. The boarding stop_sequence < alighting
  * stop_sequence join condition ensures we only count trips going in
@@ -88,6 +124,10 @@ export type EnrichmentStats = {
  * 3.1's pickup/drop-off rule) — drop-off-only stops at boarding and
  * pickup-only stops at alighting are excluded.
  *
+ * Return value also includes the count of route_ids that DID have
+ * active service but had no in-window trip (caller surfaces as
+ * lines_excluded_by_time_window stat).
+ *
  * @returns sorted by trip_count DESC then short_name (numeric-first).
  */
 export async function findEnrichmentLines(
@@ -95,17 +135,37 @@ export async function findEnrichmentLines(
   boardingParent: string,
   alightingParent: string,
   serviceDate: string,
+  queryWindowStartSec: number,
+  queryWindowEndSec: number,
   minTrips: number = ENRICHMENT_MIN_TRIPS_DEFAULT,
-): Promise<EnrichmentCandidate[]> {
+): Promise<{
+  candidates: EnrichmentCandidate[];
+  excludedByTimeWindow: number;
+}> {
+  // The boarding subquery now returns the EARLIEST boarding-stop row
+  // per trip (stop_sequence + departure_time aligned), so the
+  // departure_time we compare to the time-window is the trip's actual
+  // departure time at the boarding parent — not aggregated across
+  // boarding members.
   const rows = (await client`
-    WITH boarding AS (
-      SELECT trip_id, MIN(stop_sequence)::int AS first_b_seq
-      FROM stop_times
-      WHERE stop_id IN (
+    WITH boarding_st AS (
+      SELECT
+        st.trip_id,
+        st.stop_sequence,
+        st.departure_time,
+        ROW_NUMBER() OVER (
+          PARTITION BY st.trip_id ORDER BY st.stop_sequence
+        ) AS rn
+      FROM stop_times st
+      WHERE st.stop_id IN (
         SELECT stop_id FROM stops WHERE parent_station = ${boardingParent}
       )
-        AND COALESCE(pickup_type, 0) = 0
-      GROUP BY trip_id
+        AND COALESCE(st.pickup_type, 0) = 0
+    ),
+    boarding AS (
+      SELECT trip_id, stop_sequence AS first_b_seq, departure_time AS first_dep
+      FROM boarding_st
+      WHERE rn = 1
     ),
     alighting AS (
       SELECT trip_id, MAX(stop_sequence)::int AS last_a_seq
@@ -117,7 +177,7 @@ export async function findEnrichmentLines(
       GROUP BY trip_id
     ),
     serving AS (
-      SELECT b.trip_id
+      SELECT b.trip_id, b.first_dep
       FROM boarding b
       JOIN alighting a ON a.trip_id = b.trip_id
       WHERE a.last_a_seq > b.first_b_seq
@@ -125,7 +185,9 @@ export async function findEnrichmentLines(
     active AS (
       SELECT t.route_id,
              COALESCE(t.direction_id, 0)::int AS direction_id,
-             t.trip_id
+             t.trip_id,
+             s.first_dep,
+             EXTRACT(EPOCH FROM CAST(s.first_dep AS interval))::int AS dep_sec
       FROM trips t
       JOIN serving s ON s.trip_id = t.trip_id
       JOIN calendar c ON c.service_id = t.service_id
@@ -140,23 +202,116 @@ export async function findEnrichmentLines(
           WHEN 5 THEN c.friday
           WHEN 6 THEN c.saturday
         END = 1
+    ),
+    in_window AS (
+      SELECT *
+      FROM active
+      WHERE dep_sec >= ${queryWindowStartSec}
+        AND dep_sec <= ${queryWindowEndSec}
+    ),
+    -- Per-route summary: in-window trip count + earliest in-window
+    -- departure (used for diagnostics and for picking direction_id).
+    by_route_in_window AS (
+      SELECT iw.route_id,
+             iw.direction_id,
+             COUNT(DISTINCT iw.trip_id)::int AS trip_count,
+             MIN(iw.first_dep) AS next_departure_time
+      FROM in_window iw
+      GROUP BY iw.route_id, iw.direction_id
+    ),
+    -- Count of (route_id, direction_id) pairs that had active service
+    -- but no in-window trip — for the lines_excluded_by_time_window
+    -- diagnostic.
+    -- Use route+direction_id as the dedup key for "did we see this
+    -- route_id in active at all" check.
+    excluded_count AS (
+      SELECT COUNT(DISTINCT (route_id, direction_id))::int AS n
+      FROM active
+      WHERE NOT EXISTS (
+        SELECT 1 FROM in_window iw
+        WHERE iw.route_id = active.route_id
+          AND iw.direction_id = active.direction_id
+      )
     )
-    SELECT a.route_id,
-           r.route_short_name,
-           a.direction_id,
-           COUNT(DISTINCT a.trip_id)::int AS trip_count
-    FROM active a
-    JOIN routes r ON r.route_id = a.route_id
-    GROUP BY a.route_id, r.route_short_name, a.direction_id
-    HAVING COUNT(DISTINCT a.trip_id) >= ${minTrips}
-    ORDER BY trip_count DESC, r.route_short_name
+    SELECT
+      bw.route_id,
+      r.route_short_name,
+      bw.direction_id,
+      bw.trip_count,
+      bw.next_departure_time,
+      (SELECT n FROM excluded_count)::int AS excluded_by_window
+    FROM by_route_in_window bw
+    JOIN routes r ON r.route_id = bw.route_id
+    WHERE bw.trip_count >= ${minTrips}
+    ORDER BY bw.trip_count DESC, r.route_short_name
   `) as Array<{
     route_id: string;
     route_short_name: string;
     direction_id: number;
     trip_count: number;
+    next_departure_time: string;
+    excluded_by_window: number;
   }>;
-  return rows;
+
+  // excluded_by_window is the same value on every row (subquery scalar);
+  // pull it once if any rows exist. If zero rows, run a tiny
+  // fallback query to get the excluded count for the diagnostic.
+  // Number() coercion guards against bigint-as-string from the
+  // Bun.SQL driver (some bigints come back as strings; numeric
+  // arithmetic on them in JS becomes string concatenation).
+  let excludedByTimeWindow = 0;
+  if (rows.length > 0) {
+    excludedByTimeWindow = Number(rows[0].excluded_by_window) || 0;
+  } else {
+    // Empty in-window result. Either no active service at all (no
+    // exclusion to report) or service exists but is entirely out of
+    // window. Cheap secondary query to disambiguate; only runs in
+    // the rare empty-result path.
+    const fallback = (await client`
+      WITH boarding_st AS (
+        SELECT st.trip_id, st.stop_sequence,
+               ROW_NUMBER() OVER (PARTITION BY st.trip_id ORDER BY st.stop_sequence) AS rn
+        FROM stop_times st
+        WHERE st.stop_id IN (
+          SELECT stop_id FROM stops WHERE parent_station = ${boardingParent}
+        ) AND COALESCE(st.pickup_type, 0) = 0
+      ),
+      boarding AS (SELECT trip_id, stop_sequence AS first_b_seq FROM boarding_st WHERE rn = 1),
+      alighting AS (
+        SELECT trip_id, MAX(stop_sequence)::int AS last_a_seq
+        FROM stop_times
+        WHERE stop_id IN (SELECT stop_id FROM stops WHERE parent_station = ${alightingParent})
+          AND COALESCE(drop_off_type, 0) = 0
+        GROUP BY trip_id
+      ),
+      serving AS (
+        SELECT b.trip_id FROM boarding b
+        JOIN alighting a ON a.trip_id = b.trip_id WHERE a.last_a_seq > b.first_b_seq
+      )
+      SELECT COUNT(DISTINCT (t.route_id, COALESCE(t.direction_id, 0)::int))::int AS n
+      FROM trips t
+      JOIN serving s ON s.trip_id = t.trip_id
+      JOIN calendar c ON c.service_id = t.service_id
+      WHERE c.start_date::date <= ${serviceDate}::date
+        AND c.end_date::date   >= ${serviceDate}::date
+        AND CASE EXTRACT(DOW FROM ${serviceDate}::date)::int
+          WHEN 0 THEN c.sunday WHEN 1 THEN c.monday WHEN 2 THEN c.tuesday
+          WHEN 3 THEN c.wednesday WHEN 4 THEN c.thursday
+          WHEN 5 THEN c.friday WHEN 6 THEN c.saturday
+        END = 1
+    `) as Array<{ n: number }>;
+    excludedByTimeWindow = Number(fallback[0]?.n ?? 0) || 0;
+  }
+
+  const candidates: EnrichmentCandidate[] = rows.map((r) => ({
+    route_id: r.route_id,
+    route_short_name: r.route_short_name,
+    direction_id: r.direction_id,
+    trip_count: r.trip_count,
+    next_departure_time: r.next_departure_time,
+  }));
+
+  return { candidates, excludedByTimeWindow };
 }
 
 // ─── Card enrichment pass ──────────────────────────────────────────
@@ -193,6 +348,45 @@ function lineSortKey(a: string, b: string): number {
   if (aNum) return -1;
   if (bNum) return 1;
   return a.localeCompare(b);
+}
+
+/**
+ * Compute the time-of-day, in seconds since serviceDate's IDT
+ * midnight, for a queryTime. If queryTime is on the day AFTER
+ * serviceDate (rare — rider queries shortly past midnight but the
+ * effective service date hasn't rolled), 24h is added so that
+ * comparisons against GTFS stop_times (which uses >24h hours for
+ * service-day overflow) work natively. Negative results indicate
+ * queryTime is BEFORE serviceDate and are clamped to 0.
+ */
+export function queryTimeOffsetSeconds(
+  queryTime: Date,
+  serviceDate: string,
+): number {
+  // Get queryTime's IDT calendar date and time-of-day components.
+  const dateFmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jerusalem",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const idtDate = dateFmt.format(queryTime); // YYYY-MM-DD
+  const timeFmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jerusalem",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const parts = timeFmt.formatToParts(queryTime);
+  const h =
+    parseInt(parts.find((p) => p.type === "hour")?.value ?? "0", 10) % 24;
+  const m = parseInt(parts.find((p) => p.type === "minute")?.value ?? "0", 10);
+  const s = parseInt(parts.find((p) => p.type === "second")?.value ?? "0", 10);
+  let secOfDay = h * 3600 + m * 60 + s;
+  if (idtDate > serviceDate) secOfDay += 24 * 3600;
+  if (idtDate < serviceDate) secOfDay = 0;
+  return secOfDay;
 }
 
 // Pick a representative dow_bucket + hour for a slot's headway lookup.
@@ -242,15 +436,25 @@ export async function enrichCardsFromPostgres(
   serviceDate: string,
   queryTime: Date,
   client: SQL,
-  options?: { minTrips?: number },
+  options?: { minTrips?: number; windowMinutes?: number },
 ): Promise<EnrichmentStats> {
   const minTrips = options?.minTrips ?? ENRICHMENT_MIN_TRIPS_DEFAULT;
+  const windowMinutes =
+    options?.windowMinutes ?? ENRICHMENT_WINDOW_MINUTES_DEFAULT;
   const stats: EnrichmentStats = {
     lines_added: 0,
     queries_executed: 0,
     query_time_ms: 0,
     cache_hits: 0,
+    lines_excluded_by_time_window: 0,
   };
+
+  // Compute the SQL-side time-window bounds once per request. The
+  // window is [queryTime, queryTime + windowMinutes] in seconds since
+  // serviceDate's IDT midnight (matches GTFS stop_times.departure_time
+  // semantics, which is also seconds-from-service-day-midnight).
+  const windowStartSec = queryTimeOffsetSeconds(queryTime, serviceDate);
+  const windowEndSec = windowStartSec + windowMinutes * 60;
 
   // Request-level cache. Key: "boardingParent|alightingParent|date".
   const cache = new Map<string, EnrichmentCandidate[]>();
@@ -322,6 +526,8 @@ export async function enrichCardsFromPostgres(
         p.boarding,
         p.alighting,
         serviceDate,
+        windowStartSec,
+        windowEndSec,
         minTrips,
       );
       return [key, r] as const;
@@ -330,14 +536,18 @@ export async function enrichCardsFromPostgres(
         `[plan v2 enrich] findEnrichmentLines failed (${p.boarding}→${p.alighting}):`,
         err,
       );
-      return [key, [] as EnrichmentCandidate[]] as const;
+      return [
+        key,
+        { candidates: [] as EnrichmentCandidate[], excludedByTimeWindow: 0 },
+      ] as const;
     }
   });
   const queryResults = await Promise.all(queryPromises);
   stats.query_time_ms = Date.now() - queryStart;
   stats.queries_executed = uniquePairs.size;
   for (const [key, result] of queryResults) {
-    cache.set(key, result);
+    cache.set(key, result.candidates);
+    stats.lines_excluded_by_time_window += result.excludedByTimeWindow;
   }
   // Account cache_hits as the number of slot lookups beyond the first
   // for each pair (slotRefs total minus unique pairs queried).
