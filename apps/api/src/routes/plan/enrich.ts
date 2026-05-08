@@ -69,6 +69,10 @@ export type EnrichmentCandidate = {
   // overflow). For diagnostics — confirms which trip qualified the
   // line for enrichment.
   next_departure_time: string;
+  // Operator + GTFS route_type — drive operator-color rendering on
+  // mobile. Phase 2 of the operator-color system.
+  agency_id: string;
+  route_type: number;
 };
 
 export type EnrichmentStats = {
@@ -239,6 +243,8 @@ export async function findEnrichmentLines(
       bw.direction_id,
       bw.trip_count,
       bw.next_departure_time,
+      r.agency_id,
+      r.route_type::int AS route_type,
       (SELECT n FROM excluded_count)::int AS excluded_by_window
     FROM by_route_in_window bw
     JOIN routes r ON r.route_id = bw.route_id
@@ -250,6 +256,8 @@ export async function findEnrichmentLines(
     direction_id: number;
     trip_count: number;
     next_departure_time: string;
+    agency_id: string;
+    route_type: number;
     excluded_by_window: number;
   }>;
 
@@ -309,6 +317,8 @@ export async function findEnrichmentLines(
     direction_id: r.direction_id,
     trip_count: r.trip_count,
     next_departure_time: r.next_departure_time,
+    agency_id: r.agency_id ?? "",
+    route_type: Number(r.route_type) || 0,
   }));
 
   return { candidates, excludedByTimeWindow };
@@ -617,6 +627,8 @@ export async function enrichCardsFromPostgres(
         route_short_name: cand.route_short_name,
         route_ids: routeIds,
         headway_seconds: headway,
+        agency_id: cand.agency_id,
+        route_type: cand.route_type,
         source: "enriched",
       };
       slot.lines.push(newLine);

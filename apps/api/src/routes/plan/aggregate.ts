@@ -74,6 +74,11 @@ export type EnrichedLeg = {
   route_id?: string;
   direction_id?: number;
   headway_seconds?: number | null;
+  // Agency that operates this leg's route. Drives operator-color
+  // rendering on mobile (Phase 4). GTFS route_type follows GTFS spec:
+  // 0 = light rail/tram, 2 = rail, 3 = bus, 5 = cable car, etc.
+  agency_id?: string;
+  route_type?: number;
 };
 
 export type EnrichedItinerary = {
@@ -94,6 +99,16 @@ export type LineInfo = {
   // Combined headway across this line's route_ids using
   // 1 / sum(1/h_i). null if no route_id has data.
   headway_seconds: number | null;
+  // GTFS agency_id that operates this line. Drives operator-color
+  // rendering on mobile. When a line aggregates multiple route_ids
+  // operated by different agencies (rare — see audit), this is the
+  // dominant agency_id (the most-frequent route_id within the
+  // contributing variants for MOTIS-original lines, or the highest-
+  // trip-count candidate for enriched lines).
+  agency_id: string;
+  // GTFS route_type (0 = light rail/tram, 2 = rail, 3 = bus,
+  // 5 = cable car). Same dominant-route_id rule as agency_id.
+  route_type: number;
   // Diagnostic-only: "enriched" when the line was added by the
   // post-aggregate Postgres enrichment pass (plan/enrich.ts), absent
   // otherwise. Lets debugging tools distinguish MOTIS-returned lines
@@ -350,31 +365,77 @@ function lineSortKey(a: string, b: string): number {
 // leg position s) across all itineraries in a group. Each unique
 // route_short_name becomes one LineInfo aggregating all underlying
 // route_ids and their combined headway.
+//
+// agency_id / route_type are picked by majority vote across contributing
+// legs (most-frequent route_id wins). For the common case where every
+// contributing leg shares the same route_id this is trivial — for the
+// rare collision case (same route_short_name operated by different
+// agencies on different segments) the dominant operator wins.
 function buildLineUnion(
   itineraries: EnrichedItinerary[],
   slotIdx: number,
 ): LineInfo[] {
-  // route_short_name → { route_ids: Set, headways: number[] }
-  const byShortName = new Map<
-    string,
-    { routeIds: Set<string>; headways: Array<number | null | undefined> }
-  >();
+  type Entry = {
+    routeIds: Set<string>;
+    headways: Array<number | null | undefined>;
+    // route_id → { count, agency_id, route_type } across contributing
+    // legs. The route_id with the highest `count` provides the
+    // representative agency_id and route_type for the LineInfo.
+    routeIdMeta: Map<
+      string,
+      { count: number; agency_id?: string; route_type?: number }
+    >;
+  };
+  const byShortName = new Map<string, Entry>();
   for (const it of itineraries) {
     const ts = transitLegsOf(it);
     const leg = ts[slotIdx];
     if (!leg) continue;
     const sn = leg.route_short_name ?? "?";
-    const entry = byShortName.get(sn) ?? {
-      routeIds: new Set<string>(),
-      headways: [],
-    };
-    if (leg.route_id) entry.routeIds.add(leg.route_id);
+    const entry =
+      byShortName.get(sn) ??
+      ({
+        routeIds: new Set<string>(),
+        headways: [],
+        routeIdMeta: new Map(),
+      } as Entry);
+    if (leg.route_id) {
+      entry.routeIds.add(leg.route_id);
+      const cur = entry.routeIdMeta.get(leg.route_id) ?? {
+        count: 0,
+        agency_id: undefined,
+        route_type: undefined,
+      };
+      cur.count += 1;
+      // Preserve any (agency_id, route_type) from the first leg that
+      // carried them; later legs typically agree (same route_id).
+      if (cur.agency_id == null && leg.agency_id != null) {
+        cur.agency_id = leg.agency_id;
+      }
+      if (cur.route_type == null && leg.route_type != null) {
+        cur.route_type = leg.route_type;
+      }
+      entry.routeIdMeta.set(leg.route_id, cur);
+    }
     entry.headways.push(leg.headway_seconds);
     byShortName.set(sn, entry);
   }
 
   const lines: LineInfo[] = [];
   for (const [sn, e] of byShortName) {
+    // Pick dominant (route_id) by count — its agency_id + route_type
+    // become the LineInfo's. Falls back to the first one with metadata
+    // if counts tie or none has metadata yet.
+    let dominantAgency: string | undefined;
+    let dominantRouteType: number | undefined;
+    let bestCount = -1;
+    for (const meta of e.routeIdMeta.values()) {
+      if (meta.count > bestCount && meta.agency_id != null) {
+        bestCount = meta.count;
+        dominantAgency = meta.agency_id;
+        dominantRouteType = meta.route_type;
+      }
+    }
     // Same-line variants → min, NOT harmonic mean. See `combineHeadways`
     // and `minHeadway` JSDoc for the full rationale. Cross-line
     // (different route_short_names within a slot) combination happens
@@ -383,6 +444,13 @@ function buildLineUnion(
       route_short_name: sn,
       route_ids: [...e.routeIds].sort(),
       headway_seconds: minHeadway(e.headways),
+      // Empty-string sentinel marks "MOTIS returned a leg whose
+      // route_id couldn't be resolved against the trips table" — the
+      // sync-skew case enrichLegsWithHeadway already surfaces via
+      // degraded_routing. Caller-side counters (line_info_missing_
+      // agency_id_count) tally these.
+      agency_id: dominantAgency ?? "",
+      route_type: dominantRouteType ?? -1,
     });
   }
   // Sort by short_name (numeric-first) so the slot's display order is

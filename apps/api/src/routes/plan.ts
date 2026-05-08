@@ -687,22 +687,46 @@ async function fetchStopMetadata(
   return map;
 }
 
-// Resolve trip_id → (route_id, direction_id) for v2 headway lookups.
-// Phase 1's getHeadway keys on (route_id, direction_id, dow, hour);
-// MOTIS legs carry trip_id natively but not route_id. Single batched
-// SQL.
+// Resolve trip_id → (route_id, direction_id, agency_id, route_type)
+// for v2 headway lookups + operator-color rendering. Phase 1's
+// getHeadway keys on (route_id, direction_id, dow, hour); MOTIS legs
+// carry trip_id natively but neither route_id nor operator metadata.
+// agency_id / route_type are sourced from the routes table via JOIN.
+// Single batched SQL.
+type TripRouteInfo = {
+  route_id: string;
+  direction_id: number;
+  agency_id: string;
+  route_type: number;
+};
 async function fetchTripRouteMap(
   tripIds: string[],
-): Promise<Map<string, { route_id: string; direction_id: number }>> {
+): Promise<Map<string, TripRouteInfo>> {
   if (tripIds.length === 0) return new Map();
   const rows = (await sql`
-    SELECT trip_id, route_id, COALESCE(direction_id, 0)::int AS direction_id
-    FROM trips
-    WHERE trip_id IN ${sql(tripIds)}
-  `) as Array<{ trip_id: string; route_id: string; direction_id: number }>;
-  const map = new Map<string, { route_id: string; direction_id: number }>();
+    SELECT t.trip_id,
+           t.route_id,
+           COALESCE(t.direction_id, 0)::int AS direction_id,
+           r.agency_id,
+           r.route_type::int AS route_type
+    FROM trips t
+    JOIN routes r ON r.route_id = t.route_id
+    WHERE t.trip_id IN ${sql(tripIds)}
+  `) as Array<{
+    trip_id: string;
+    route_id: string;
+    direction_id: number;
+    agency_id: string;
+    route_type: number;
+  }>;
+  const map = new Map<string, TripRouteInfo>();
   for (const r of rows) {
-    map.set(r.trip_id, { route_id: r.route_id, direction_id: r.direction_id });
+    map.set(r.trip_id, {
+      route_id: r.route_id,
+      direction_id: r.direction_id,
+      agency_id: r.agency_id,
+      route_type: Number(r.route_type) || 0,
+    });
   }
   return map;
 }
@@ -779,7 +803,7 @@ async function enrichLegsWithHeadway(
   }
   if (tripIds.size === 0) return stats;
 
-  let tripMap = new Map<string, { route_id: string; direction_id: number }>();
+  let tripMap = new Map<string, TripRouteInfo>();
   try {
     tripMap = await fetchTripRouteMap([...tripIds]);
   } catch (err) {
@@ -814,6 +838,8 @@ async function enrichLegsWithHeadway(
     route_id?: string;
     direction_id?: number;
     headway_seconds?: number | null;
+    agency_id?: string;
+    route_type?: number;
   };
   const tasks: Promise<void>[] = [];
   for (const it of itineraries) {
@@ -828,6 +854,8 @@ async function enrichLegsWithHeadway(
       stats.trip_id_hits += 1;
       leg.route_id = ri.route_id;
       leg.direction_id = ri.direction_id;
+      leg.agency_id = ri.agency_id;
+      leg.route_type = ri.route_type;
       const { dow, hour } = dowAndHourInIdt(leg.start_time);
       tasks.push(
         lookupHeadway(ri.route_id, ri.direction_id, dow, hour).then((h) => {
@@ -3331,6 +3359,27 @@ app.post("/", async (c) => {
       allCandidates as EnrichedItinerary[],
     );
     const finalCards = dominanceResult.kept;
+
+    // Sentinel: count LineInfos that lack agency_id (empty-string
+    // sentinel set by buildLineUnion when a contributing leg's
+    // route_id couldn't be resolved against the trips table). Healthy
+    // state == 0; > 0 mirrors the degraded_routing case where MOTIS
+    // and Postgres disagree on trip_ids.
+    let lineInfoMissingAgencyIdCount = 0;
+    for (const card of finalCards) {
+      for (const slot of card.transit_slots) {
+        for (const line of slot.lines) {
+          if (!line.agency_id) lineInfoMissingAgencyIdCount += 1;
+        }
+      }
+    }
+    if (lineInfoMissingAgencyIdCount > 0) {
+      console.warn(
+        `[plan v2] line_info_missing_agency_id_count=${lineInfoMissingAgencyIdCount} — ` +
+          `MOTIS↔Postgres trip_id sync skew likely`,
+      );
+    }
+
     if (dominanceResult.diagnostics.dropped_count > 0) {
       console.log(
         `[plan v2] strict-dominance dropped ${dominanceResult.diagnostics.dropped_count} card(s)`,
@@ -3390,6 +3439,12 @@ app.post("/", async (c) => {
           diag.variants_excluded_by_time_window,
         aggregate_cards_dropped_no_in_window_variants_count:
           diag.cards_dropped_no_in_window_variants,
+        // LineInfo agency_id population sentinel (Phase 2 of operator-
+        // color system). Healthy state == 0. > 0 indicates one or more
+        // route_ids returned by MOTIS aren't in the routes table —
+        // same class as the degraded_routing flag, surfaced separately
+        // for tighter line-level granularity.
+        line_info_missing_agency_id_count: lineInfoMissingAgencyIdCount,
       },
       // Full classification for debugging — every card with its
       // tier and reason. Useful when "why didn't card X show?" comes
