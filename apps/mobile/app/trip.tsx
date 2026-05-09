@@ -70,6 +70,13 @@ type TimelineRow =
       // palette) so we don't try to render the long polluted rail
       // route_long_name as a pill.
       alternates: string[];
+      // Subset of alternates that came from server enrichment
+      // (slot.lines[i].source === 'enriched'). The ALSO picker
+      // disables tap on these — they indicate "this line also
+      // operates here" but lack a specific upcoming variant for
+      // the rider to navigate to. Empty when no enrichment fired
+      // for this slot OR on the v1 emergency-rollback path.
+      enrichedAlternates: Set<string>;
     };
 
 function buildRows(
@@ -82,6 +89,9 @@ function buildRows(
   // an older bundle that didn't pass it), falls back to
   // leg.alternate_lines so the ALSO picker still surfaces something.
   linesByLeg?: string[][],
+  // Per-leg subset of linesByLeg that came from server enrichment.
+  // Drives the disable-tap behavior in the ALSO picker.
+  enrichedLinesByLeg?: string[][],
 ): TimelineRow[] {
   const rows: TimelineRow[] = [];
   rows.push({
@@ -112,6 +122,15 @@ function buildRows(
       const alts = linesUnion.filter(
         (l) => l !== leg.route_short_name && isPresentableLine(l),
       );
+      // Build the enriched-alternates Set from the parallel array.
+      // Filter to only short_names that actually appear in alts — a
+      // defensive guard against shape drift between linesByLeg and
+      // enrichedLinesByLeg. Empty when not provided (legacy bundle
+      // shape or v1 path).
+      const enrichedAltsArr = enrichedLinesByLeg?.[legIdx] ?? [];
+      const enrichedAlternates = new Set(
+        enrichedAltsArr.filter((l) => alts.includes(l)),
+      );
       rows.push({
         kind: 'transit',
         line: leg.route_short_name,
@@ -132,6 +151,7 @@ function buildRows(
         minutes: Math.max(1, Math.round(leg.duration_seconds / 60)),
         stops: leg.intermediate_stops ?? [],
         alternates: alts,
+        enrichedAlternates,
       });
     }
   });
@@ -206,26 +226,44 @@ export default function TripScreen() {
   }>();
 
   // Data param is one of:
-  //   - { rep: Itinerary; linesByLeg: string[][] } — current shape
-  //     emitted by results.tsx, carries the explicit per-leg line
-  //     union for the ALSO picker
+  //   - { rep: Itinerary; linesByLeg: string[][];
+  //       enrichedLinesByLeg?: string[][] }
+  //     — current shape emitted by results.tsx. linesByLeg carries
+  //     the per-leg full line union for the ALSO picker;
+  //     enrichedLinesByLeg flags which entries came from server
+  //     enrichment (tap-disabled in the ALSO row).
   //   - Itinerary — legacy shape (older bundles, fallback)
   // Try the wrapped shape first; fall back to raw itinerary.
   const parsed = useMemo<{
     itinerary: Itinerary | null;
     linesByLeg: string[][] | undefined;
+    enrichedLinesByLeg: string[][] | undefined;
   }>(() => {
-    if (!data) return { itinerary: null, linesByLeg: undefined };
+    if (!data) {
+      return { itinerary: null, linesByLeg: undefined, enrichedLinesByLeg: undefined };
+    }
     try {
       const obj = JSON.parse(data) as
-        | { rep: Itinerary; linesByLeg?: string[][] }
+        | {
+            rep: Itinerary;
+            linesByLeg?: string[][];
+            enrichedLinesByLeg?: string[][];
+          }
         | Itinerary;
       if (obj && typeof obj === 'object' && 'rep' in obj) {
-        return { itinerary: obj.rep, linesByLeg: obj.linesByLeg };
+        return {
+          itinerary: obj.rep,
+          linesByLeg: obj.linesByLeg,
+          enrichedLinesByLeg: obj.enrichedLinesByLeg,
+        };
       }
-      return { itinerary: obj as Itinerary, linesByLeg: undefined };
+      return {
+        itinerary: obj as Itinerary,
+        linesByLeg: undefined,
+        enrichedLinesByLeg: undefined,
+      };
     } catch {
-      return { itinerary: null, linesByLeg: undefined };
+      return { itinerary: null, linesByLeg: undefined, enrichedLinesByLeg: undefined };
     }
   }, [data]);
   const itinerary = parsed.itinerary;
@@ -246,7 +284,13 @@ export default function TripScreen() {
   const fromName = fromLabel ?? itinerary.legs[0]?.from.name ?? 'Origin';
   const toName =
     toLabel ?? itinerary.legs[itinerary.legs.length - 1]?.to.name ?? 'Destination';
-  const rows = buildRows(itinerary, fromName, toName, parsed.linesByLeg);
+  const rows = buildRows(
+    itinerary,
+    fromName,
+    toName,
+    parsed.linesByLeg,
+    parsed.enrichedLinesByLeg,
+  );
   const totalDur = formatDuration(itinerary.duration_seconds);
   const arrival = formatTime(itinerary.end_time);
   const xfers = itinerary.transfers;
@@ -619,6 +663,34 @@ function TransitBody({
           <Text style={styles.alternatesLabel}>Also</Text>
           {allLines.map((l) => {
             const isSelected = l === selectedLine;
+            // Enriched lines (server-added from Postgres, not from
+            // any actual MOTIS variant) are non-tappable: they
+            // indicate "this line also operates this corridor" but
+            // have no specific upcoming variant for the rider to
+            // navigate to. Render the same LineBadge so the visual
+            // style stays consistent — only the interactivity
+            // changes. The primary leg's route_short_name is never
+            // enriched (it's the actual leg's line), so this never
+            // strands the rider with a non-tappable selected state.
+            const isEnriched = row.enrichedAlternates.has(l);
+            const badge = (
+              <LineBadge
+                route_short_name={l}
+                agency_id={row.agency_id}
+                route_type={row.route_type}
+                size={20}
+              />
+            );
+            if (isEnriched) {
+              return (
+                <View
+                  key={l}
+                  style={styles.alternateChip}
+                >
+                  {badge}
+                </View>
+              );
+            }
             return (
               <Pressable
                 key={l}
@@ -629,12 +701,7 @@ function TransitBody({
                   pressed && { opacity: 0.7 },
                 ]}
               >
-                <LineBadge
-                  route_short_name={l}
-                  agency_id={row.agency_id}
-                  route_type={row.route_type}
-                  size={20}
-                />
+                {badge}
               </Pressable>
             );
           })}

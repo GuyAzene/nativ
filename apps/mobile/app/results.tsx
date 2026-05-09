@@ -99,11 +99,17 @@ type AggregatedItinerary = {
   // Transit legs carry the same LineInfos the server's slot.lines
   // emitted, with agency_id + route_type populated.
   lineInfosByLeg: PlanCardLineInfo[][];
-  // Per-leg full line union, reconstructed from card.variants[].
-  // transit_lines on v2; equal to linesByLeg on v1. Trip detail uses
-  // this for the picker so the rider can switch to any line in the
-  // group, even ones the glyph capped out.
+  // Per-leg full line union, taken from card.transit_slots[i].lines
+  // (v2). Equal to linesByLeg on v1. Trip detail uses this for the
+  // ALSO picker so the rider can switch to any line in the group,
+  // including server-side enrichment additions that the glyph capped
+  // out OR added beyond the cap.
   fullLinesByLeg?: string[][];
+  // Per-leg subset of fullLinesByLeg that came from server-side
+  // enrichment (slot.lines[i].source === 'enriched'). Trip detail
+  // disables tap on these — they indicate "this line also operates
+  // here" but have no specific upcoming variant to navigate to.
+  enrichedLinesByLeg?: string[][];
   // Per-leg display truncation count from the server's slot cap. >0
   // means the glyph should render "+N" alongside the visible lines.
   // 0 or undefined → no indicator.
@@ -156,27 +162,35 @@ function cardToAggregated(
       score: card.score,
     };
   }
-  // Build per-transit-slot full line union from card.variants (uncapped).
-  // The server's transit_slots[i].lines is capped to top-3 by frequency
-  // for the display glyph; variants[].transit_lines is the full set
-  // each variant traverses, so the union across variants gives the
-  // pre-cap line list used by trip detail's ALSO picker.
+  // Per-transit-slot full line union from slot.lines DIRECTLY — the
+  // server's transit_slots[i].lines is the source of truth for what
+  // to display. Previously this was built from card.variants[].
+  // transit_lines, which only covers MOTIS-original lines. Enrichment-
+  // added lines (source: 'enriched', injected from Postgres in the
+  // server's enrich.ts) don't appear in any variant — they're added
+  // to slot.lines AFTER variants are determined. So the variant-walk
+  // path silently dropped enriched lines from trip-detail's ALSO
+  // picker, even though the routes-page glyph (which reads slot.lines
+  // directly) showed them. Reading slot.lines directly aligns the
+  // two surfaces.
+  //
+  // enrichedByTransitSlot is parallel: a Set of route_short_names per
+  // slot that originated from enrichment. Trip detail uses this to
+  // disable tap on those entries — they're informational ("this line
+  // also operates this corridor") but lack a specific upcoming-
+  // departure variant to navigate the user to.
   const transitSlotCount = card.transit_slots.length;
-  const fullByTransitSlot: string[][] = Array.from(
-    { length: transitSlotCount },
-    () => [],
+  const fullByTransitSlot: string[][] = card.transit_slots.map((slot) =>
+    slot.lines.map((l) => l.route_short_name),
   );
-  for (const variant of card.variants) {
-    variant.transit_lines.forEach((line, idx) => {
-      if (
-        idx < transitSlotCount &&
-        line &&
-        !fullByTransitSlot[idx].includes(line)
-      ) {
-        fullByTransitSlot[idx].push(line);
-      }
-    });
-  }
+  const enrichedByTransitSlot: Set<string>[] = card.transit_slots.map(
+    (slot) =>
+      new Set(
+        slot.lines
+          .filter((l) => l.source === 'enriched')
+          .map((l) => l.route_short_name),
+      ),
+  );
 
   // Single pass: walk rep.legs, populate linesByLeg (capped, for the
   // list-view glyph), fullLinesByLeg (uncapped, for trip detail), and
@@ -188,22 +202,26 @@ function cardToAggregated(
   const linesByLeg: string[][] = [];
   const lineInfosByLeg: PlanCardLineInfo[][] = [];
   const fullLinesByLeg: string[][] = [];
+  const enrichedLinesByLeg: string[][] = [];
   const truncatedByLeg: number[] = [];
   const augmentedLegs = rep.legs.map((leg) => {
     if (leg.mode.toUpperCase() === 'WALK') {
       linesByLeg.push([]);
       lineInfosByLeg.push([]);
       fullLinesByLeg.push([]);
+      enrichedLinesByLeg.push([]);
       truncatedByLeg.push(0);
       return leg;
     }
     const slot = card.transit_slots[slotIdx];
     const fullLines = fullByTransitSlot[slotIdx] ?? [];
+    const enrichedSet = enrichedByTransitSlot[slotIdx] ?? new Set<string>();
     slotIdx++;
     if (!slot) {
       linesByLeg.push([]);
       lineInfosByLeg.push([]);
       fullLinesByLeg.push(fullLines);
+      enrichedLinesByLeg.push([...enrichedSet]);
       truncatedByLeg.push(0);
       return leg;
     }
@@ -211,6 +229,7 @@ function cardToAggregated(
     linesByLeg.push(slotLines);
     lineInfosByLeg.push(slot.lines);
     fullLinesByLeg.push(fullLines);
+    enrichedLinesByLeg.push([...enrichedSet]);
     truncatedByLeg.push(slot.truncated_count);
     return { ...leg, alternate_lines: fullLines };
   });
@@ -219,6 +238,7 @@ function cardToAggregated(
     linesByLeg,
     lineInfosByLeg,
     fullLinesByLeg,
+    enrichedLinesByLeg,
     truncatedByLeg,
     score: card.score,
   };
@@ -891,6 +911,13 @@ export default function ResultsScreen() {
                         rep: item.representative,
                         linesByLeg:
                           item.fullLinesByLeg ?? item.linesByLeg,
+                        // Subset of linesByLeg that came from server
+                        // enrichment. Trip detail's ALSO disables tap
+                        // on these — they're informational ("line X
+                        // also operates this corridor") with no
+                        // specific upcoming variant to navigate to.
+                        // v1 path: empty arrays, no-op.
+                        enrichedLinesByLeg: item.enrichedLinesByLeg,
                       }),
                       fromLabel: params.from.label,
                       toLabel: params.to.label,
