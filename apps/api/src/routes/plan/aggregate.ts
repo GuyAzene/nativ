@@ -109,6 +109,17 @@ export type LineInfo = {
   // GTFS route_type (0 = light rail/tram, 2 = rail, 3 = bus,
   // 5 = cable car). Same dominant-route_id rule as agency_id.
   route_type: number;
+  // Representative trip_headsign for this line ("city_terminal"
+  // format from the MoT feed, e.g. "תל אביב יפו_אזורי חן" or
+  // "רמת השרון_מסוף קדמה"). Drives the destination text in trip-
+  // detail's leg header so it follows the rider's selected line —
+  // line 24 → "Ramat Hasharon", line 126 → "Tel Aviv". For MOTIS-
+  // original lines, sourced from the dominant contributing leg's
+  // headsign; for enriched lines, sourced from the route's
+  // representative trip_headsign at SQL time. null when neither
+  // path produced a value (defensive — line_info_missing_headsign_
+  // count surfaces the rate as a sentinel).
+  headsign: string | null;
   // Diagnostic-only: "enriched" when the line was added by the
   // post-aggregate Postgres enrichment pass (plan/enrich.ts), absent
   // otherwise. Lets debugging tools distinguish MOTIS-returned lines
@@ -383,7 +394,16 @@ function buildLineUnion(
     // representative agency_id and route_type for the LineInfo.
     routeIdMeta: Map<
       string,
-      { count: number; agency_id?: string; route_type?: number }
+      {
+        count: number;
+        agency_id?: string;
+        route_type?: number;
+        // Headsign carried alongside agency_id/route_type. The leg's
+        // headsign comes from MOTIS — typically "city_terminal"
+        // format from the MoT GTFS feed (e.g. "תל אביב יפו_אזורי חן").
+        // Same dominant-route_id rule as agency_id below.
+        headsign?: string;
+      }
     >;
   };
   const byShortName = new Map<string, Entry>();
@@ -405,15 +425,20 @@ function buildLineUnion(
         count: 0,
         agency_id: undefined,
         route_type: undefined,
+        headsign: undefined,
       };
       cur.count += 1;
-      // Preserve any (agency_id, route_type) from the first leg that
-      // carried them; later legs typically agree (same route_id).
+      // Preserve any (agency_id, route_type, headsign) from the first
+      // leg that carried them; later legs typically agree (same
+      // route_id, same direction → same headsign).
       if (cur.agency_id == null && leg.agency_id != null) {
         cur.agency_id = leg.agency_id;
       }
       if (cur.route_type == null && leg.route_type != null) {
         cur.route_type = leg.route_type;
+      }
+      if (cur.headsign == null && leg.headsign != null && leg.headsign !== "") {
+        cur.headsign = leg.headsign;
       }
       entry.routeIdMeta.set(leg.route_id, cur);
     }
@@ -424,16 +449,30 @@ function buildLineUnion(
   const lines: LineInfo[] = [];
   for (const [sn, e] of byShortName) {
     // Pick dominant (route_id) by count — its agency_id + route_type
-    // become the LineInfo's. Falls back to the first one with metadata
-    // if counts tie or none has metadata yet.
+    // + headsign become the LineInfo's. Falls back to the first one
+    // with metadata if counts tie or none has metadata yet.
     let dominantAgency: string | undefined;
     let dominantRouteType: number | undefined;
+    let dominantHeadsign: string | undefined;
     let bestCount = -1;
     for (const meta of e.routeIdMeta.values()) {
       if (meta.count > bestCount && meta.agency_id != null) {
         bestCount = meta.count;
         dominantAgency = meta.agency_id;
         dominantRouteType = meta.route_type;
+        dominantHeadsign = meta.headsign;
+      }
+    }
+    // Headsign fallback: if the dominant-by-count route_id had no
+    // headsign, scan others for any non-empty value. Headsign is
+    // diagnostic-soft — null is acceptable when MOTIS didn't surface
+    // one and the line wasn't enriched.
+    if (dominantHeadsign == null) {
+      for (const meta of e.routeIdMeta.values()) {
+        if (meta.headsign != null) {
+          dominantHeadsign = meta.headsign;
+          break;
+        }
       }
     }
     // Same-line variants → min, NOT harmonic mean. See `combineHeadways`
@@ -451,6 +490,7 @@ function buildLineUnion(
       // agency_id_count) tally these.
       agency_id: dominantAgency ?? "",
       route_type: dominantRouteType ?? -1,
+      headsign: dominantHeadsign ?? null,
     });
   }
   // Sort by short_name (numeric-first) so the slot's display order is

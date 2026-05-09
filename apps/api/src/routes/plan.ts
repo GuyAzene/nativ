@@ -3365,11 +3365,18 @@ app.post("/", async (c) => {
     // route_id couldn't be resolved against the trips table). Healthy
     // state == 0; > 0 mirrors the degraded_routing case where MOTIS
     // and Postgres disagree on trip_ids.
+    //
+    // Parallel sentinel for headsign — drives trip-detail destination
+    // text. Headsign is diagnostic-soft (null is acceptable when
+    // MOTIS doesn't surface one and enrichment didn't fire), so the
+    // counter is informational rather than a sync-skew indicator.
     let lineInfoMissingAgencyIdCount = 0;
+    let lineInfoMissingHeadsignCount = 0;
     for (const card of finalCards) {
       for (const slot of card.transit_slots) {
         for (const line of slot.lines) {
           if (!line.agency_id) lineInfoMissingAgencyIdCount += 1;
+          if (line.headsign == null) lineInfoMissingHeadsignCount += 1;
         }
       }
     }
@@ -3450,6 +3457,12 @@ app.post("/", async (c) => {
         // same class as the degraded_routing flag, surfaced separately
         // for tighter line-level granularity.
         line_info_missing_agency_id_count: lineInfoMissingAgencyIdCount,
+        // Headsign sentinel — informational. null is acceptable when
+        // MOTIS didn't surface one for the leg AND enrichment didn't
+        // fire for the line; non-zero counts are common, not an
+        // alarm. Mobile falls back to the leg's primary destination
+        // text when a per-line headsign is null.
+        line_info_missing_headsign_count: lineInfoMissingHeadsignCount,
       },
       // Full classification for debugging — every card with its
       // tier and reason. Useful when "why didn't card X show?" comes

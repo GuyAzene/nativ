@@ -73,6 +73,12 @@ export type EnrichmentCandidate = {
   // mobile. Phase 2 of the operator-color system.
   agency_id: string;
   route_type: number;
+  // Representative trip_headsign for this route on a trip that
+  // qualified for the in-window filter. Sourced from the
+  // earliest-departing in-window trip, so it matches the rider's
+  // expected destination at query time. null if the feed has no
+  // headsign for the qualifying trip (rare).
+  headsign: string | null;
 };
 
 export type EnrichmentStats = {
@@ -190,6 +196,7 @@ export async function findEnrichmentLines(
       SELECT t.route_id,
              COALESCE(t.direction_id, 0)::int AS direction_id,
              t.trip_id,
+             t.trip_headsign,
              s.first_dep,
              EXTRACT(EPOCH FROM CAST(s.first_dep AS interval))::int AS dep_sec
       FROM trips t
@@ -214,12 +221,17 @@ export async function findEnrichmentLines(
         AND dep_sec <= ${queryWindowEndSec}
     ),
     -- Per-route summary: in-window trip count + earliest in-window
-    -- departure (used for diagnostics and for picking direction_id).
+    -- departure + headsign of the earliest-in-window trip. The
+    -- headsign tracks the trip that "qualified" the route for
+    -- enrichment, so the rider sees a destination consistent with
+    -- the upcoming trip they'd actually catch.
     by_route_in_window AS (
       SELECT iw.route_id,
              iw.direction_id,
              COUNT(DISTINCT iw.trip_id)::int AS trip_count,
-             MIN(iw.first_dep) AS next_departure_time
+             MIN(iw.first_dep) AS next_departure_time,
+             (array_agg(iw.trip_headsign ORDER BY iw.first_dep))[1]
+               AS headsign
       FROM in_window iw
       GROUP BY iw.route_id, iw.direction_id
     ),
@@ -243,6 +255,7 @@ export async function findEnrichmentLines(
       bw.direction_id,
       bw.trip_count,
       bw.next_departure_time,
+      bw.headsign,
       r.agency_id,
       r.route_type::int AS route_type,
       (SELECT n FROM excluded_count)::int AS excluded_by_window
@@ -256,6 +269,7 @@ export async function findEnrichmentLines(
     direction_id: number;
     trip_count: number;
     next_departure_time: string;
+    headsign: string | null;
     agency_id: string;
     route_type: number;
     excluded_by_window: number;
@@ -317,6 +331,7 @@ export async function findEnrichmentLines(
     direction_id: r.direction_id,
     trip_count: r.trip_count,
     next_departure_time: r.next_departure_time,
+    headsign: r.headsign ?? null,
     agency_id: r.agency_id ?? "",
     route_type: Number(r.route_type) || 0,
   }));
@@ -629,6 +644,7 @@ export async function enrichCardsFromPostgres(
         headway_seconds: headway,
         agency_id: cand.agency_id,
         route_type: cand.route_type,
+        headsign: cand.headsign,
         source: "enriched",
       };
       slot.lines.push(newLine);

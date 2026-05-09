@@ -255,6 +255,11 @@ export type PlanCardLineInfo = {
   // Drive operator-color rendering on routes-page card slot badges.
   agency_id: string;
   route_type: number;
+  // Representative trip_headsign for this line ("city_terminal"
+  // format from the MoT feed). Drives destination text on trip-
+  // detail's leg header so it follows the rider's selected line.
+  // null when neither MOTIS nor enrichment surfaced one.
+  headsign: string | null;
   // Diagnostic-only marker: "enriched" when the line was added by the
   // post-aggregate Postgres enrichment pass (server-side enrich.ts).
   source?: 'enriched';
