@@ -3421,6 +3421,11 @@ app.post("/", async (c) => {
         // strict-dominance rule's signal.
         dominance_redundant_transfer_dropped_count:
           dominanceResult.diagnostics.redundant_transfer_dropped_count,
+        // Walking-tiebreak: drops higher-walking card when boarding /
+        // alighting parents, line set, and arrival are all equal.
+        // Surfaces the V3 rule's signal at line-level granularity.
+        dominance_walking_tiebreak_dropped_count:
+          dominanceResult.diagnostics.walking_tiebreak_dropped_count,
         enrichment_sync: enrichmentStats,
         // Postgres line enrichment (post-aggregate). See plan/enrich.ts
         // header for principle (MOTIS = Pareto-routing, aggregator =

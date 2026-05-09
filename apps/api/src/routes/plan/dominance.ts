@@ -31,7 +31,10 @@ export type DominanceDrop = {
   // transfer (last-leg shape mirrors a direct alternative without
   // saving meaningful walking or arrival).
   reasons: Array<
-    "strict_line_superset" | "earlier_arrival" | "redundant_transfer"
+    | "strict_line_superset"
+    | "earlier_arrival"
+    | "redundant_transfer"
+    | "walking_tiebreak"
   >;
   // Diagnostic: how many extra lines B has across all slots.
   // Always populated for the strict-dominance rules; 0 for
@@ -60,6 +63,11 @@ export type DominanceResult = {
     // tuning the 5-min/3-min thresholds without losing the original
     // rule's signal.
     redundant_transfer_dropped_count: number;
+    // Subset of dropped_count attributable to the walking-tiebreak
+    // rule. Fires only when (boarding_parent, alighting_parent,
+    // line set, arrival_time) are all equal between two cards and
+    // walking_seconds differs — drops the higher-walking card.
+    walking_tiebreak_dropped_count: number;
   };
 };
 
@@ -213,7 +221,50 @@ function checkDominance(
   const bLineCount = totalLineCount(bSlots);
   const lineAdvantage = bLineCount > aLineCount;
   const arrivalAdvantage = bArr < aArr;
-  if (!lineAdvantage && !arrivalAdvantage) return null;
+  if (!lineAdvantage && !arrivalAdvantage) {
+    // Walking tiebreak. When boarding_parent, alighting_parent,
+    // mode_pattern, line set, and arrival are all equal between two
+    // cards, the only thing that can differ is the intermediate
+    // transfer stops — i.e. how much the rider walks between legs.
+    // The earlier subset gate (isSubsetOf with equal aLineCount and
+    // bLineCount) confirms the line sets are per-slot equal here, so
+    // walking is the only objective axis left. Drop the higher-walking
+    // card.
+    //
+    // Real-device case: TLV→Reichman at 11:00 IDT surfaced two
+    // BUS[24,25,125,126]→BUS[347] cards with identical arrival
+    // (09:02:41) and identical line sets, differing only in walking
+    // (19 min vs 22 min). Neither strict_line_superset nor
+    // earlier_arrival fires; without this rule both stay visible as
+    // duplicates the rider can't distinguish.
+    //
+    // Narrow on purpose:
+    //   - Line counts must be EQUAL (per-slot equal via isSubsetOf
+    //     both ways at equal size). When B has more lines OR arrives
+    //     earlier, the existing rules above already win.
+    //   - Arrival must be STRICTLY equal (bArr === aArr). The outer
+    //     gate's 60s tolerance allows multi-line dominance on
+    //     slightly-later arrivals (existing strict_line_superset
+    //     case), but applying that tolerance to walking-tiebreak
+    //     would let B drop A while A arrives earlier than B — A is
+    //     strictly better on the arrival axis. WT must only fire on
+    //     true arrival ties; the rest is the existing rules' job.
+    if (aLineCount === bLineCount && bArr === aArr) {
+      const aWalk = totalWalkingSeconds(aRep);
+      const bWalk = totalWalkingSeconds(bRep);
+      if (bWalk < aWalk) {
+        return {
+          dropped_group_key: a.group_key,
+          dominator_group_key: b.group_key,
+          reasons: ["walking_tiebreak"],
+          extra_lines_count: 0,
+          arrival_delta_seconds: 0,
+          walking_savings_seconds: aWalk - bWalk,
+        };
+      }
+    }
+    return null;
+  }
 
   const reasons: DominanceDrop["reasons"] = [];
   if (lineAdvantage) reasons.push("strict_line_superset");
@@ -388,6 +439,12 @@ export function applyStrictDominance(
   }
 
   const kept = cards.filter((c) => !droppedKeys.has(c.group_key));
+  // Walking-tiebreak count is derivable from drops without a separate
+  // accumulator: each walking-tiebreak fire is exactly one drop with
+  // reasons === ['walking_tiebreak']. Tally for the diagnostic.
+  const walkingTiebreakDropped = drops.filter((d) =>
+    d.reasons.includes("walking_tiebreak"),
+  ).length;
   return {
     kept,
     dropped,
@@ -395,6 +452,7 @@ export function applyStrictDominance(
       dropped_count: drops.length,
       drops,
       redundant_transfer_dropped_count: redundantTransferDropped,
+      walking_tiebreak_dropped_count: walkingTiebreakDropped,
     },
   };
 }
