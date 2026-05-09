@@ -110,6 +110,21 @@ type AggregatedItinerary = {
   // disables tap on these — they indicate "this line also operates
   // here" but have no specific upcoming variant to navigate to.
   enrichedLinesByLeg?: string[][];
+  // Per-leg map from route_short_name → agency_id, sourced from
+  // slot.lines[i].lines[].agency_id. Lets trip-detail's ALSO row
+  // render each chip with its OWN operator color instead of all
+  // chips inheriting the primary leg's agency. Empty record on walk
+  // legs and on legs whose slot data is unavailable. Phase 4 ALSO
+  // initially used `row.agency_id` for every chip — that miscolored
+  // Dan lines (25, 125) on Metropoline-primary cards (24, 126) and
+  // vice versa.
+  lineAgencyByLeg?: Record<string, string>[];
+  // Parallel to lineAgencyByLeg — drives shape (rail-pill vs
+  // bus-rect) per chip via shapeForRouteType. Almost always
+  // homogeneous within a slot (riders board one mode at a time)
+  // but the rare mixed-mode-slot edge keeps the field per-line for
+  // correctness.
+  lineRouteTypeByLeg?: Record<string, number>[];
   // Per-leg display truncation count from the server's slot cap. >0
   // means the glyph should render "+N" alongside the visible lines.
   // 0 or undefined → no indicator.
@@ -203,6 +218,8 @@ function cardToAggregated(
   const lineInfosByLeg: PlanCardLineInfo[][] = [];
   const fullLinesByLeg: string[][] = [];
   const enrichedLinesByLeg: string[][] = [];
+  const lineAgencyByLeg: Record<string, string>[] = [];
+  const lineRouteTypeByLeg: Record<string, number>[] = [];
   const truncatedByLeg: number[] = [];
   const augmentedLegs = rep.legs.map((leg) => {
     if (leg.mode.toUpperCase() === 'WALK') {
@@ -210,6 +227,8 @@ function cardToAggregated(
       lineInfosByLeg.push([]);
       fullLinesByLeg.push([]);
       enrichedLinesByLeg.push([]);
+      lineAgencyByLeg.push({});
+      lineRouteTypeByLeg.push({});
       truncatedByLeg.push(0);
       return leg;
     }
@@ -222,6 +241,8 @@ function cardToAggregated(
       lineInfosByLeg.push([]);
       fullLinesByLeg.push(fullLines);
       enrichedLinesByLeg.push([...enrichedSet]);
+      lineAgencyByLeg.push({});
+      lineRouteTypeByLeg.push({});
       truncatedByLeg.push(0);
       return leg;
     }
@@ -230,6 +251,21 @@ function cardToAggregated(
     lineInfosByLeg.push(slot.lines);
     fullLinesByLeg.push(fullLines);
     enrichedLinesByLeg.push([...enrichedSet]);
+    // Per-line agency / route_type maps for trip-detail ALSO chips.
+    // Server-emitted LineInfo carries agency_id non-empty for every
+    // line (Phase 2's buildLineUnion + enrichment SQL both populate);
+    // empty-string fallback is just defensive and matches the
+    // "unknown agency" grey-fallback behaviour in LineBadge.
+    const agencyMap: Record<string, string> = {};
+    const routeTypeMap: Record<string, number> = {};
+    for (const li of slot.lines) {
+      if (li.agency_id) agencyMap[li.route_short_name] = li.agency_id;
+      if (typeof li.route_type === 'number') {
+        routeTypeMap[li.route_short_name] = li.route_type;
+      }
+    }
+    lineAgencyByLeg.push(agencyMap);
+    lineRouteTypeByLeg.push(routeTypeMap);
     truncatedByLeg.push(slot.truncated_count);
     return { ...leg, alternate_lines: fullLines };
   });
@@ -239,6 +275,8 @@ function cardToAggregated(
     lineInfosByLeg,
     fullLinesByLeg,
     enrichedLinesByLeg,
+    lineAgencyByLeg,
+    lineRouteTypeByLeg,
     truncatedByLeg,
     score: card.score,
   };
@@ -918,6 +956,14 @@ export default function ResultsScreen() {
                         // specific upcoming variant to navigate to.
                         // v1 path: empty arrays, no-op.
                         enrichedLinesByLeg: item.enrichedLinesByLeg,
+                        // Per-line agency / route_type lookup so trip-
+                        // detail ALSO chips render with their OWN
+                        // operator color instead of all chips
+                        // inheriting the primary leg's agency. Legacy
+                        // bundles without these fall back to leg
+                        // agency_id at render time.
+                        lineAgencyByLeg: item.lineAgencyByLeg,
+                        lineRouteTypeByLeg: item.lineRouteTypeByLeg,
                       }),
                       fromLabel: params.from.label,
                       toLabel: params.to.label,

@@ -77,6 +77,13 @@ type TimelineRow =
       // the rider to navigate to. Empty when no enrichment fired
       // for this slot OR on the v1 emergency-rollback path.
       enrichedAlternates: Set<string>;
+      // Per-line agency_id and route_type lookup. Drives operator
+      // color + shape per ALSO chip, and for the primary badge when
+      // selectedLine differs from the leg's primary route_short_name
+      // (rider tapped an alternate). Falls back to leg-level agency
+      // when the lookup is empty (legacy bundles, walk legs).
+      lineAgency: Record<string, string>;
+      lineRouteType: Record<string, number>;
     };
 
 function buildRows(
@@ -92,6 +99,11 @@ function buildRows(
   // Per-leg subset of linesByLeg that came from server enrichment.
   // Drives the disable-tap behavior in the ALSO picker.
   enrichedLinesByLeg?: string[][],
+  // Per-leg map: route_short_name -> agency_id. Drives operator
+  // color per chip in the ALSO picker, and primary badge color
+  // when the rider taps an alternate.
+  lineAgencyByLeg?: Record<string, string>[],
+  lineRouteTypeByLeg?: Record<string, number>[],
 ): TimelineRow[] {
   const rows: TimelineRow[] = [];
   rows.push({
@@ -131,12 +143,16 @@ function buildRows(
       const enrichedAlternates = new Set(
         enrichedAltsArr.filter((l) => alts.includes(l)),
       );
+      const lineAgency = lineAgencyByLeg?.[legIdx] ?? {};
+      const lineRouteType = lineRouteTypeByLeg?.[legIdx] ?? {};
       rows.push({
         kind: 'transit',
         line: leg.route_short_name,
         mode: leg.mode,
         agency_id: leg.agency_id,
         route_type: leg.route_type,
+        lineAgency,
+        lineRouteType,
         // For rail-like modes the headsign and route_long_name are
         // both polluted with the long origin<->dest route descriptor.
         // Skip them; the destination is rendered separately from the
@@ -238,9 +254,17 @@ export default function TripScreen() {
     itinerary: Itinerary | null;
     linesByLeg: string[][] | undefined;
     enrichedLinesByLeg: string[][] | undefined;
+    lineAgencyByLeg: Record<string, string>[] | undefined;
+    lineRouteTypeByLeg: Record<string, number>[] | undefined;
   }>(() => {
     if (!data) {
-      return { itinerary: null, linesByLeg: undefined, enrichedLinesByLeg: undefined };
+      return {
+        itinerary: null,
+        linesByLeg: undefined,
+        enrichedLinesByLeg: undefined,
+        lineAgencyByLeg: undefined,
+        lineRouteTypeByLeg: undefined,
+      };
     }
     try {
       const obj = JSON.parse(data) as
@@ -248,6 +272,8 @@ export default function TripScreen() {
             rep: Itinerary;
             linesByLeg?: string[][];
             enrichedLinesByLeg?: string[][];
+            lineAgencyByLeg?: Record<string, string>[];
+            lineRouteTypeByLeg?: Record<string, number>[];
           }
         | Itinerary;
       if (obj && typeof obj === 'object' && 'rep' in obj) {
@@ -255,15 +281,25 @@ export default function TripScreen() {
           itinerary: obj.rep,
           linesByLeg: obj.linesByLeg,
           enrichedLinesByLeg: obj.enrichedLinesByLeg,
+          lineAgencyByLeg: obj.lineAgencyByLeg,
+          lineRouteTypeByLeg: obj.lineRouteTypeByLeg,
         };
       }
       return {
         itinerary: obj as Itinerary,
         linesByLeg: undefined,
         enrichedLinesByLeg: undefined,
+        lineAgencyByLeg: undefined,
+        lineRouteTypeByLeg: undefined,
       };
     } catch {
-      return { itinerary: null, linesByLeg: undefined, enrichedLinesByLeg: undefined };
+      return {
+        itinerary: null,
+        linesByLeg: undefined,
+        enrichedLinesByLeg: undefined,
+        lineAgencyByLeg: undefined,
+        lineRouteTypeByLeg: undefined,
+      };
     }
   }, [data]);
   const itinerary = parsed.itinerary;
@@ -290,6 +326,8 @@ export default function TripScreen() {
     toName,
     parsed.linesByLeg,
     parsed.enrichedLinesByLeg,
+    parsed.lineAgencyByLeg,
+    parsed.lineRouteTypeByLeg,
   );
   const totalDur = formatDuration(itinerary.duration_seconds);
   const arrival = formatTime(itinerary.end_time);
@@ -629,12 +667,27 @@ function TransitBody({
   const [selectedLine, setSelectedLine] = useState<string | null>(
     initialSelected,
   );
-  // Timeline accent + intermediate-stop dot — operator color from the
-  // primary leg's agency_id. ALSO picker (alternates) reuses this same
-  // color since per-alternate agency_id isn't surfaced server-side
-  // today; alternates on a single leg almost always share the same
-  // operator and corridor.
-  const dotColor = transitColor(row.agency_id);
+  // Per-line agency / route_type lookups. Each ALSO chip + the
+  // primary badge use the agency of whatever line is *currently*
+  // showing (primary = selectedLine, ALSO = the chip's own line).
+  // Falls back to the leg's primary agency when the per-line lookup
+  // is empty (legacy bundle shape, walk legs that shouldn't reach
+  // here, or any line not present in the slot's lines map).
+  const agencyForLine = (l: string) =>
+    row.lineAgency[l] ?? row.agency_id;
+  const routeTypeForLine = (l: string) =>
+    row.lineRouteType[l] ?? row.route_type;
+  // Timeline accent + intermediate-stop dot follow the SELECTED line's
+  // operator color. When the rider taps an alternate, the dot shifts
+  // to that operator too — every visible representation of the
+  // selected line stays consistent in color.
+  const selectedAgency = selectedLine
+    ? agencyForLine(selectedLine)
+    : row.agency_id;
+  const selectedRouteType = selectedLine
+    ? routeTypeForLine(selectedLine)
+    : row.route_type;
+  const dotColor = transitColor(selectedAgency);
   const headsignText = isRailMode(row.mode)
     ? row.alightStop // for rail, the destination station IS the headsign
     : parseBusHeadsign(row.headsign);
@@ -645,8 +698,8 @@ function TransitBody({
         {selectedLine ? (
           <LineBadge
             route_short_name={selectedLine}
-            agency_id={row.agency_id}
-            route_type={row.route_type}
+            agency_id={selectedAgency}
+            route_type={selectedRouteType}
             size={26}
           />
         ) : (
@@ -673,11 +726,16 @@ function TransitBody({
             // enriched (it's the actual leg's line), so this never
             // strands the rider with a non-tappable selected state.
             const isEnriched = row.enrichedAlternates.has(l);
+            // Per-line operator color: each chip carries its own
+            // agency_id from slot.lines (Phase 2 server data). Fixes
+            // the Phase 4 compromise where every chip inherited the
+            // primary leg's agency, miscoloring Dan lines (25, 125)
+            // on Metropoline-primary cards (24, 126) and vice versa.
             const badge = (
               <LineBadge
                 route_short_name={l}
-                agency_id={row.agency_id}
-                route_type={row.route_type}
+                agency_id={agencyForLine(l)}
+                route_type={routeTypeForLine(l)}
                 size={20}
               />
             );
