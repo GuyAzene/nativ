@@ -98,7 +98,7 @@ export function LineBadge({
       ]}
     >
       <Text
-        style={[styles.label, { fontSize: size * 0.46, color: textColor }]}
+        style={[styles.label, { fontSize: size * 0.5, color: textColor }]}
         numberOfLines={1}
       >
         {route_short_name}

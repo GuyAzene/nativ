@@ -1119,6 +1119,22 @@ function LegGlyph({
     );
   }
 
+  // Train (route_type === 2) — render IsraelRailLogo + alighting station
+  // name on the routes page, in place of a colored pill. Captures
+  // "where this train is going" without forcing the rider to read the
+  // long Hebrew route_long_name MOTIS surfaces as route_short_name.
+  // route_type comes from either the leg directly (Phase 2 enrichment)
+  // or any of the slot's lineInfos (defensive — agency_id/route_type
+  // can be missing on the leg if trip→route resolution failed but the
+  // slot.lines were enriched). Trip detail keeps RailModeBadge; this
+  // change is routes-page-only.
+  const isTrain =
+    leg.route_type === 2 ||
+    lineInfos.some((li) => li.route_type === 2);
+  if (isTrain) {
+    return <TrainGlyph destination={leg.to.name} />;
+  }
+
   const presentable = lines.filter(isPresentableLine);
   // Build short_name → LineInfo map for the presentable subset, so the
   // single-line badge can pull agency_id + route_type even when the
@@ -1170,6 +1186,34 @@ function LegGlyph({
   return (
     <View style={[styles.walkGlyph, { backgroundColor: bg }]}>
       <ModeIcon kind={kind} size={16} color={kind === 'bus' ? colors.text : '#0a0a0a'} />
+    </View>
+  );
+}
+
+// Train (route_type === 2) glyph for the routes-page card list.
+// Renders the operator (Israel Railways) mark on a white chip plus
+// the alighting station name — riders parse "where the train ends up"
+// faster from the station name than from a pill with the long Hebrew
+// route_long_name MOTIS substitutes when the feed has no short_name.
+// Trip detail keeps the existing RailModeBadge primitive (icon
+// without inline destination — the destination has its own row in
+// the leg detail card).
+const TRAIN_DEST_MAX_WIDTH = 110;
+
+function TrainGlyph({ destination }: { destination?: string }) {
+  const railColor = getOperatorBrand('2')?.color ?? '#21236a';
+  return (
+    <View style={styles.trainGlyph}>
+      <IsraelRailLogo width={20} height={10} color={railColor} />
+      {destination ? (
+        <Text
+          style={styles.trainGlyphDest}
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {destination}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -1489,6 +1533,24 @@ const styles = StyleSheet.create({
     backgroundColor: '#f5f4f2',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  trainGlyph: {
+    height: 22,
+    paddingHorizontal: 6,
+    borderRadius: 6,
+    backgroundColor: '#f5f4f2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 6,
+  },
+  trainGlyphDest: {
+    color: '#0a0a0a',
+    fontWeight: '700',
+    fontSize: 11,
+    letterSpacing: -0.16,
+    includeFontPadding: false,
+    maxWidth: TRAIN_DEST_MAX_WIDTH,
   },
   legSeparator: {
     ...typography.caption,
