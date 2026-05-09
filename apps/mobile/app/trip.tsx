@@ -84,6 +84,13 @@ type TimelineRow =
       // when the lookup is empty (legacy bundles, walk legs).
       lineAgency: Record<string, string>;
       lineRouteType: Record<string, number>;
+      // Per-line headsign lookup. Drives the destination text shown
+      // next to the line badge so it follows the rider's selected
+      // line (tapping ALSO chip "24" updates the destination from
+      // the primary 126's headsign to 24's). Falls back to the leg's
+      // primary headsign when the per-line value is missing (legacy
+      // bundles, enriched lines that lacked a window-relevant trip).
+      lineHeadsign: Record<string, string | null>;
     };
 
 function buildRows(
@@ -104,6 +111,11 @@ function buildRows(
   // when the rider taps an alternate.
   lineAgencyByLeg?: Record<string, string>[],
   lineRouteTypeByLeg?: Record<string, number>[],
+  // Per-leg map: route_short_name -> headsign. Drives per-line
+  // destination text in the trip-detail header. Mirrors the agency
+  // / route_type maps' shape; missing entries fall back to the
+  // leg's leg-level headsign.
+  lineHeadsignByLeg?: Record<string, string | null>[],
 ): TimelineRow[] {
   const rows: TimelineRow[] = [];
   rows.push({
@@ -145,6 +157,7 @@ function buildRows(
       );
       const lineAgency = lineAgencyByLeg?.[legIdx] ?? {};
       const lineRouteType = lineRouteTypeByLeg?.[legIdx] ?? {};
+      const lineHeadsign = lineHeadsignByLeg?.[legIdx] ?? {};
       rows.push({
         kind: 'transit',
         line: leg.route_short_name,
@@ -153,6 +166,7 @@ function buildRows(
         route_type: leg.route_type,
         lineAgency,
         lineRouteType,
+        lineHeadsign,
         // For rail-like modes the headsign and route_long_name are
         // both polluted with the long origin<->dest route descriptor.
         // Skip them; the destination is rendered separately from the
@@ -256,6 +270,7 @@ export default function TripScreen() {
     enrichedLinesByLeg: string[][] | undefined;
     lineAgencyByLeg: Record<string, string>[] | undefined;
     lineRouteTypeByLeg: Record<string, number>[] | undefined;
+    lineHeadsignByLeg: Record<string, string | null>[] | undefined;
   }>(() => {
     if (!data) {
       return {
@@ -264,6 +279,7 @@ export default function TripScreen() {
         enrichedLinesByLeg: undefined,
         lineAgencyByLeg: undefined,
         lineRouteTypeByLeg: undefined,
+        lineHeadsignByLeg: undefined,
       };
     }
     try {
@@ -274,6 +290,7 @@ export default function TripScreen() {
             enrichedLinesByLeg?: string[][];
             lineAgencyByLeg?: Record<string, string>[];
             lineRouteTypeByLeg?: Record<string, number>[];
+            lineHeadsignByLeg?: Record<string, string | null>[];
           }
         | Itinerary;
       if (obj && typeof obj === 'object' && 'rep' in obj) {
@@ -283,6 +300,7 @@ export default function TripScreen() {
           enrichedLinesByLeg: obj.enrichedLinesByLeg,
           lineAgencyByLeg: obj.lineAgencyByLeg,
           lineRouteTypeByLeg: obj.lineRouteTypeByLeg,
+          lineHeadsignByLeg: obj.lineHeadsignByLeg,
         };
       }
       return {
@@ -291,6 +309,7 @@ export default function TripScreen() {
         enrichedLinesByLeg: undefined,
         lineAgencyByLeg: undefined,
         lineRouteTypeByLeg: undefined,
+        lineHeadsignByLeg: undefined,
       };
     } catch {
       return {
@@ -299,6 +318,7 @@ export default function TripScreen() {
         enrichedLinesByLeg: undefined,
         lineAgencyByLeg: undefined,
         lineRouteTypeByLeg: undefined,
+        lineHeadsignByLeg: undefined,
       };
     }
   }, [data]);
@@ -328,6 +348,7 @@ export default function TripScreen() {
     parsed.enrichedLinesByLeg,
     parsed.lineAgencyByLeg,
     parsed.lineRouteTypeByLeg,
+    parsed.lineHeadsignByLeg,
   );
   const totalDur = formatDuration(itinerary.duration_seconds);
   const arrival = formatTime(itinerary.end_time);
@@ -677,6 +698,17 @@ function TransitBody({
     row.lineAgency[l] ?? row.agency_id;
   const routeTypeForLine = (l: string) =>
     row.lineRouteType[l] ?? row.route_type;
+  // Per-line headsign lookup. The `in` check distinguishes "we have
+  // a per-line entry but it's null/empty" (don't fall back, the
+  // server told us this line has no in-window headsign) from "we
+  // don't have a per-line entry" (legacy bundle, fall back to the
+  // leg-level headsign so we still render something useful).
+  const headsignForLine = (l: string): string | undefined => {
+    if (l in row.lineHeadsign) {
+      return row.lineHeadsign[l] ?? undefined;
+    }
+    return row.headsign;
+  };
   // Timeline accent + intermediate-stop dot follow the SELECTED line's
   // operator color. When the rider taps an alternate, the dot shifts
   // to that operator too — every visible representation of the
@@ -688,9 +720,16 @@ function TransitBody({
     ? routeTypeForLine(selectedLine)
     : row.route_type;
   const dotColor = transitColor(selectedAgency);
+  // Destination text mirrors the badge: tapping an ALSO chip switches
+  // the headsign too, so "126 → תל אביב יפו" becomes "24 → רמת השרון"
+  // when the rider picks 24. Rail keeps using the alight-stop name
+  // (rail headsigns are the polluted long route_long_name).
+  const selectedHeadsign = selectedLine
+    ? headsignForLine(selectedLine)
+    : row.headsign;
   const headsignText = isRailMode(row.mode)
     ? row.alightStop // for rail, the destination station IS the headsign
-    : parseBusHeadsign(row.headsign);
+    : parseBusHeadsign(selectedHeadsign);
 
   return (
     <View style={styles.transitCard}>

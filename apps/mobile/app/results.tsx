@@ -125,6 +125,12 @@ type AggregatedItinerary = {
   // but the rare mixed-mode-slot edge keeps the field per-line for
   // correctness.
   lineRouteTypeByLeg?: Record<string, number>[];
+  // Per-leg map from route_short_name → server-side trip_headsign
+  // (Phase A of headsign system). Drives trip-detail's destination
+  // text per-line so tapping an ALSO chip switches the destination
+  // alongside the operator color. null when neither MOTIS nor
+  // enrichment surfaced a headsign for the line. Walk legs get {}.
+  lineHeadsignByLeg?: Record<string, string | null>[];
   // Per-leg display truncation count from the server's slot cap. >0
   // means the glyph should render "+N" alongside the visible lines.
   // 0 or undefined → no indicator.
@@ -220,6 +226,7 @@ function cardToAggregated(
   const enrichedLinesByLeg: string[][] = [];
   const lineAgencyByLeg: Record<string, string>[] = [];
   const lineRouteTypeByLeg: Record<string, number>[] = [];
+  const lineHeadsignByLeg: Record<string, string | null>[] = [];
   const truncatedByLeg: number[] = [];
   const augmentedLegs = rep.legs.map((leg) => {
     if (leg.mode.toUpperCase() === 'WALK') {
@@ -229,6 +236,7 @@ function cardToAggregated(
       enrichedLinesByLeg.push([]);
       lineAgencyByLeg.push({});
       lineRouteTypeByLeg.push({});
+      lineHeadsignByLeg.push({});
       truncatedByLeg.push(0);
       return leg;
     }
@@ -243,6 +251,7 @@ function cardToAggregated(
       enrichedLinesByLeg.push([...enrichedSet]);
       lineAgencyByLeg.push({});
       lineRouteTypeByLeg.push({});
+      lineHeadsignByLeg.push({});
       truncatedByLeg.push(0);
       return leg;
     }
@@ -251,21 +260,28 @@ function cardToAggregated(
     lineInfosByLeg.push(slot.lines);
     fullLinesByLeg.push(fullLines);
     enrichedLinesByLeg.push([...enrichedSet]);
-    // Per-line agency / route_type maps for trip-detail ALSO chips.
-    // Server-emitted LineInfo carries agency_id non-empty for every
-    // line (Phase 2's buildLineUnion + enrichment SQL both populate);
-    // empty-string fallback is just defensive and matches the
-    // "unknown agency" grey-fallback behaviour in LineBadge.
+    // Per-line agency / route_type / headsign maps for trip-detail.
+    // Server emits agency_id non-empty per line (Phase 2);
+    // route_type per line (Phase 2); headsign per line (Phase A,
+    // commit 3fe8d70). All three drive trip-detail rendering that
+    // follows the rider's selected line — color, shape, destination.
     const agencyMap: Record<string, string> = {};
     const routeTypeMap: Record<string, number> = {};
+    const headsignMap: Record<string, string | null> = {};
     for (const li of slot.lines) {
       if (li.agency_id) agencyMap[li.route_short_name] = li.agency_id;
       if (typeof li.route_type === 'number') {
         routeTypeMap[li.route_short_name] = li.route_type;
       }
+      // Headsign: include even when null so callers can distinguish
+      // "missing entry" from "explicitly null". Mobile fallback
+      // chain handles both: per-line null → leg primary headsign
+      // → blank.
+      if ('headsign' in li) headsignMap[li.route_short_name] = li.headsign;
     }
     lineAgencyByLeg.push(agencyMap);
     lineRouteTypeByLeg.push(routeTypeMap);
+    lineHeadsignByLeg.push(headsignMap);
     truncatedByLeg.push(slot.truncated_count);
     return { ...leg, alternate_lines: fullLines };
   });
@@ -277,6 +293,7 @@ function cardToAggregated(
     enrichedLinesByLeg,
     lineAgencyByLeg,
     lineRouteTypeByLeg,
+    lineHeadsignByLeg,
     truncatedByLeg,
     score: card.score,
   };
@@ -964,6 +981,11 @@ export default function ResultsScreen() {
                         // agency_id at render time.
                         lineAgencyByLeg: item.lineAgencyByLeg,
                         lineRouteTypeByLeg: item.lineRouteTypeByLeg,
+                        // Per-line headsign so trip-detail destination
+                        // text follows the selectedLine. Same
+                        // fallback pattern as the agency/route_type
+                        // maps.
+                        lineHeadsignByLeg: item.lineHeadsignByLeg,
                       }),
                       fromLabel: params.from.label,
                       toLabel: params.to.label,
