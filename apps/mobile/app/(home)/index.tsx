@@ -42,6 +42,14 @@ const ARRIVALS_PER_LINE = 3;
 // One row per route_short_name, with up to N nearest minute counts.
 type DepartureGroup = {
   line: string;
+  // GTFS agency_id + route_type from the FIRST departure of this line
+  // group — used to pick operator color + badge shape for the row.
+  // All departures in a group share route_short_name; in practice
+  // they share agency_id too (same physical line). When mixed, the
+  // first observation wins; the override editor (Phase 5+) is the
+  // escape hatch for any visible mismatch.
+  agency_id: string | null;
+  route_type: number | null;
   headsign: string | null;
   routeLongName: string | null;
   minutes: number[];
@@ -143,6 +151,8 @@ function groupByLine(deps: UpcomingDeparture[]): DepartureGroup[] {
     if (!group) {
       group = {
         line,
+        agency_id: d.agency_id,
+        route_type: d.route_type,
         headsign: d.trip_headsign,
         routeLongName: d.route_long_name,
         minutes: [],
@@ -587,16 +597,26 @@ function NearbyStop({
   }, [expanded, onSilentRefresh, stop.stop_id]);
 
   // Until we add a /lines endpoint, derive distinct lines for this stop
-  // from whatever departures we've already loaded. Empty before expansion.
+  // from whatever departures we've already loaded. Empty before
+  // expansion. Each entry carries agency_id + route_type for the
+  // operator-colored badge — taken from the first departure observed
+  // for that route_short_name (operator + mode are stable per line).
   const lines = useMemo(() => {
     if (!Array.isArray(departures)) return [];
-    return Array.from(
-      new Set(
-        departures
-          .map((d) => d.route_short_name)
-          .filter((n): n is string => Boolean(n)),
-      ),
-    );
+    const seen = new Map<
+      string,
+      { line: string; agency_id: string | null; route_type: number | null }
+    >();
+    for (const d of departures) {
+      if (!d.route_short_name) continue;
+      if (seen.has(d.route_short_name)) continue;
+      seen.set(d.route_short_name, {
+        line: d.route_short_name,
+        agency_id: d.agency_id,
+        route_type: d.route_type,
+      });
+    }
+    return Array.from(seen.values());
   }, [departures]);
 
   // Rider-visible station number = stop_code from the physical
@@ -629,7 +649,13 @@ function NearbyStop({
         <View style={styles.stopRight}>
           <View style={styles.stopBadges}>
             {lines.slice(0, 3).map((l) => (
-              <LineBadge key={l} id={l} size={20} />
+              <LineBadge
+                key={l.line}
+                route_short_name={l.line}
+                agency_id={l.agency_id ?? undefined}
+                route_type={l.route_type ?? undefined}
+                size={20}
+              />
             ))}
           </View>
           <RotatingChevron expanded={expanded} />
@@ -727,7 +753,12 @@ function DepartureRow({
 
   return (
     <View style={[styles.departureRow, !isLast && styles.departureRowDivider]}>
-      <LineBadge id={group.line} size={22} />
+      <LineBadge
+        route_short_name={group.line}
+        agency_id={group.agency_id ?? undefined}
+        route_type={group.route_type ?? undefined}
+        size={22}
+      />
 
       {/* Destination column. Reserves the same vertical room whether we
           render two stacked lines (city + station) or one centered line. */}

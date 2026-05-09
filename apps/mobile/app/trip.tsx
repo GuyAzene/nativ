@@ -11,16 +11,16 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import Svg, { Circle, Defs, Path, Pattern, Rect } from 'react-native-svg';
 import {
   colors,
-  LINE_COLORS,
   radii,
   spacing,
   typography,
 } from '@/lib/design';
+import { getOperatorBrand } from '@/lib/design/operators';
 import { LineBadge } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
 import { IsraelRailLogo } from '@/components/icons/IsraelRailLogo';
 import { formatDuration, formatTime } from '@/lib/format';
-import type { IntermediateStop, Itinerary } from '@/lib/api';
+import type { IntermediateStop, Itinerary, PlanLeg } from '@/lib/api';
 
 // ─── Row model ───────────────────────────────────────────────────────
 //
@@ -48,6 +48,16 @@ type TimelineRow =
       kind: 'transit';
       line: string | undefined;
       mode: string;
+      // GTFS operator + route_type from the leg (server-enriched in
+      // PlanLeg). Drive operator-color rendering on the leg badge,
+      // ALSO picker, and timeline accent. The ALSO picker uses this
+      // primary leg's agency_id as a best-effort color for alternates
+      // — alternates on the same leg almost always share corridor +
+      // operator. Per-alternate agency_id would require a bigger
+      // server-side enrichment (alternate_lines as full LineInfo
+      // objects); deferred from Phase 4 scope.
+      agency_id?: string;
+      route_type?: number;
       headsign?: string;
       boardStop: string;
       boardTime: string;
@@ -106,6 +116,8 @@ function buildRows(
         kind: 'transit',
         line: leg.route_short_name,
         mode: leg.mode,
+        agency_id: leg.agency_id,
+        route_type: leg.route_type,
         // For rail-like modes the headsign and route_long_name are
         // both polluted with the long origin<->dest route descriptor.
         // Skip them; the destination is rendered separately from the
@@ -132,9 +144,12 @@ function buildRows(
   return rows;
 }
 
-function transitColor(line: string | undefined): string {
-  if (line && LINE_COLORS[line]) return LINE_COLORS[line].color;
-  return colors.accent;
+// Timeline accent / intermediate-stop dot color. Driven by the leg's
+// operator (agency_id) — falls back to the generic accent color for
+// legs without resolved agency (synth legs, sync skew, unknown
+// operators).
+function transitColor(agency_id: string | undefined): string {
+  return getOperatorBrand(agency_id)?.color ?? colors.accent;
 }
 
 function formatDistance(m: number | undefined): string | null {
@@ -147,10 +162,9 @@ function formatDistance(m: number | undefined): string | null {
 // that MOTIS surfaces in its place — values like
 // "הרצליה-הרצליה<->ירושלים/יצחק נבון-ירושלים". Pill-rendering those is
 // what breaks the trip card. A line value is presentable as a badge
-// only if it's in our static palette OR short enough to fit (route
-// numbers are 1–4 digits + an optional letter).
+// only if it's short enough to fit (route numbers are 1-4 digits + an
+// optional letter).
 function isPresentableLine(line: string): boolean {
-  if (LINE_COLORS[line]) return true;
   return line.length <= 6;
 }
 
@@ -166,7 +180,12 @@ function isRailMode(mode: string): boolean {
   );
 }
 
-function modeKind(mode: string): 'bus' | 'rail' | 'lightRail' {
+// Mode-string → glyph kind. Used as the FALLBACK rendering path for
+// transit legs that have no presentable route_short_name (typically
+// rail with the long Hebrew descriptive name MOTIS surfaces). Stays
+// here as the leg-level mode dispatch; LineInfo-driven shape (per
+// route_type) lives in shapeForRouteType inside LineBadge.
+function glyphKindForMode(mode: string): 'bus' | 'rail' | 'lightRail' {
   const m = mode.toUpperCase();
   if (m === 'RAIL' || m === 'REGIONAL_RAIL' || m === 'TRAIN' || m === 'SUBWAY') {
     return 'rail';
@@ -405,7 +424,7 @@ function RouteMiniMap({ rows }: { rows: TimelineRow[] }) {
           const isWalk = seg.kind === 'walk';
           const color = isWalk
             ? colors.textMute
-            : transitColor(seg.line);
+            : transitColor(seg.agency_id);
           return (
             <Path
               key={i}
@@ -455,7 +474,7 @@ function Timeline({ rows }: { rows: TimelineRow[] }) {
 
 function RowView({ row, isLast }: { row: TimelineRow; isLast: boolean }) {
   const color =
-    row.kind === 'transit' ? transitColor(row.line) : colors.textMute;
+    row.kind === 'transit' ? transitColor(row.agency_id) : colors.textMute;
 
   return (
     <View style={styles.timelineRow}>
@@ -566,7 +585,12 @@ function TransitBody({
   const [selectedLine, setSelectedLine] = useState<string | null>(
     initialSelected,
   );
-  const dotColor = transitColor(selectedLine ?? row.line);
+  // Timeline accent + intermediate-stop dot — operator color from the
+  // primary leg's agency_id. ALSO picker (alternates) reuses this same
+  // color since per-alternate agency_id isn't surfaced server-side
+  // today; alternates on a single leg almost always share the same
+  // operator and corridor.
+  const dotColor = transitColor(row.agency_id);
   const headsignText = isRailMode(row.mode)
     ? row.alightStop // for rail, the destination station IS the headsign
     : parseBusHeadsign(row.headsign);
@@ -575,7 +599,12 @@ function TransitBody({
     <View style={styles.transitCard}>
       <View style={styles.transitHeader}>
         {selectedLine ? (
-          <LineBadge id={selectedLine} size={26} />
+          <LineBadge
+            route_short_name={selectedLine}
+            agency_id={row.agency_id}
+            route_type={row.route_type}
+            size={26}
+          />
         ) : (
           <RailModeBadge mode={row.mode} />
         )}
@@ -600,7 +629,12 @@ function TransitBody({
                   pressed && { opacity: 0.7 },
                 ]}
               >
-                <LineBadge id={l} size={20} />
+                <LineBadge
+                  route_short_name={l}
+                  agency_id={row.agency_id}
+                  route_type={row.route_type}
+                  size={20}
+                />
               </Pressable>
             );
           })}
@@ -672,8 +706,12 @@ function formatGtfsHms(hms: string): string {
 // operator branding on transit cards. Tram / light rail and bus
 // fallbacks keep the generic mode icon.
 function RailModeBadge({ mode }: { mode: string }) {
-  const kind = modeKind(mode);
+  const kind = glyphKindForMode(mode);
   if (kind === 'rail') {
+    // White chip with the Israel Railways mark, color from the
+    // operator catalog (agency_id 2). Falls back to the legacy
+    // hardcoded navy if the catalog entry is somehow missing.
+    const railColor = getOperatorBrand('2')?.color ?? '#21236a';
     return (
       <View
         style={[
@@ -681,7 +719,7 @@ function RailModeBadge({ mode }: { mode: string }) {
           { backgroundColor: '#f5f4f2', paddingHorizontal: 6 },
         ]}
       >
-        <IsraelRailLogo width={22} height={11} color="#21236a" />
+        <IsraelRailLogo width={22} height={11} color={railColor} />
       </View>
     );
   }

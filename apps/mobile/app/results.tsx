@@ -17,15 +17,16 @@ import {
   scoreItinerary,
   type Itinerary,
   type PlanCard,
+  type PlanCardLineInfo,
   type PlanLeg,
   type PlanV2Response,
 } from '@/lib/api';
 import { formatDuration, formatTimeRange } from '@/lib/format';
 import { Chevron } from '@/components/Chevron';
-import { LineBadge } from '@/components/LineBadge';
+import { LineBadge, shapeForRouteType } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
 import { IsraelRailLogo } from '@/components/icons/IsraelRailLogo';
-import { LINE_COLORS } from '@/lib/design';
+import { getOperatorBrand } from '@/lib/design/operators';
 
 // Pipeline selection. v2 = boarding-strategy aggregation (server-side
 // rebuild Phases 3-7); v1 = legacy filter chain. Default v2.
@@ -92,6 +93,12 @@ type AggregatedItinerary = {
   // frequency from card.transit_slots[i].lines). The full uncapped
   // union is in fullLinesByLeg (used by trip detail's ALSO picker).
   linesByLeg: string[][];
+  // Parallel per-leg PlanCardLineInfo arrays — same indexing as
+  // linesByLeg. Drives operator-color rendering on the card glyph
+  // (Phase 4 of the operator-color system). Walk legs are [].
+  // Transit legs carry the same LineInfos the server's slot.lines
+  // emitted, with agency_id + route_type populated.
+  lineInfosByLeg: PlanCardLineInfo[][];
   // Per-leg full line union, reconstructed from card.variants[].
   // transit_lines on v2; equal to linesByLeg on v1. Trip detail uses
   // this for the picker so the rider can switch to any line in the
@@ -145,6 +152,7 @@ function cardToAggregated(
         legs: [],
       },
       linesByLeg: [],
+      lineInfosByLeg: [],
       score: card.score,
     };
   }
@@ -178,11 +186,13 @@ function cardToAggregated(
   // the full union.
   let slotIdx = 0;
   const linesByLeg: string[][] = [];
+  const lineInfosByLeg: PlanCardLineInfo[][] = [];
   const fullLinesByLeg: string[][] = [];
   const truncatedByLeg: number[] = [];
   const augmentedLegs = rep.legs.map((leg) => {
     if (leg.mode.toUpperCase() === 'WALK') {
       linesByLeg.push([]);
+      lineInfosByLeg.push([]);
       fullLinesByLeg.push([]);
       truncatedByLeg.push(0);
       return leg;
@@ -192,12 +202,14 @@ function cardToAggregated(
     slotIdx++;
     if (!slot) {
       linesByLeg.push([]);
+      lineInfosByLeg.push([]);
       fullLinesByLeg.push(fullLines);
       truncatedByLeg.push(0);
       return leg;
     }
     const slotLines = slot.lines.map((l) => l.route_short_name);
     linesByLeg.push(slotLines);
+    lineInfosByLeg.push(slot.lines);
     fullLinesByLeg.push(fullLines);
     truncatedByLeg.push(slot.truncated_count);
     return { ...leg, alternate_lines: fullLines };
@@ -205,6 +217,7 @@ function cardToAggregated(
   return {
     representative: { ...rep, legs: augmentedLegs },
     linesByLeg,
+    lineInfosByLeg,
     fullLinesByLeg,
     truncatedByLeg,
     score: card.score,
@@ -330,7 +343,15 @@ function mergeAggregatedPair(
     for (const l of loser.linesByLeg[i] ?? []) set.add(l);
     return Array.from(set);
   });
-  return { representative: winner.representative, linesByLeg: newLBL };
+  // v1 path: lineInfosByLeg isn't available (v1 uses raw legs without
+  // slot.lines metadata). Pass empty arrays so the glyph falls back to
+  // grey — mirrors the v1 behaviour of "first-known-color or grey"
+  // for the emergency-rollback path.
+  return {
+    representative: winner.representative,
+    linesByLeg: newLBL,
+    lineInfosByLeg: newLBL.map(() => []),
+  };
 }
 
 function mergeAdjacentStopDuplicates(
@@ -391,6 +412,9 @@ function aggregate(
       groups.set(sig, {
         representative: it,
         linesByLeg: it.legs.map(legAllLines),
+        // v1 path: no slot.lines available. lineInfosByLeg stays empty;
+        // LegGlyph falls back to grey (matches v1's prior behavior).
+        lineInfosByLeg: it.legs.map(() => []),
       });
       continue;
     }
@@ -1014,6 +1038,7 @@ function ItineraryCard({
       <LegStrip
         legs={itinerary.legs}
         linesByLeg={item.linesByLeg}
+        lineInfosByLeg={item.lineInfosByLeg}
         truncatedByLeg={item.truncatedByLeg}
       />
     </Pressable>
@@ -1025,10 +1050,12 @@ function ItineraryCard({
 function LegStrip({
   legs,
   linesByLeg,
+  lineInfosByLeg,
   truncatedByLeg,
 }: {
   legs: PlanLeg[];
   linesByLeg: string[][];
+  lineInfosByLeg: PlanCardLineInfo[][];
   truncatedByLeg?: number[];
 }) {
   return (
@@ -1038,6 +1065,7 @@ function LegStrip({
           <LegGlyph
             leg={leg}
             lines={linesByLeg[i] ?? []}
+            lineInfos={lineInfosByLeg[i] ?? []}
             truncatedCount={truncatedByLeg?.[i] ?? 0}
           />
           {i < legs.length - 1 && <Text style={styles.legSeparator}>›</Text>}
@@ -1050,14 +1078,18 @@ function LegStrip({
 // MoT rail routes have empty route_short_name and a long route_long_name
 // like "Herzliya-Herzliya<->Jerusalem/Yitzhak Navon-Jerusalem", which
 // MOTIS surfaces as the routeShortName. A line "name" is presentable
-// only if it's in our static palette OR short enough to fit a pill
-// (route numbers are 1-4 digits + optional letter).
+// only if it's short enough to fit a pill (route numbers are 1-4
+// digits + optional letter).
 function isPresentableLine(line: string): boolean {
-  if (LINE_COLORS[line]) return true;
   return line.length <= 6;
 }
 
-function modeKind(mode: string): 'bus' | 'rail' | 'lightRail' {
+// Mode-string → glyph kind. Used as the FALLBACK rendering path for
+// transit legs that have no presentable route_short_name (typically
+// rail with the long Hebrew descriptive name MOTIS surfaces). Stays
+// here as the leg-level mode dispatch; LineInfo-driven shape (per
+// route_type) lives in shapeForRouteType inside LineBadge.
+function glyphKindForMode(mode: string): 'bus' | 'rail' | 'lightRail' {
   const m = mode.toUpperCase();
   if (m === 'RAIL' || m === 'REGIONAL_RAIL' || m === 'TRAIN' || m === 'SUBWAY') {
     return 'rail';
@@ -1069,10 +1101,12 @@ function modeKind(mode: string): 'bus' | 'rail' | 'lightRail' {
 function LegGlyph({
   leg,
   lines,
+  lineInfos,
   truncatedCount = 0,
 }: {
   leg: PlanLeg;
   lines: string[];
+  lineInfos: PlanCardLineInfo[];
   truncatedCount?: number;
 }) {
   const mode = leg.mode.toUpperCase();
@@ -1086,25 +1120,49 @@ function LegGlyph({
   }
 
   const presentable = lines.filter(isPresentableLine);
-  // Single-line glyph + truncation: still render multi-badge so the
+  // Build short_name → LineInfo map for the presentable subset, so the
+  // single-line badge can pull agency_id + route_type even when the
+  // displayed line index doesn't directly match the lineInfos index.
+  const presentableInfos = presentable
+    .map((sn) => lineInfos.find((li) => li.route_short_name === sn))
+    .filter((li): li is PlanCardLineInfo => li != null);
+
+  // Single-line glyph + no truncation: render the operator-colored badge
+  // directly. truncatedCount > 0 routes through MultiLineBadge so the
   // "+N" indicator has somewhere to live.
   if (presentable.length === 1 && truncatedCount === 0) {
-    return <LineBadge id={presentable[0]} size={22} />;
+    const info = presentableInfos[0];
+    return (
+      <LineBadge
+        route_short_name={presentable[0]}
+        agency_id={info?.agency_id ?? leg.agency_id}
+        route_type={info?.route_type ?? leg.route_type}
+        size={22}
+      />
+    );
   }
   if (presentable.length >= 1) {
     return (
-      <MultiLineBadge lines={presentable} truncatedCount={truncatedCount} />
+      <MultiLineBadge
+        lines={presentable}
+        lineInfos={presentableInfos}
+        truncatedCount={truncatedCount}
+      />
     );
   }
 
   // No usable line label — render the mode glyph. For heavy rail use
   // the operator's mark on a white chip (matches the Trip Detail
   // RailModeBadge); tram/light-rail and bus keep the generic icon.
-  const kind = modeKind(mode);
+  const kind = glyphKindForMode(mode);
   if (kind === 'rail') {
     return (
       <View style={[styles.railGlyph]}>
-        <IsraelRailLogo width={20} height={10} color="#21236a" />
+        <IsraelRailLogo
+          width={20}
+          height={10}
+          color={getOperatorBrand('2')?.color ?? '#21236a'}
+        />
       </View>
     );
   }
@@ -1116,17 +1174,42 @@ function LegGlyph({
   );
 }
 
+// Multi-line slot rendering — operator-color rules:
+//   - All LineInfos share one agency_id → use that operator's color.
+//   - LineInfos span multiple agencies → grey (preserves "unclear
+//     which operator" semantics).
+//   - Any LineInfo missing agency_id → grey (fail-safe).
+//   - lineInfos empty (v1 path or shape mismatch) → grey.
+// The shape (rail-pill vs bus-rect) follows the dominant route_type
+// in the slot via shapeForRouteType. Mixed route_types are rare in
+// practice (a slot is one transit-leg position, riders board one mode
+// at a time); when they do happen, we use the first LineInfo's
+// route_type.
+const MULTI_GREY_BG = '#6b7280';
+const MULTI_GREY_TEXT = '#0a0a0a';
+
 function MultiLineBadge({
   lines,
+  lineInfos,
   truncatedCount = 0,
 }: {
   lines: string[];
+  lineInfos: PlanCardLineInfo[];
   truncatedCount?: number;
 }) {
-  // Use the first known line's color for the combined pill; default to
-  // the gray fallback if none of the lines are in our static palette.
-  const firstKnown = lines.find((l) => LINE_COLORS[l]);
-  const bg = firstKnown ? LINE_COLORS[firstKnown].color : '#6b7280';
+  // Same-agency check: all LineInfos must have the same non-empty
+  // agency_id. If any is missing or differs, fall through to grey.
+  const agencyIds = new Set(lineInfos.map((li) => li.agency_id).filter(Boolean));
+  const allSameAgency =
+    lineInfos.length > 0 &&
+    lineInfos.length === lines.length &&
+    agencyIds.size === 1;
+  const brand = allSameAgency
+    ? getOperatorBrand(Array.from(agencyIds)[0])
+    : null;
+  const bg = brand?.color ?? MULTI_GREY_BG;
+  const textColor = brand?.text_color ?? MULTI_GREY_TEXT;
+
   // truncatedCount > 0 means the server's slot cap dropped this many
   // lower-frequency lines from display. Render "+N" so the rider knows
   // the card aggregates more options than the glyph shows; trip detail
@@ -1135,9 +1218,21 @@ function MultiLineBadge({
     truncatedCount > 0
       ? `${lines.join('/')}+${truncatedCount}`
       : lines.join('/');
+  // Shape from the dominant route_type (first LineInfo with one).
+  const dominantRouteType = lineInfos.find((li) => li.route_type != null)
+    ?.route_type;
+  const isRail = shapeForRouteType(dominantRouteType) === 'rail';
   return (
-    <View style={[styles.multiBadge, { backgroundColor: bg }]}>
-      <Text style={styles.multiBadgeText}>{label}</Text>
+    <View
+      style={[
+        styles.multiBadge,
+        {
+          backgroundColor: bg,
+          borderRadius: isRail ? 999 : styles.multiBadge.borderRadius ?? 6,
+        },
+      ]}
+    >
+      <Text style={[styles.multiBadgeText, { color: textColor }]}>{label}</Text>
     </View>
   );
 }

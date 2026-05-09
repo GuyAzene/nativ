@@ -199,6 +199,13 @@ export type PlanLeg = {
   route_short_name?: string;
   route_long_name?: string;
   headsign?: string;
+  // GTFS agency_id and route_type, server-enriched alongside route_id.
+  // Drive operator-color rendering on trip detail badges + timeline
+  // accent. Optional for parity with route_short_name — both come from
+  // the same routes-table join and the API surfaces nulls in edge
+  // cases (synth legs, deferred trip resolution).
+  agency_id?: string;
+  route_type?: number;
   // Every line that physically serves the same (from_stop → to_stop) hop
   // on the trip's date — server-enriched. MOTIS picked one, but the
   // others are interchangeable alternatives the user could take.
@@ -244,6 +251,13 @@ export type PlanCardLineInfo = {
   // Combined headway across this line's route_ids via 1/sum(1/h_i).
   // null when no route_id has data.
   headway_seconds: number | null;
+  // GTFS operator + route_type. Phase 2 of operator-color system.
+  // Drive operator-color rendering on routes-page card slot badges.
+  agency_id: string;
+  route_type: number;
+  // Diagnostic-only marker: "enriched" when the line was added by the
+  // post-aggregate Postgres enrichment pass (server-side enrich.ts).
+  source?: 'enriched';
 };
 
 export type PlanCardSlot = {
