@@ -716,39 +716,20 @@ function TransitBody({
           <Text style={styles.alternatesLabel}>Also</Text>
           {allLines.map((l) => {
             const isSelected = l === selectedLine;
-            // Enriched lines (server-added from Postgres, not from
-            // any actual MOTIS variant) are non-tappable: they
-            // indicate "this line also operates this corridor" but
-            // have no specific upcoming variant for the rider to
-            // navigate to. Render the same LineBadge so the visual
-            // style stays consistent — only the interactivity
-            // changes. The primary leg's route_short_name is never
-            // enriched (it's the actual leg's line), so this never
-            // strands the rider with a non-tappable selected state.
-            const isEnriched = row.enrichedAlternates.has(l);
+            // All chips are tappable. Tapping just calls
+            // setSelectedLine — no navigation, no MOTIS-variant
+            // dependency. Enriched lines (slot.lines[i].source ===
+            // 'enriched') are still tracked via row.enrichedAlternates
+            // for future use (e.g. a "+next departure HH:MM" hint
+            // would differentiate enriched from MOTIS lines), but
+            // the data flag is preserved without gating
+            // interactivity.
+            //
             // Per-line operator color: each chip carries its own
             // agency_id from slot.lines (Phase 2 server data). Fixes
             // the Phase 4 compromise where every chip inherited the
             // primary leg's agency, miscoloring Dan lines (25, 125)
             // on Metropoline-primary cards (24, 126) and vice versa.
-            const badge = (
-              <LineBadge
-                route_short_name={l}
-                agency_id={agencyForLine(l)}
-                route_type={routeTypeForLine(l)}
-                size={20}
-              />
-            );
-            if (isEnriched) {
-              return (
-                <View
-                  key={l}
-                  style={styles.alternateChip}
-                >
-                  {badge}
-                </View>
-              );
-            }
             return (
               <Pressable
                 key={l}
@@ -759,7 +740,12 @@ function TransitBody({
                   pressed && { opacity: 0.7 },
                 ]}
               >
-                {badge}
+                <LineBadge
+                  route_short_name={l}
+                  agency_id={agencyForLine(l)}
+                  route_type={routeTypeForLine(l)}
+                  size={20}
+                />
               </Pressable>
             );
           })}
