@@ -37,6 +37,11 @@ export type UpcomingDeparture = {
   route_short_name: string | null;
   route_long_name: string | null;
   route_type: number | null;
+  // GTFS agency_id of the operating agency. Drives operator-color
+  // rendering on home screen badges (Phase 4 of operator-color system).
+  // Nullable for parity with route_short_name — both come from the
+  // same routes-table join and the API may surface nulls in edge cases.
+  agency_id: string | null;
   trip_headsign: string | null;
   direction_id: number | null;
 };

@@ -124,6 +124,7 @@ app.get("/:id/upcoming", async (c) => {
       r.route_short_name,
       r.route_long_name,
       r.route_type,
+      r.agency_id,
       t.trip_headsign,
       t.direction_id
     FROM stop_times st
