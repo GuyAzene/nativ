@@ -45,44 +45,52 @@ const state: State = {
 // StopMonitoring query, cached briefly so repeated views of the same
 // stop don't hammer the SIRI endpoint. trip_id -> predicted epoch sec.
 const DEP_CACHE_MS = 15000;
-const depCache = new Map<
-  string,
-  { at: number; predictions: Record<string, number> }
->();
+interface StopBoard {
+  /** trip_id -> predicted arrival epoch sec, for GPS-tracked (live) buses. */
+  predictions: Record<string, number>;
+  /**
+   * trip_id -> operator schedule epoch sec, for buses NOT yet tracked. The
+   * MoT GTFS we import nightly disagrees with the operator's live SIRI
+   * schedule (AimedArrivalTime) by a few minutes for the same physical run,
+   * and the reference board follows SIRI. Non-live visits always have
+   * Expected == Aimed (verified: zero delay), so the ETA on a non-live row
+   * IS a clean schedule. The API overlays this onto grey rows (they stay
+   * grey) and falls back to our GTFS time for trips SIRI doesn't list.
+   */
+  scheduled: Record<string, number>;
+}
+const depCache = new Map<string, { at: number; board: StopBoard }>();
 
-async function stopPredictions(
-  stopCode: string,
-): Promise<Record<string, number>> {
+async function stopBoard(stopCode: string): Promise<StopBoard> {
   const cached = depCache.get(stopCode);
   if (cached && Date.now() - cached.at < DEP_CACHE_MS) {
-    return cached.predictions;
+    return cached.board;
   }
   const visits = await fetchStopDepartures(BASE_URL!, KEY!, stopCode);
 
-  // The feed can return the same trip as several visits (a fresh GPS row
-  // plus a stale schedule copy with an older RecordedAtTime). Keep, per
-  // trip, the FRESHEST live visit — not whichever happened to come last in
-  // array order — so a stale duplicate can't throw the predicted time off.
-  const best = new Map<string, { eta: number; recordedMs: number }>();
+  // The feed can return the same trip as several visits (a fresh row plus a
+  // stale copy with an older RecordedAtTime). Keep, per trip, the FRESHEST
+  // visit in its bucket — not whichever came last in array order — so a
+  // stale duplicate can't throw the time off.
+  const live = new Map<string, { eta: number; recordedMs: number }>();
+  const sched = new Map<string, { eta: number; recordedMs: number }>();
   for (const v of visits) {
-    // Only emit predictions for visits backed by a live tracked vehicle.
-    // Schedule-only visits carry an ETA too, but it equals the timetable
-    // (zero delay), so the API must leave those rows scheduled (grey).
-    if (!v.live) continue;
     const tripId = reconstructTripId(v.datedRef, v.dataFrameRef);
     if (!tripId || !v.etaIso) continue;
     const ms = Date.parse(v.etaIso);
     if (!Number.isFinite(ms)) continue;
     const recordedMs = v.recordedAt ? Date.parse(v.recordedAt) : 0;
-    const prev = best.get(tripId);
+    const bucket = v.live ? live : sched;
+    const prev = bucket.get(tripId);
     if (!prev || recordedMs > prev.recordedMs) {
-      best.set(tripId, { eta: Math.floor(ms / 1000), recordedMs });
+      bucket.set(tripId, { eta: Math.floor(ms / 1000), recordedMs });
     }
   }
-  const predictions: Record<string, number> = {};
-  for (const [tripId, { eta }] of best) predictions[tripId] = eta;
-  depCache.set(stopCode, { at: Date.now(), predictions });
-  return predictions;
+  const board: StopBoard = { predictions: {}, scheduled: {} };
+  for (const [tripId, { eta }] of live) board.predictions[tripId] = eta;
+  for (const [tripId, { eta }] of sched) board.scheduled[tripId] = eta;
+  depCache.set(stopCode, { at: Date.now(), board });
+  return board;
 }
 
 function emptyFeed(): Uint8Array {
@@ -194,13 +202,14 @@ Bun.serve({
         return Response.json({ error: "stop_code required" }, { status: 400 });
       }
       try {
-        const predictions = await stopPredictions(stopCode);
-        return Response.json({ stop_code: stopCode, predictions });
+        const board = await stopBoard(stopCode);
+        return Response.json({ stop_code: stopCode, ...board });
       } catch (err) {
         return Response.json(
           {
             stop_code: stopCode,
             predictions: {},
+            scheduled: {},
             error: err instanceof Error ? err.message : String(err),
           },
           { status: 502 },

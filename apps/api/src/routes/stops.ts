@@ -189,6 +189,7 @@ app.get("/:id/upcoming", async (c) => {
   // isn't configured or the call fails, we ship the static schedule.
   let realtime = false;
   let predictions: Record<string, number> = {};
+  let scheduled: Record<string, number> = {};
   if (SIRI_BRIDGE_URL && departures.length > 0) {
     try {
       const codeRows = await sql`
@@ -203,8 +204,10 @@ app.get("/:id/upcoming", async (c) => {
         if (res.ok) {
           const body = (await res.json()) as {
             predictions?: Record<string, number>;
+            scheduled?: Record<string, number>;
           };
           predictions = body.predictions ?? {};
+          scheduled = body.scheduled ?? {};
         }
       }
     } catch (err) {
@@ -213,23 +216,48 @@ app.get("/:id/upcoming", async (c) => {
   }
 
   const nowEpoch = Math.floor(Date.now() / 1000);
+  // Render an epoch back to a "HH:MM:SS" Asia/Jerusalem clock string, the
+  // same shape as GTFS departure_time, so the SIRI-corrected schedule slots
+  // into the existing field with no client change.
+  const localHms = (epochSec: number): string =>
+    new Date(epochSec * 1000).toLocaleTimeString("en-GB", {
+      timeZone: "Asia/Jerusalem",
+      hour12: false,
+    });
+
   const enriched = (departures as Array<Record<string, unknown>>)
     .map((d) => {
+      const tripId = d.trip_id as string;
       const scheduledEpoch = Number(d.scheduled_epoch);
-      const eta = predictions[d.trip_id as string];
-      if (eta == null) {
-        return { row: { ...d, realtime: false }, eff: scheduledEpoch };
+      const eta = predictions[tripId];
+      if (eta != null) {
+        realtime = true;
+        return {
+          row: {
+            ...d,
+            realtime: true,
+            // Live predicted arrival at this stop, ISO 8601 UTC.
+            predicted_arrival_time: new Date(eta * 1000).toISOString(),
+          },
+          eff: eta,
+        };
       }
-      realtime = true;
-      return {
-        row: {
-          ...d,
-          realtime: true,
-          // Live predicted arrival at this stop, ISO 8601 UTC.
-          predicted_arrival_time: new Date(eta * 1000).toISOString(),
-        },
-        eff: eta,
-      };
+      // Not live. If SIRI carries the operator schedule for this trip, show
+      // and sort by THAT (matches the reference board); the row stays grey.
+      const siriSched = scheduled[tripId];
+      if (siriSched != null) {
+        return {
+          row: {
+            ...d,
+            realtime: false,
+            departure_time: localHms(siriSched),
+            schedule_source: "siri",
+          },
+          eff: siriSched,
+        };
+      }
+      // SIRI silent on this trip: keep our GTFS schedule.
+      return { row: { ...d, realtime: false }, eff: scheduledEpoch };
     })
     // Live rows: keep if arriving now or later (60s grace for "arriving").
     // Non-live rows: strictly future, so the grace window only resurfaces
@@ -237,7 +265,7 @@ app.get("/:id/upcoming", async (c) => {
     .filter(({ row, eff }) =>
       row.realtime ? eff >= nowEpoch - 60 : eff >= nowEpoch,
     )
-    // One time axis: predicted for live, scheduled otherwise.
+    // One time axis: predicted for live, SIRI-or-GTFS schedule otherwise.
     .sort((a, b) => a.eff - b.eff)
     .slice(0, limit)
     .map(({ row }) => {
