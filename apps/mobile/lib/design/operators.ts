@@ -4,7 +4,7 @@
 // 4 wires LineBadge and the other 5 rendering surfaces (results.tsx,
 // trip.tsx, (home)/index.tsx) to call getOperatorBrand and apply the
 // returned color. Phase 5 will add a per-device override editor that
-// lets Guy tune values live without redeploying.
+// lets the developer tune values live without redeploying.
 //
 // The catalog covers all 37 agencies in the MoT GTFS feed. Entries
 // without a researched brand color are NOT included; their names are

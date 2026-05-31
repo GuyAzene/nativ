@@ -80,7 +80,7 @@ fi
 
 # Zip at the root (GTFS requires the .txt files at the archive root).
 # Prefer `zip`; fall back to python3's zipfile so the script works on
-# hosts without the zip CLI (e.g. guy-cloud).
+# hosts without the zip CLI.
 rm -f "$ZIP_PATH"
 if command -v zip >/dev/null 2>&1; then
   ( cd "$OUT_DIR" && zip -q -r "$ZIP_PATH" ./*.txt )

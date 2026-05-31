@@ -6,23 +6,25 @@ context needed to be useful immediately. Read it fully before making changes.
 ## What this is
 
 A Moovit competitor for Israel: cleaner UI, no ads, faster, better routing. Built around
-Israel's national GTFS feed published by the Ministry of Transport. Solo developer
-project (Guy), still in early infrastructure phase.
+Israel's national GTFS feed published by the Ministry of Transport. A solo-developer
+project, still in early infrastructure phase.
 
 ## Current status
 
 **Phase 1 — DONE.** Postgres + PostGIS database with the full GTFS feed (~12M
-stop_times rows) running both locally on Mac and on guy-cloud (the production
-server). Nightly cron refreshes the data. All scripts are path-portable across
+stop_times rows) running locally, and optionally on a separate deploy host.
+Nightly cron refreshes the data. All scripts are path-portable across
 macOS and Linux.
 
-**Phase 2 — DONE.** MOTIS routing engine running on both Mac and guy-cloud.
+**Phase 2 — DONE.** MOTIS routing engine running the same way (local, plus an
+optional deploy host).
 Single idempotent setup script brings the engine up from any state. Routing
 queries return real itineraries with realistic walking transfers and Hebrew
 stop names preserved end-to-end. ~60-150ms per query.
 
-**Phase 3 — IN PROGRESS.** TypeScript API (Bun + Hono + Zod) deployed on both
-Mac and guy-cloud, reachable on guy-cloud via Tailscale at `http://guy-cloud:3000`.
+**Phase 3 — IN PROGRESS.** TypeScript API (Bun + Hono + Zod) running locally and
+(optionally) on the deploy host, reachable there over a private network at
+`http://deploy-host:3000`.
 Five endpoints (`/health`, `/stops`, `/stops/:id`, `/stops/:id/upcoming`,
 `POST /plan`) backed by Postgres + MOTIS. `POST /plan` carries an OTP2-shaped
 result-list curation chain (synthesizers + StrictDominanceFilter +
@@ -50,12 +52,14 @@ nativ/  (this repo)
 All three services share an external Docker network `nativ-network` so they
 talk by service name (`postgres`, `motis`, `api`) rather than via the host.
 
-Two environments, identical software, different roles:
+The stack runs entirely on one machine. A separate deploy host is optional;
+when used, it runs identical software in a different role:
 
-- **Mac** (`~/Developer/nativ/`) — dev environment, disposable, free to break
-- **guy-cloud** (`~/nativ/`) — production, treat as real prod, deploy via git pull only
+- **local** — dev environment, disposable, free to break
+- **deploy-host** (optional) — production, treat as real prod, deploy via git pull only
 
-Code flows Mac → GitHub → guy-cloud. Never edit files directly on guy-cloud.
+When a deploy host is used, code flows local → GitHub → deploy-host; never edit
+files directly on the deploy host.
 
 ## Tech stack (committed)
 
@@ -67,12 +71,13 @@ Code flows Mac → GitHub → guy-cloud. Never edit files directly on guy-cloud.
 - **User data**: Convex (managed cloud, separate from GTFS data)
 - **Mobile**: Expo + React Native
 - **Maps**: Google Maps SDK (mobile SDK is free unlimited; Places API used sparingly with caching)
-- **Auth**: Better Auth (Guy has prior experience from Pourlog/HopSession projects)
-- **Hosting**: guy-cloud is Oracle Cloud A1 (24GB ARM64), running Docker
+- **Auth**: Better Auth
+- **Hosting**: Docker on any ARM64 (or x86) host; the reference deploy host is a
+  24 GB ARM64 cloud VM
 
 ## Key infrastructure decisions made
 
-- **Native ARM only.** Both Mac (M4 Pro) and guy-cloud (A1) are ARM64.
+- **Native ARM (and x86).** The reference machines are both ARM64.
   We extended the official `postgres` image with apt-installed PostGIS instead of
   using `postgis/postgis` because that image has no native ARM build (issue #216
   open since 2020). The Dockerfile at `infra/postgres/Dockerfile` is the canonical
@@ -82,22 +87,23 @@ Code flows Mac → GitHub → guy-cloud. Never edit files directly on guy-cloud.
   on disk, owned by container uid 999. Gitignored.
 
 - **`.env` per machine, never committed.** `.env.example` is the template that IS
-  committed. `.env` files hold only NON-secret per-machine config now
-  (`PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`, `API_HOST_BIND`, `MOTIS_UID/GID`).
+  committed. `.env` files hold per-machine config (`PGHOST`/`PGPORT`/`PGDATABASE`/
+  `PGUSER`, `API_HOST_BIND`, `MOTIS_UID/GID`) and, by default, the DB password.
 
-- **Infisical is the source of truth for secrets.** All real secrets live in the
-  Infisical cloud project (`dev` env = Mac, `prod` env = guy-cloud), never in
-  `.env` or git. Three secrets today: `POSTGRES_PASSWORD` (the DB password) and
-  `MOT_SIRI_BASE_URL` / `MOT_SIRI_KEY` (the MoT SIRI realtime creds). Services
-  that need a secret are launched via `infra/siri/infisical-run.sh`, which
-  authenticates a per-machine Infisical machine identity (creds in a gitignored
-  `infra/siri/.infisical-auth.env`, NEVER read by the assistant) and injects the
-  secrets into the process env. The Makefile's `up`/`restart`/`api-deploy` wrap
-  the postgres + api compose commands with it so `POSTGRES_PASSWORD` comes from
-  Infisical. Postgres passwords are still per-machine: each Infisical env must
-  hold that machine's actual DB password (a mismatch shows as
-  `password authentication failed for user "nativ"`). Caveat: starting the
-  containers now requires the machine-identity auth file on that box.
+- **Secrets: `.env` by default, optional secret manager.** Out of the box the
+  one project secret (the DB password) lives in the per-machine `.env`. The stack
+  is secret-manager-agnostic: `infra/secrets-run.sh` is a no-op pass-through
+  unless a secret manager is configured, and the Makefile's `up`/`restart`/
+  `api-deploy` route through it. `db.ts` reads `POSTGRES_PASSWORD` (falling back
+  to `PGPASSWORD`). This repo's reference setup uses **Infisical** as an optional
+  manager: install the `infisical` CLI and create `infra/.infisical-auth.env`
+  (gitignored; machine-identity `INFISICAL_CLIENT_ID`/`SECRET`/`PROJECT_ID`, plus
+  `INFISICAL_ENV`), and `secrets-run.sh` injects from the Infisical project
+  instead of `.env`. When using Infisical, each env must hold that machine's
+  actual DB password (a mismatch shows as
+  `password authentication failed for user "nativ"`). The SIRI realtime creds
+  (`MOT_SIRI_BASE_URL`/`MOT_SIRI_KEY`) are handled the same optional way.
+  Never read a `.infisical-auth.env` or `*.env.bak` — they hold real credentials.
 
 - **Project-level compose name.** `docker-compose.yml` declares `name: nativ-postgres`
   explicitly so the project name doesn't depend on what folder docker compose is
@@ -108,7 +114,7 @@ Code flows Mac → GitHub → guy-cloud. Never edit files directly on guy-cloud.
 
 ## Conventions
 
-- **No em dashes in user-facing text.** Guy hates em dashes (they read AI-generated).
+- **No em dashes in user-facing text.** They read AI-generated.
   Use commas, periods, or parentheses instead.
 - **Hebrew preserved verbatim.** Stop names, route names, etc. stay in Hebrew unless
   there's a translation table to use.
@@ -144,7 +150,7 @@ in the comment block above `SCORE_WEIGHTS` in `lib/api.ts`.
 Every SQL shape change or filter addition follows this protocol. Skipping
 caused a 36s p50 blowout once; the protocol is now codified.
 
-1. Local deploy first (`make api-deploy` on Mac, never on guy-cloud directly).
+1. Local deploy first (`make api-deploy` locally, never on the deploy host directly).
 2. Run all three reference ODs through `/plan` with `time = 2026-05-05T09:00:00.000Z`
    (Tue 12:00 IDT):
    - **OD1**: from `(32.142688, 34.836188)` to `(32.014688, 34.774563)` —
@@ -156,8 +162,8 @@ caused a 36s p50 blowout once; the protocol is now codified.
      TLV center → north (~3.5km). Exercises walk-baseline filter and
      direct-vs-transfer filter.
 3. Post visible 7 (or fewer) and p50 timing for each OD in chat.
-4. Hard mobile timeout is 10s; budget p50 < 5s on guy-cloud, p95 < 8s.
-5. No guy-cloud deploy until explicit approval after the chat post.
+4. Hard mobile timeout is 10s; budget p50 < 5s on deploy-host, p95 < 8s.
+5. No deploy-host deploy until explicit approval after the chat post.
 
 `docs/RUNBOOK.md` has the curl commands and aggregation script.
 
@@ -265,7 +271,7 @@ unrelated routes share short_name "32" across 11 agencies).
 - `docker-compose.yml` — runs the image built from `apps/api/`, joins the
   external `nativ-network`, exposes the port via
   `${API_HOST_BIND:-127.0.0.1}:3000:3000` (Mac stays loopback,
-  guy-cloud sets `API_HOST_BIND=0.0.0.0` so Tailscale clients can reach it)
+  deploy-host sets `API_HOST_BIND=0.0.0.0` so a private network clients can reach it)
 - `.env` — gitignored, per-machine. Holds `API_HOST_BIND` and the discrete
   `PG*` vars passed into the container
 - `.gitignore` — excludes `.env`
@@ -286,16 +292,16 @@ These get added when their consumer arrives.
 
 ## Refresh pipeline
 
-`infra/postgres/refresh.sh` runs on guy-cloud nightly via cron (23:30 Israel
+`infra/postgres/refresh.sh` runs on deploy-host nightly via cron (23:30 Israel
 time). On success it CHAINS into `infra/motis/refresh.sh` so the MOTIS
 routing index is rebuilt against the same GTFS feed in one atomic
-sequence. Manual runs anywhere. Postgres takes ~90s on M4 Pro and ~3min
-on A1; MOTIS refresh takes ~30s on M4 Pro and ~78s on A1.
+sequence. Manual runs anywhere. Postgres takes ~90s on a laptop and ~3min
+on a small ARM server; MOTIS refresh takes ~30s on a laptop and ~78s on a small ARM server.
 
-Crontab on guy-cloud (single entry — chaining moved to refresh.sh
+Crontab on deploy-host (single entry — chaining moved to refresh.sh
 itself, so there is no longer a separate motis cron):
 ```
-30 23 * * * /home/guy/nativ/infra/postgres/refresh.sh >> /home/guy/nativ/infra/postgres/refresh-cron.log 2>&1
+30 23 * * * /path/to/nativ/infra/postgres/refresh.sh >> /path/to/nativ/infra/postgres/refresh-cron.log 2>&1
 ```
 
 Why chained, not two crons: the original 15-minute gap between separate
@@ -318,7 +324,7 @@ validity window expired in the static index.
 - Don't suggest user-friendly ORMs (Prisma, Drizzle) for Phase 2-3. Hand-written
   SQL is fine at this scale and matches our "no premature abstraction" stance.
 - Don't suggest Nx for the monorepo. We chose pnpm workspaces.
-- Don't introduce new infrastructure components without checking with Guy first.
+- Don't introduce new infrastructure components without checking with the maintainer first.
 - Don't directly edit `pgdata/` or anything inside it. Postgres owns those files.
 - Don't commit `.env`, `data/`, `pgdata/`, or `*.log`.
 - Don't suggest editing `infra/motis/data/config.yml` directly on running systems.
@@ -333,10 +339,10 @@ validity window expired in the static index.
   Infisical secret name) and falls back to `PGPASSWORD`.
 - Don't put real secrets in `.env` files or commit them. Infisical is the source
   of truth (see "Infisical is the source of truth for secrets" above). To run a
-  service that needs a secret, wrap the command in `infra/siri/infisical-run.sh`
+  service that needs a secret, wrap the command in `infra/secrets-run.sh`
   (the Makefile already does for postgres + api). Never `cat`/`read` an
   `infra/siri/.infisical-auth.env` or `*.env.bak` — they hold real credentials.
-- Don't put new services on host port 3000 on guy-cloud. It's reserved for
+- Don't put new services on host port 3000 on deploy-host. It's reserved for
   `nativ-api`. (Open WebUI lost a fight here.)
 - Don't re-investigate OTP2's `filterItinerariesWithSameFirstOrLastTrip`
   (a.k.a. SameTripFirstOrLastFilter). It was ported, verified locally,
@@ -353,7 +359,7 @@ validity window expired in the static index.
 ## How to operate
 
 Day-to-day operations go through the root `Makefile`. Same targets work on
-Mac and guy-cloud since the infra paths are identical:
+Mac and deploy-host since the infra paths are identical:
 
 - `make status` — show all running nativ containers
 - `make logs` — tail logs from all services
@@ -368,11 +374,11 @@ Mac and guy-cloud since the infra paths are identical:
 Other:
 - Read `infra/postgres/refresh.log` / `infra/motis/refresh.log` /
   `apps/api/` container logs if anything fails.
-- For changes to take effect on guy-cloud: `ssh guy-cloud "cd ~/nativ && git pull"`,
+- For changes to take effect on deploy-host: `ssh deploy-host "cd /path/to/nativ && git pull"`,
   then the relevant `make` target (`api-deploy` for API code, `db-refresh` for
   schema/import changes, etc.).
 - MOTIS API health check:
   `curl -s 'http://localhost:8080/api/v1/geocode?text=Tel%20Aviv'`
 - TS API health check:
   `curl -s http://localhost:3000/health` (locally) or
-  `curl -s http://guy-cloud:3000/health` (over Tailscale).
+  `curl -s http://deploy-host:3000/health` (over a private network).

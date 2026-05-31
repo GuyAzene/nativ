@@ -5,7 +5,7 @@ Common operational tasks, in one place.
 ## Makefile cheat sheet
 
 The root `Makefile` collects the day-to-day operations. Same targets work
-on Mac and guy-cloud (paths inside the repo are identical):
+on Mac and deploy-host (paths inside the repo are identical):
 
 | Target              | What it does                                    |
 | ------------------- | ----------------------------------------------- |
@@ -28,10 +28,10 @@ as a "what does make do under the hood" reference.
 
 Start fresh:
 ```bash
-cd ~/Developer/nativ
+cd /path/to/nativ
 make up           # starts postgres, motis, api
-make db-refresh   # populate Postgres from MoT feed (~90s on M4 Pro)
-make motis-refresh  # rebuild MOTIS index (~30s on M4 Pro)
+make db-refresh   # populate Postgres from MoT feed (~90s on a laptop)
+make motis-refresh  # rebuild MOTIS index (~30s on a laptop)
 ```
 
 Under the hood, `make up` runs `docker compose up -d` in each of
@@ -45,38 +45,38 @@ make shell-pg
 
 Wipe and rebuild local DB from scratch:
 ```bash
-cd ~/Developer/nativ/infra/postgres
+cd /path/to/nativ/infra/postgres
 docker compose down
 sudo rm -rf pgdata
 docker compose up -d
-cd ~/Developer/nativ && make db-refresh
+cd /path/to/nativ && make db-refresh
 ```
 
-## Deploy to guy-cloud
+## Deploy to deploy-host
 
 After committing and pushing changes:
 ```bash
-ssh guy-cloud "cd ~/nativ && git pull"
+ssh deploy-host "cd /path/to/nativ && git pull"
 ```
 
 If the change requires rebuilding a container (e.g. Dockerfile change):
 ```bash
-ssh guy-cloud "cd ~/nativ && make api-deploy"        # API code changes
-ssh guy-cloud "cd ~/nativ/infra/postgres && docker compose up -d --build"  # Postgres image changes
+ssh deploy-host "cd /path/to/nativ && make api-deploy"        # API code changes
+ssh deploy-host "cd /path/to/nativ/infra/postgres && docker compose up -d --build"  # Postgres image changes
 ```
 
 ## MOTIS
 
-Bring up MOTIS from any state (idempotent — clean run takes ~30s on M4 Pro,
-~5-10 min on the A1 ARM):
+Bring up MOTIS from any state (idempotent — clean run takes ~30s on a laptop,
+~5-10 min on a small ARM server):
 ```bash
-cd ~/Developer/nativ/infra/motis   # or ~/nativ/infra/motis on guy-cloud
+cd /path/to/nativ/infra/motis   # or /path/to/nativ/infra/motis on deploy-host
 ./setup.sh
 ```
 
 Wipe and rebuild the routing index from scratch:
 ```bash
-cd ~/Developer/nativ/infra/motis
+cd /path/to/nativ/infra/motis
 docker compose down
 rm -rf data/
 ./setup.sh
@@ -120,8 +120,8 @@ pnpm dev   # bun --watch src/index.ts
 Health check:
 ```bash
 curl -s http://localhost:3000/health
-# from another Tailscale machine:
-curl -s http://guy-cloud:3000/health
+# from another a private network machine:
+curl -s http://deploy-host:3000/health
 ```
 
 Test the five endpoints:
@@ -149,7 +149,7 @@ make db-refresh
 tail -20 infra/postgres/refresh.log
 ```
 
-Cron on guy-cloud handles this automatically at 23:30 Israel time, and the
+Cron on deploy-host handles this automatically at 23:30 Israel time, and the
 MOTIS index rebuild runs at 23:45.
 
 ## Routing-quality verification protocol
@@ -159,12 +159,12 @@ or `apps/mobile/app/results.tsx` follows this protocol. Skipping caused a
 36s p50 blowout once; the protocol is now codified.
 
 1. Local deploy first (`make api-deploy` on Mac). Never deploy to
-   guy-cloud first.
+   deploy-host first.
 2. Run all three reference ODs (below).
 3. Aggregate the response with the mobile-side simulator and post the
    visible 7 (or fewer) and p50 timing in chat.
-4. Hard mobile timeout is 10s. Budget: p50 < 5s on guy-cloud, p95 < 8s.
-5. No guy-cloud deploy until explicit approval after the chat post.
+4. Hard mobile timeout is 10s. Budget: p50 < 5s on deploy-host, p95 < 8s.
+5. No deploy-host deploy until explicit approval after the chat post.
 
 ### Reference ODs
 
@@ -328,12 +328,12 @@ that break URL parsing. The API uses discrete `PGHOST`/`PGPORT`/
 `PGDATABASE`/`PGUSER`/`PGPASSWORD` env vars (passed to `Bun.SQL` as an
 options object). Check `infra/api/.env` and `apps/api/src/db.ts`.
 
-**API not reachable from Mac (or another Tailscale machine)**: On guy-cloud,
+**API not reachable from Mac (or another a private network machine)**: On deploy-host,
 the API container needs `API_HOST_BIND=0.0.0.0` in `infra/api/.env`. If it's
-unset (defaults to `127.0.0.1`), the port is loopback-only and Tailscale
+unset (defaults to `127.0.0.1`), the port is loopback-only and a private network
 can't reach it.
 
-**Port 3000 conflict on guy-cloud**: Some other service grabbed it. Port 3000
+**Port 3000 conflict on deploy-host**: Some other service grabbed it. Port 3000
 is reserved for `nativ-api`; move the other service. (Open WebUI was the
 recurring offender.)
 
@@ -343,6 +343,6 @@ These are decisions that should happen when triggered, not preemptively:
 
 - **Add Sentry**: when first real user reports a bug
 - **Add staging environment**: when first deploy breaks production
-- **Migrate off guy-cloud**: when memory/CPU consistently above 70%
+- **Migrate off deploy-host**: when memory/CPU consistently above 70%
 - **Add CI**: when forgetting to deploy becomes a recurring pain
 - **Atomic refresh**: when API exists and downtime during refresh is noticed

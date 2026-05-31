@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Live SIRI-SM StopMonitoring smoke test.
 #
-# MUST run under infisical-run.sh, ON guy-cloud (its static IP is the
-# only address authorized by MoT). Prints the HTTP status and a snippet
-# of the response with the base URL and Key SCRUBBED. curl stderr is
-# suppressed so a DNS/TLS error can't leak the host either.
-#
-#   ./infra/siri/infisical-run.sh ./infra/siri/smoketest.sh [MonitoringRef] [xml|json]
+# MUST run from the host whose static IP MoT has allowlisted (the SIRI
+# endpoint is IP-locked). Reads MOT_SIRI_BASE_URL / MOT_SIRI_KEY from the
+# environment, so run it under a secret injector if you keep those in a
+# secret manager:  ./infra/secrets-run.sh ./infra/siri/smoketest.sh ...
+# Prints the HTTP status and a snippet of the response with the base URL
+# and Key SCRUBBED; curl stderr is suppressed so a DNS/TLS error can't
+# leak the host either.
 #
 # MonitoringRef is a GTFS stop_code (default below is a Tel Aviv hub).
 set -uo pipefail

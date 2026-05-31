@@ -7,7 +7,7 @@ why things are the way they are without reading the full chat archive.
 
 ### Database setup
 - Started with `postgis/postgis:16-3.4` image; discovered it's amd64-only and
-  was running under QEMU emulation on guy-cloud's ARM CPU
+  was running under QEMU emulation on deploy-host's ARM CPU
 - Switched to extending official `postgres:16-bookworm` (multi-arch) with apt
   PostGIS install
 - Final image: built locally as `nativ-postgres-postgres`, native ARM64,
@@ -23,8 +23,8 @@ why things are the way they are without reading the full chat archive.
   than docs implied
 
 ### Bulk load
-- Initial COPY of stop_times took 87 seconds for 12.3M rows on A1 ARM
-- Same operation on M4 Pro: 25 seconds
+- Initial COPY of stop_times took 87 seconds for 12.3M rows on a small ARM server
+- Same operation on a laptop: 25 seconds
 - BOM stripping required (MoT files have UTF-8 BOM)
 - BOM strip approach: `sed` portable across BSD/GNU
 - Calendar dates required staging table because YYYYMMDD format isn't auto-parsed
@@ -37,15 +37,15 @@ why things are the way they are without reading the full chat archive.
   detect platform and use correct flags
 
 ### Repo structure
-- Started as flat directory at `~/nativ/`
+- Started as flat directory at `/path/to/nativ/`
 - Restructured to monorepo layout with `infra/postgres/`, `apps/`, `packages/`,
   `docs/`
 - Added `package.json` and `pnpm-workspace.yaml` for future TS code
-- Migrated guy-cloud's data folders into the new structure without losing the
+- Migrated deploy-host's data folders into the new structure without losing the
   12M-row database (stopped container, sudo mv, restarted)
 
 ### Cross-machine setup
-- Cloned to MacBook at `~/Developer/nativ/`
+- Cloned to MacBook at `/path/to/nativ/`
 - Discovered BSD/GNU coreutils differences during first run on Mac
 - Fixed `refresh.sh` to be platform-agnostic
 - Both machines now run identical pipeline; data identical (12,308,863 rows
@@ -57,7 +57,7 @@ why things are the way they are without reading the full chat archive.
 - First brought MOTIS up by hand on Mac to learn the moving parts: pull image,
   download Israel/Palestine OSM extract from Geofabrik, copy GTFS zip from
   `infra/postgres/data/`, generate `config.yml`, `motis import`, run server.
-- Re-doing it on guy-cloud immediately surfaced the UID issue (see Bug 3).
+- Re-doing it on deploy-host immediately surfaced the UID issue (see Bug 3).
 - Captured the whole flow as `infra/motis/setup.sh`, idempotent and
   cross-platform (BSD/GNU helpers reused from `refresh.sh` patterns).
 - No custom Dockerfile: `ghcr.io/motis-project/motis:latest` is the upstream
@@ -80,9 +80,9 @@ why things are the way they are without reading the full chat archive.
    the path to absolute `/tiles-profiles/full.lua`.
 
 3. **Container UID ≠ host UID on Linux (the big one).**
-   On guy-cloud, `motis config` exited 0 but wrote nothing — same command
+   On deploy-host, `motis config` exited 0 but wrote nothing — same command
    on Mac worked perfectly. MOTIS image runs as `motis` (uid 100);
-   guy-cloud's `data/` is owned by uid 1002. Container can't write the
+   deploy-host's `data/` is owned by uid 1002. Container can't write the
    mount, fails silently. Mac's Docker Desktop hides this via VirtioFS.
    Fix: per-machine `.env` with `MOTIS_UID` / `MOTIS_GID`, consumed by
    `user: "${MOTIS_UID:-0}:${MOTIS_GID:-0}"` in `docker-compose.yml`.
@@ -102,8 +102,8 @@ why things are the way they are without reading the full chat archive.
    `/ui` into `/data/ui` inside the container after startup.
 
 ### Performance
-- M4 Pro: ~30s from clean state to a working server.
-- Oracle A1 ARM (guy-cloud): ~5-10 min for the same.
+- a laptop: ~30s from clean state to a working server.
+- A small ARM server: ~5-10 min for the same.
 - Routing query: ~60-150ms each, evaluating 1.0M+ trip calls.
 
 ### Validation
@@ -114,7 +114,7 @@ why things are the way they are without reading the full chat archive.
 
 ## Decisions revisited or reversed
 
-- **OTP2 → MOTIS**: Initial plan was OTP2. Guy pushed back asking for the best
+- **OTP2 → MOTIS**: Initial plan was OTP2. the maintainer pushed back asking for the best
   available routing engine. After research, switched to MOTIS for better memory
   profile, faster builds, and more rigorous algorithm implementation.
 
@@ -165,11 +165,11 @@ why things are the way they are without reading the full chat archive.
   all join it. API now talks to `postgres:5432` and `motis:8080` directly,
   no host hop. Cleaner config, lower latency, and Postgres/MOTIS no longer
   need host ports exposed at all.
-- Deployed to guy-cloud, reachable via Tailscale at `http://guy-cloud:3000`.
+- Deployed to deploy-host, reachable via a private network at `http://deploy-host:3000`.
 
 ### Bugs hit during Phase 3 deployment
 
-1. **Open WebUI was on port 3000**, conflicting with the API on guy-cloud.
+1. **Open WebUI was on port 3000**, conflicting with the API on deploy-host.
    Stopped Open WebUI; port 3000 is now reserved for `nativ-api`.
 2. **Bun 1.1 doesn't have `bun:sql`** — added in 1.2. Dockerfile pinned to
    `oven/bun:1.2-alpine`. Don't downgrade.
@@ -177,9 +177,9 @@ why things are the way they are without reading the full chat archive.
    confused URL parsing. Switched from URL to discrete `PGHOST`/`PGPORT`/
    `PGDATABASE`/`PGUSER`/`PGPASSWORD` env vars. `db.ts` uses `Bun.SQL` with
    an options object, not a URL.
-4. **Container bound to `127.0.0.1` wasn't reachable via Tailscale.** Made
+4. **Container bound to `127.0.0.1` wasn't reachable via a private network.** Made
    the host bind configurable via `API_HOST_BIND`. Mac stays on `127.0.0.1`,
-   guy-cloud sets `0.0.0.0`. Same env-driven pattern as `MOTIS_UID`.
+   deploy-host sets `0.0.0.0`. Same env-driven pattern as `MOTIS_UID`.
 5. **`motis config` silently keeps existing `config.yml`** (carryover from
    Phase 2). `setup.sh` already handles this; `refresh.sh` intentionally
    removes the index dir but not the config.
@@ -193,14 +193,14 @@ why things are the way they are without reading the full chat archive.
   (verify prereqs, copy fresh GTFS, remove old index, `motis import`,
   restart container, re-symlink UI, health-check). Cron at 23:45 Israel
   time, 15 min after the Postgres refresh at 23:30.
-- Refresh times: ~30s on M4 Pro, ~78s on A1 ARM. Both well under 5 min.
+- Refresh times: ~30s on a laptop, ~78s on a small ARM server. Both well under 5 min.
 
 ### Operational tooling: root Makefile
 - Lost track of which folder runs which `docker compose`. Added a root
   `Makefile` wrapping the common operations (`status`, `logs`, `up`,
   `down`, `restart`, `db-refresh`, `motis-refresh`, `api-deploy`,
   `shell-pg`, `shell-api`, `help`). Same targets work on Mac and
-  guy-cloud since infra paths are identical.
+  deploy-host since infra paths are identical.
 - This is operational tooling, not orchestration. No service discovery,
   no rolling deploys, no health checks beyond what `docker compose` and
   `curl` already give us. The Makefile is a memo to future-me, nothing more.
@@ -210,7 +210,7 @@ why things are the way they are without reading the full chat archive.
 Spent a session turning a vague "routes are questionable" complaint into a
 full OTP2-shaped post-routing curation chain. Started with one specific
 bad OD (Ramat Gan → Jerusalem, `61 → train` not surfacing), ended with the
-chain and a research-backed framework. Deployed on guy-cloud as commit
+chain and a research-backed framework. Deployed on deploy-host as commit
 [9980e0a](https://github.com/GuyAzene/nativ/commit/9980e0a).
 
 Ten fixes in order:
@@ -246,7 +246,7 @@ Ten fixes in order:
    reaches the rail boarding stop in time. `61 → REGIONAL_RAIL` now ranks
    ~5 on the test OD. The first attempt's SQL took 36s due to CTE
    inlining; final version is two-stage (canonical_pair CTE then per-pair
-   parallel queries with `Promise.all`), p50 4.0s on guy-cloud.
+   parallel queries with `Promise.all`), p50 4.0s on deploy-host.
 
 5. **Lesson codified**: every SQL shape change requires a timing check.
    The 36s plan looked fine until `EXPLAIN ANALYZE` showed a nested-loop
@@ -406,7 +406,7 @@ response shape will reserve a `realtime: false` field for later population.
 Steps 1-5 are done (TS API + Docker network + nightly MOTIS refresh +
 Makefile). Remaining:
 
-- **Step 6: Better Auth.** Wire auth into the API. Guy has prior experience
+- **Step 6: Better Auth.** Wire auth into the API. the maintainer has prior experience
   from Pourlog/HopSession.
 - **Step 7: Convex.** Stand up Convex for user data (saved trips, search
   history, settings). Mobile will read it directly; the API only touches

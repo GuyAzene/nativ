@@ -17,7 +17,7 @@ covers the *what* for daily reference; this is the deeper context.
    cost and we cache aggressively.
 
 3. **Solo-dev sustainable.** No Kubernetes, no CI/CD pipelines yet, no separate
-   staging environment. Mac as dev, guy-cloud as prod, git as the bridge.
+   staging environment. Mac as dev, deploy-host as prod, git as the bridge.
    Upgrades to operational sophistication happen when there's a real problem
    they solve, not preemptively.
 
@@ -26,7 +26,7 @@ covers the *what* for daily reference; this is the deeper context.
 Nativ has two fundamentally different data domains that get stored differently:
 
 **GTFS data** (read-heavy, large, replaced wholesale every night):
-- Lives in Postgres + PostGIS on guy-cloud
+- Lives in Postgres + PostGIS on deploy-host
 - Reproducible from the MoT feed in ~3 minutes
 - Never user-mutable
 - Refresh is destructive (DROP/CREATE/COPY), fine because nothing depends on
@@ -44,7 +44,7 @@ spatial queries, full-text search). Postgres would be wrong for user data
 
 ## MOTIS (deployed) — and why not OTP2
 
-MOTIS is now running on both Mac and guy-cloud. Same `docker-compose.yml`,
+MOTIS is now running on both Mac and deploy-host. Same `docker-compose.yml`,
 different `.env`. Israel-wide GTFS + OSM index built and serving routing
 queries in ~60-150ms each, evaluating 1.0M+ trip calls per query.
 
@@ -52,20 +52,20 @@ Both engines implement RAPTOR. Both eat GTFS + OSM. The difference:
 
 - MOTIS is C++, single binary, ~1-2 GB RAM for an Israel-sized graph
 - OTP2 is Java, ~4-8 GB RAM for the same graph
-- MOTIS graph builds in ~30s on M4 Pro and ~5-10 min on the A1 ARM;
+- MOTIS graph builds in ~30s on a laptop and ~5-10 min on a small ARM server;
   OTP2 takes ~10 min and ~30+ min respectively
 - MOTIS has more rigorous algorithm research backing it (the team publishes papers)
 - MOTIS powers Transitous (transitous.org), the most ambitious open-source
   transit routing project today
 - OTP2 has 10x the Stack Overflow content
 
-For our 24 GB shared guy-cloud box, MOTIS's lower memory is meaningful. OTP would
+For our 24 GB shared deploy-host box, MOTIS's lower memory is meaningful. OTP would
 work but would cost us headroom for everything else (Postgres, n8n, Open WebUI,
 Vaultwarden, eventually the API container).
 
 ## TS API (deployed)
 
-The Bun + Hono + Zod API is now running on both Mac and guy-cloud. Five
+The Bun + Hono + Zod API is now running on both Mac and deploy-host. Five
 endpoints today:
 
 - `GET /health` — no backend, container liveness
@@ -291,7 +291,7 @@ Why this beats the obvious alternative (publish ports, talk via the host):
 - **Lower latency.** Container-to-container is one network hop; via the host
   it's two, plus the host's userland-proxy overhead per packet.
 - **Cleaner config.** `MOTIS_URL=http://motis:8080` in `infra/api/.env` reads
-  the same on Mac and guy-cloud. No `host.docker.internal` vs Linux gymnastics.
+  the same on Mac and deploy-host. No `host.docker.internal` vs Linux gymnastics.
 - **Security.** Postgres and MOTIS bind only to `127.0.0.1` on the host (or
   not at all), so nothing on the LAN can reach them. The API is the single
   ingress, gated by `API_HOST_BIND`.
@@ -309,7 +309,7 @@ Two patterns generalize from MOTIS and the API:
 
 **UID mapping.** Any container with bind-mounted volumes hits container-UID ≠
 host-UID on Linux: the container silently fails to write. The MOTIS image
-runs as `motis` (uid 100); guy-cloud's `data/` is uid 1002. On Mac, Docker
+runs as `motis` (uid 100); deploy-host's `data/` is uid 1002. On Mac, Docker
 Desktop's VirtioFS sharing papers over the mismatch, so the bug is invisible
 in dev.
 
@@ -324,7 +324,7 @@ user: "${MOTIS_UID:-0}:${MOTIS_GID:-0}"
 dir has uid 999 with its own ownership rules.)
 
 **Configurable bind address.** Any container that should be reachable over
-Tailscale needs its host port bind to be configurable, not hard-coded to
+a private network needs its host port bind to be configurable, not hard-coded to
 `127.0.0.1`. The API does this via:
 
 ```yaml
@@ -332,8 +332,8 @@ ports:
   - "${API_HOST_BIND:-127.0.0.1}:3000:3000"
 ```
 
-Mac leaves it loopback. guy-cloud sets `API_HOST_BIND=0.0.0.0` so Tailscale
-clients can hit the API. Postgres and MOTIS stay loopback-only on guy-cloud
+Mac leaves it loopback. deploy-host sets `API_HOST_BIND=0.0.0.0` so a private network
+clients can hit the API. Postgres and MOTIS stay loopback-only on deploy-host
 because the API is the only thing that should reach them from outside the
 Docker network.
 
@@ -350,9 +350,9 @@ complexity not justified at our scale.
 
 - **Mac**: source-edits live here, runs local Postgres for development
 - **GitHub**: source of truth for "what is the current code"
-- **guy-cloud**: pulls from GitHub, runs production containers
+- **deploy-host**: pulls from GitHub, runs production containers
 
-Deploy = `git push` (Mac) + `git pull` (guy-cloud) + `docker compose up -d --build`
+Deploy = `git push` (Mac) + `git pull` (deploy-host) + `docker compose up -d --build`
 on whatever changed. No CI, no registry, no orchestration. This is intentional and
 scales fine for solo dev / no users.
 
@@ -386,7 +386,7 @@ Nightly cron pulls MoT GTFS feed → also rebuilds MOTIS index 15 min later
 ```
 
 Live today: Postgres, MOTIS, and the TS API, all on `nativ-network`. The TS
-API is reachable on guy-cloud via Tailscale at `http://guy-cloud:3000`.
+API is reachable on deploy-host via a private network at `http://deploy-host:3000`.
 
 Future: the mobile app will talk to Convex *directly* for user state (saves
 a hop), and to the TS API for everything that needs server-side compute
@@ -417,7 +417,7 @@ Until then:
   See "Forward-looking: SIRI-SM live data" above for the integration plan.
 - **Atomic refresh**: Both Postgres and MOTIS have nightly downtime windows
   now. Postgres: ~30-90s while the schema gets dropped/reloaded; MOTIS: ~30s
-  on Mac, ~78s on A1, while the container restarts to pick up the rebuilt
+  on Mac, ~78s on a small ARM server, while the container restarts to pick up the rebuilt
   index. Upgrade paths: staging-schema swap for Postgres
   (load into a sibling schema, then `ALTER SCHEMA ... RENAME` atomically);
   blue-green for MOTIS (build a fresh index in a sidecar container, then

@@ -106,7 +106,7 @@ const ARRIVAL_TIE_TOLERANCE_MS = 60 * 1000;
 //
 // Either edge alone (≥5 min walking saved OR ≥3 min earlier arrival)
 // keeps T. Both must fall short for the drop to fire. Calibrated to
-// the OD where Guy reported the issue (TLV 06:00, 3 of 7 visible cards
+// the OD where the issue was reported (TLV 06:00, 3 of 7 visible cards
 // were redundant-transfer to the same end-line, all under both
 // thresholds).
 const REDUNDANT_TRANSFER_WALKING_THRESHOLD_S = 300;
