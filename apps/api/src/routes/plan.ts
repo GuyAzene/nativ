@@ -66,6 +66,13 @@ type MotisLeg = {
   // unrelated "32" routes) wrongly collides under name grouping;
   // trip_id is unique-per-physical-run.
   tripId?: string;
+  // Realtime: MOTIS sets realTime=true on a leg when a GTFS-RT
+  // TripUpdate applied to it. scheduledStartTime/EndTime are the
+  // static-schedule times; startTime/endTime then carry the live
+  // prediction. (Present once the SIRI->GTFS-RT bridge feeds MOTIS.)
+  realTime?: boolean;
+  scheduledStartTime?: string;
+  scheduledEndTime?: string;
 };
 
 // Convert an ISO timestamp to a calendar date in Asia/Jerusalem (the
@@ -435,6 +442,14 @@ type ShapedItinerary = {
     // construction so synth candidate grouping keys on trip identity,
     // not route_short_name.
     trip_id?: string;
+    // Realtime, from MOTIS (GTFS-RT applied). realtime=true means
+    // start_time/end_time are live predictions; scheduled_* carry the
+    // static times so the client can show the delay. Only MOTIS-original
+    // legs carry these; synthesizer-created legs are schedule-based and
+    // leave them unset (= not realtime).
+    realtime?: boolean;
+    scheduled_start_time?: string;
+    scheduled_end_time?: string;
   }>;
 };
 
@@ -2932,6 +2947,16 @@ app.post("/", async (c) => {
       headsign: leg.headsign,
       trip_id: normalizeMotisTripId(leg.tripId),
       alternate_lines: undefined as string[] | undefined,
+      // Realtime passthrough (only on transit legs MOTIS marked). Carry
+      // scheduled times so the client can render the delay.
+      realtime:
+        leg.mode.toUpperCase() !== "WALK" && leg.realTime === true
+          ? true
+          : undefined,
+      scheduled_start_time:
+        leg.realTime === true ? leg.scheduledStartTime : undefined,
+      scheduled_end_time:
+        leg.realTime === true ? leg.scheduledEndTime : undefined,
     })),
   }));
 
@@ -3398,8 +3423,16 @@ app.post("/", async (c) => {
       }
     }
 
+    // realtime flag: true if any shipped card's representative itinerary
+    // has a leg MOTIS marked realtime. Per-leg realtime + scheduled_*
+    // ride on the legs in `itineraries` for the client to render.
+    const anyRealtime = finalCards.some((card) => {
+      const rep = allCandidates[card.representative_idx];
+      return rep?.legs?.some((l) => (l as { realtime?: boolean }).realtime);
+    });
+
     return c.json({
-      realtime: false,
+      realtime: anyRealtime,
       pipeline: "v2",
       // True when the MOTIS routing index disagrees with the
       // Postgres trips table (most often: a Postgres refresh ran

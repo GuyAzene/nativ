@@ -79,6 +79,12 @@ export type EnrichedLeg = {
   // 0 = light rail/tram, 2 = rail, 3 = bus, 5 = cable car, etc.
   agency_id?: string;
   route_type?: number;
+  // Realtime (from MOTIS GTFS-RT). realtime=true => start_time/end_time
+  // are live predictions; scheduled_* are the static times. Set only on
+  // MOTIS-original transit legs; synthesizer legs leave them unset.
+  realtime?: boolean;
+  scheduled_start_time?: string;
+  scheduled_end_time?: string;
 };
 
 export type EnrichedItinerary = {
