@@ -115,6 +115,17 @@ app.get("/:id/upcoming", async (c) => {
   // Use Jerusalem-local date for calendar matching too — CURRENT_DATE
   // uses the server's session timezone, which can disagree with the
   // local calendar across midnight UTC.
+  // Widen the lower bound by LATE_GRACE so a bus running behind schedule
+  // (its scheduled time already passed, but it physically hasn't arrived)
+  // still has a row to carry its live prediction. Without this, late buses
+  // vanish from the board while the reference app (busnearby) keeps them at
+  // the top — the source of the "off by a few minutes" mismatch, since the
+  // user's soonest live bus is exactly one that ran late. Non-live rows are
+  // re-filtered to strictly-future below, so the grace only resurfaces buses
+  // that have a live prediction. scheduled_epoch is the absolute UTC instant
+  // of the scheduled departure, so we can sort live + scheduled rows on one
+  // comparable time axis.
+  const LATE_GRACE = 3600;
   const departures = await sql`
     WITH now_local AS (
       SELECT
@@ -132,7 +143,14 @@ app.get("/:id/upcoming", async (c) => {
       r.route_type,
       r.agency_id,
       t.trip_headsign,
-      t.direction_id
+      t.direction_id,
+      EXTRACT(EPOCH FROM (
+        (n.today + make_interval(secs =>
+          SPLIT_PART(st.departure_time, ':', 1)::int * 3600
+          + SPLIT_PART(st.departure_time, ':', 2)::int * 60
+          + SPLIT_PART(st.departure_time, ':', 3)::int
+        )) AT TIME ZONE 'Asia/Jerusalem'
+      ))::bigint AS scheduled_epoch
     FROM stop_times st
     JOIN trips t ON t.trip_id = st.trip_id
     JOIN routes r ON r.route_id = t.route_id
@@ -160,16 +178,17 @@ app.get("/:id/upcoming", async (c) => {
         SPLIT_PART(st.departure_time, ':', 1)::int * 3600
         + SPLIT_PART(st.departure_time, ':', 2)::int * 60
         + SPLIT_PART(st.departure_time, ':', 3)::int
-      ) BETWEEN n.now_sec AND n.now_sec + ${minutes}::int * 60
+      ) BETWEEN n.now_sec - ${LATE_GRACE}::int
+            AND n.now_sec + ${minutes}::int * 60
     ORDER BY st.departure_time
-    LIMIT ${limit}
+    LIMIT 100
   `;
 
   // Realtime overlay: ask the bridge for live predicted arrivals at this
   // stop and merge by trip_id. Best-effort and gated — if the bridge
   // isn't configured or the call fails, we ship the static schedule.
   let realtime = false;
-  let enriched = departures as Array<Record<string, unknown>>;
+  let predictions: Record<string, number> = {};
   if (SIRI_BRIDGE_URL && departures.length > 0) {
     try {
       const codeRows = await sql`
@@ -185,25 +204,48 @@ app.get("/:id/upcoming", async (c) => {
           const body = (await res.json()) as {
             predictions?: Record<string, number>;
           };
-          const predictions = body.predictions ?? {};
-          enriched = departures.map((d: Record<string, unknown>) => {
-            const row = d;
-            const eta = predictions[row.trip_id as string];
-            if (eta == null) return { ...row, realtime: false };
-            realtime = true;
-            return {
-              ...row,
-              realtime: true,
-              // Live predicted arrival at this stop, ISO 8601 UTC.
-              predicted_arrival_time: new Date(eta * 1000).toISOString(),
-            };
-          });
+          predictions = body.predictions ?? {};
         }
       }
     } catch (err) {
       console.error("[stops] realtime departures overlay failed:", err);
     }
   }
+
+  const nowEpoch = Math.floor(Date.now() / 1000);
+  const enriched = (departures as Array<Record<string, unknown>>)
+    .map((d) => {
+      const scheduledEpoch = Number(d.scheduled_epoch);
+      const eta = predictions[d.trip_id as string];
+      if (eta == null) {
+        return { row: { ...d, realtime: false }, eff: scheduledEpoch };
+      }
+      realtime = true;
+      return {
+        row: {
+          ...d,
+          realtime: true,
+          // Live predicted arrival at this stop, ISO 8601 UTC.
+          predicted_arrival_time: new Date(eta * 1000).toISOString(),
+        },
+        eff: eta,
+      };
+    })
+    // Live rows: keep if arriving now or later (60s grace for "arriving").
+    // Non-live rows: strictly future, so the grace window only resurfaces
+    // buses we actually have a live prediction for.
+    .filter(({ row, eff }) =>
+      row.realtime ? eff >= nowEpoch - 60 : eff >= nowEpoch,
+    )
+    // One time axis: predicted for live, scheduled otherwise.
+    .sort((a, b) => a.eff - b.eff)
+    .slice(0, limit)
+    .map(({ row }) => {
+      // Drop the internal sort key from the wire shape.
+      const rest = { ...row } as Record<string, unknown>;
+      delete rest.scheduled_epoch;
+      return rest;
+    });
 
   return c.json({
     realtime,
