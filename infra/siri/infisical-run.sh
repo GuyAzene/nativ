@@ -21,8 +21,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AUTH_FILE="${INFISICAL_AUTH_FILE:-${SCRIPT_DIR}/.infisical-auth.env}"
-PROJECT_ID="${INFISICAL_PROJECT_ID:-268d5389-9fc3-4104-b3af-ffa09878a7f2}"
-ENV_SLUG="${INFISICAL_ENV:-prod}"
 
 if [ "$#" -eq 0 ]; then
   echo "usage: $0 <command> [args...]" >&2
@@ -34,11 +32,16 @@ if [ ! -f "$AUTH_FILE" ]; then
   exit 1
 fi
 
-# Load the machine-identity creds without echoing them.
+# Load the machine-identity creds without echoing them. Sourced BEFORE
+# resolving ENV_SLUG / PROJECT_ID so the auth file can set INFISICAL_ENV
+# (e.g. dev on the Mac, prod on guy-cloud) and override the defaults.
 set -a
 # shellcheck disable=SC1090
 . "$AUTH_FILE"
 set +a
+
+PROJECT_ID="${INFISICAL_PROJECT_ID:-268d5389-9fc3-4104-b3af-ffa09878a7f2}"
+ENV_SLUG="${INFISICAL_ENV:-prod}"
 
 # Universal Auth login -> short-lived token (--plain prints only the token).
 INFISICAL_TOKEN="$(infisical login --method=universal-auth \
