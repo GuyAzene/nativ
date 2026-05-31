@@ -79,6 +79,15 @@ if [ -f "$TLV_SHAPES" ]; then
 fi
 
 # Zip at the root (GTFS requires the .txt files at the archive root).
+# Prefer `zip`; fall back to python3's zipfile so the script works on
+# hosts without the zip CLI (e.g. guy-cloud).
 rm -f "$ZIP_PATH"
-( cd "$OUT_DIR" && zip -q -r "$ZIP_PATH" ./*.txt )
+if command -v zip >/dev/null 2>&1; then
+  ( cd "$OUT_DIR" && zip -q -r "$ZIP_PATH" ./*.txt )
+elif command -v python3 >/dev/null 2>&1; then
+  ( cd "$OUT_DIR" && python3 -m zipfile -c "$ZIP_PATH" ./*.txt )
+else
+  log "ERROR: neither zip nor python3 available to build the feed archive"
+  exit 1
+fi
 log "Wrote $ZIP_PATH ($(wc -c < "$ZIP_PATH") bytes, $(ls "$OUT_DIR"/*.txt | wc -l | tr -d ' ') files)"
