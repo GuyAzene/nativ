@@ -234,7 +234,7 @@ export default function HomeTab() {
   }, [location.coords, location.status, stopsRetryTick]);
 
   // `silent`: skip the 'loading' transition and don't blow away cached
-  // data on failure. Used by the 60s background refresh while a stop is
+  // data on failure. Used by the 20s background refresh while a stop is
   // expanded, so the user keeps reading the existing rows uninterrupted.
   const loadUpcoming = useCallback((stopId: string, silent = false) => {
     if (inflightUpcomingRef.current.has(stopId)) return;
@@ -603,8 +603,13 @@ function NearbyStop({
   const [, tickClock] = useState(0);
   useEffect(() => {
     if (!expanded) return;
-    const tick = setInterval(() => tickClock((n) => n + 1), 30_000);
-    const refresh = setInterval(() => onSilentRefresh(stop.stop_id, true), 60_000);
+    const tick = setInterval(() => tickClock((n) => n + 1), 15_000);
+    // The SIRI snapshot regenerates roughly every 30s and a late bus's
+    // predicted arrival climbs as its delay grows. Refetching only every
+    // 60s left the phone showing a stale (lower) prediction while the
+    // reference board had already moved on — the "off by a couple minutes,
+    // always low" symptom. Poll at 20s so predicted times track the feed.
+    const refresh = setInterval(() => onSilentRefresh(stop.stop_id, true), 20_000);
     return () => {
       clearInterval(tick);
       clearInterval(refresh);
