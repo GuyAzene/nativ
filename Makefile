@@ -1,4 +1,4 @@
-.PHONY: status logs up down restart api-deploy db-refresh tlv-refresh motis-refresh shell-pg shell-api help
+.PHONY: status logs up down restart api-deploy db-refresh tlv-refresh motis-refresh siri-up siri-down siri-logs shell-pg shell-api help
 
 # Optional secret injection wrapper. By default it is a no-op
 # pass-through and the postgres + api containers read POSTGRES_PASSWORD
@@ -59,6 +59,18 @@ motis-refresh:
 
 api-deploy:
 	$(SECRETS) docker compose -f infra/api/docker-compose.yml up -d --build
+
+# Realtime SIRI->GTFS-RT bridge (optional; only where the MoT SIRI
+# endpoint is reachable). Needs MOT_SIRI_BASE_URL / MOT_SIRI_KEY in the
+# environment (via .env or a secret manager).
+siri-up:
+	$(SECRETS) docker compose -f infra/siri/docker-compose.yml up -d --build
+
+siri-down:
+	docker compose -f infra/siri/docker-compose.yml down
+
+siri-logs:
+	docker logs -f --tail 50 nativ-siri-bridge
 
 shell-pg:
 	docker exec -it nativ-pg psql -U nativ -d nativ

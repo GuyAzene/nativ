@@ -124,6 +124,28 @@ if [ ! -f "${DATA_DIR}/config.yml" ]; then
     log "TLV feed ${TLV_FEED} not present; generating single-dataset config"
   fi
 
+  # Optionally wire a GTFS-RT realtime feed into the national dataset.
+  # Only when SIRI_RT_URL is set (e.g. the SIRI->GTFS-RT bridge at
+  # http://siri-bridge:8090/gtfsrt.pb); otherwise routing stays static.
+  # MOTIS polls the feed every `update_interval` seconds and applies the
+  # TripUpdates, so a delayed trip's transfers re-evaluate against the
+  # live prediction.
+  if [ -n "${SIRI_RT_URL:-}" ]; then
+    log "Wiring GTFS-RT feed into the national dataset: ${SIRI_RT_URL}"
+    awk -v url="$SIRI_RT_URL" '
+      { print }
+      /path: israel-public-transportation.zip/ && !done {
+        print "      rt:"
+        print "        - url: " url
+        done=1
+      }
+    ' "${DATA_DIR}/config.yml" > "${DATA_DIR}/config.yml.tmp" \
+      && mv "${DATA_DIR}/config.yml.tmp" "${DATA_DIR}/config.yml"
+    # Poll a bit faster than the default 60s (the snapshot regenerates
+    # every ~30s).
+    sed_inplace 's/^  update_interval: .*/  update_interval: 30/' "${DATA_DIR}/config.yml"
+  fi
+
   log "Adding server stanza for UI"
   cat >> "${DATA_DIR}/config.yml" <<EOF
 
