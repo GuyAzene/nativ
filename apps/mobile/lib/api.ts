@@ -44,6 +44,11 @@ export type UpcomingDeparture = {
   agency_id: string | null;
   trip_headsign: string | null;
   direction_id: number | null;
+  // Realtime (from the SIRI bridge, merged by trip_id). When realtime is
+  // true, predicted_arrival_time (ISO 8601) is the live predicted time at
+  // this stop; otherwise the static departure_time stands.
+  realtime?: boolean;
+  predicted_arrival_time?: string;
 };
 
 type UpcomingResponse = {

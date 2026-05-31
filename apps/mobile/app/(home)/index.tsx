@@ -32,6 +32,7 @@ import {
 import { useDeviceLocation, getFreshDeviceCoords } from '@/lib/location';
 import { Chevron } from '@/components/Chevron';
 import { LineBadge } from '@/components/LineBadge';
+import { LiveDot } from '@/components/LiveDot';
 import { ModeIcon } from '@/components/ModeIcon';
 import { SectionHeader } from '@/components/SectionHeader';
 
@@ -53,6 +54,9 @@ type DepartureGroup = {
   headsign: string | null;
   routeLongName: string | null;
   minutes: number[];
+  // True if any of this line's upcoming arrivals is realtime (a live
+  // tracked vehicle). The `minutes` then use the predicted arrival.
+  hasRealtime: boolean;
 };
 
 // MoT GTFS encodes headsigns as "city_station" (e.g. "תל אביב יפו_רכבת מרכז").
@@ -146,7 +150,18 @@ function groupByLine(deps: UpcomingDeparture[]): DepartureGroup[] {
   for (const d of deps) {
     const line = d.route_short_name;
     if (!line) continue;
-    const min = minutesUntil(d.departure_time);
+    // Realtime: count down to the live predicted arrival, not the
+    // scheduled time.
+    const live = d.realtime === true && !!d.predicted_arrival_time;
+    const min = live
+      ? Math.max(
+          0,
+          Math.round(
+            (new Date(d.predicted_arrival_time!).getTime() - Date.now()) /
+              60000,
+          ),
+        )
+      : minutesUntil(d.departure_time);
     let group = groups.get(line);
     if (!group) {
       group = {
@@ -156,9 +171,11 @@ function groupByLine(deps: UpcomingDeparture[]): DepartureGroup[] {
         headsign: d.trip_headsign,
         routeLongName: d.route_long_name,
         minutes: [],
+        hasRealtime: false,
       };
       groups.set(line, group);
     }
+    if (live) group.hasRealtime = true;
     if (group.minutes.length < ARRIVALS_PER_LINE) {
       group.minutes.push(min);
     }
@@ -782,10 +799,17 @@ function DepartureRow({
       {/* ETA cluster: nearest big, next two small trailing. */}
       <View style={styles.departureEta}>
         <View style={styles.departureEtaPrimary}>
+          {group.hasRealtime && <LiveDot size={7} />}
           <Text
             style={[
               styles.departureMin,
-              { color: isNow ? colors.accent : colors.text },
+              {
+                color: group.hasRealtime
+                  ? colors.ok
+                  : isNow
+                  ? colors.accent
+                  : colors.text,
+              },
             ]}
           >
             {isNow ? 'now' : first}
@@ -1034,8 +1058,8 @@ const styles = StyleSheet.create({
   },
   departureEtaPrimary: {
     flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 3,
+    alignItems: 'center',
+    gap: 4,
   },
   departureMin: {
     ...typography.monoLarge,
