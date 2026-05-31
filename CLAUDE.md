@@ -159,20 +159,32 @@ caused a 36s p50 blowout once; the protocol is now codified.
   (handles BSD/GNU stat and sed differences). Chains the TLV feed refresh
   (non-fatal) then the MOTIS refresh.
 - `tlv-schema.sql` / `tlv-import.sql` / `tlv-post-import.sql` / `tlv-refresh.sh`
-  — the Tel Aviv Busofash (weekend Shabbat-service) GTFS feed, loaded into an
-  isolated `tlv` Postgres schema. Separate publisher (HopOn Mobility for the
-  TLV municipality), Fri/Sat + holidays only, tiny (~37 routes, ~1k stops,
-  ~1.8k trips, ~75k stop_times). Kept in its own schema because GTFS IDs are
-  feed-local: TLV's numeric stop_id/route_id/agency_id/service_id would collide
-  with the national feed (TLV trip_ids are UUIDs, collision-proof). Import
-  gotchas handled: stop_times column order differs and carries an extra
-  `location_id` (loaded via raw temp then projected), trips.txt has stray
-  unquoted `"` (QUOTE E'\b'), calendar/calendar_dates dates are YYYYMMDD. This
-  is the only available GTFS-RT source (api.busnear.by, 10s updates, in-service
-  only) and exists to develop and test the realtime path while the MoT national
-  feed has no RT yet. End goal: blended result lists (last Busofash plus first
-  national departures on a Saturday evening) via MOTIS multi-dataset routing,
-  NOT by merging storage. RT wiring and MOTIS integration are deferred.
+  / `tlv-merge.sql` — the Tel Aviv Busofash (weekend Shabbat-service) GTFS feed.
+  Separate publisher (HopOn Mobility for the TLV municipality), Fri/Sat +
+  holidays only, tiny (~37 routes, ~1k stops, ~1.8k trips, ~75k stop_times).
+  Loaded in two stages: first into an isolated `tlv` schema (staging, where the
+  feed-local ID gotchas are handled), then MERGED into the national `public`
+  tables by `tlv-merge.sql` so it routes and enriches exactly like the national
+  feed (the decision: treat TLV as national, one source of truth). Stop
+  reconciliation keys on `stop_code` (MoT national station number) + nearest
+  national pole within 100m: ~986 of 1027 TLV stops are joint and reuse the
+  national `stop_id`; 41 are new and added to `public` (tagged
+  `zone_id='__tlv_added__'` for idempotent cleanup). stop_id alone is unsafe (57
+  collide with a national id at a different location); national stop_code is not
+  unique (one code can map to ~40 poles) so geometry disambiguates. No
+  route_id/service_id/agency_id collisions exist (verified 0), so those append
+  directly; trip_ids are UUIDs. Import gotchas (in `tlv-import.sql`): stop_times
+  column order differs and carries an extra `location_id` (raw temp then
+  projected), trips.txt has stray unquoted `"` (QUOTE E'\b'), dates are
+  YYYYMMDD. The merge is idempotent and runs in `refresh.sh` before the headway
+  matview so TLV routes get headway. MOTIS routes it jointly via a second
+  dataset (see `infra/motis/build-tlv-feed.sh`). GTFS-RT exists
+  (api.busnear.by, 10s, in-service only) but is intentionally NOT wired yet:
+  the plan is to wait for the national MoT realtime feed and build the RT layer
+  once for both. Caveat: the TLV snapshot's calendar window is short and has
+  expired before (ends 2026-05-31 in the first pull); with MOTIS
+  `first_day: TODAY`, TLV only routes when the current feed has future Fri/Sat
+  service days.
 
 ## Files in `infra/motis/`
 
@@ -187,9 +199,15 @@ caused a 36s p50 blowout once; the protocol is now codified.
   path, `osr_footpath: true`, append a `server:` stanza), runs `motis import`,
   starts the server, symlinks `/ui` into `/data/ui`, restarts, and health-checks
   via curl. Re-runs skip whatever is already done.
+- `build-tlv-feed.sh` — generates `tlv-busofash.zip` (a second GTFS dataset)
+  from the reconciled Postgres data, using canonical national stop ids. `setup.sh`
+  registers it as a second dataset and sets `merge_dupes_inter_src: true` so
+  MOTIS joins co-located stops across the two feeds into one station; `refresh.sh`
+  rebuilds it each cycle (non-fatal). This is what makes a single search return
+  national + Busofash itineraries together.
 - `.env` — gitignored, per-machine. Contains `MOTIS_UID` and `MOTIS_GID`.
 - `.gitignore` — excludes `data/`, `*.log`, `.env`
-- `data/` — gitignored. Holds OSM extract, GTFS zip, generated config, the
+- `data/` — gitignored. Holds OSM extract, GTFS zip(s), generated config, the
   built routing index, and the runtime database.
 
 No Dockerfile: we use the upstream `ghcr.io/motis-project/motis:latest` image
