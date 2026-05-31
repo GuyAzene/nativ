@@ -111,6 +111,9 @@ Bun.serve({
   fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === "/gtfsrt.pb") {
+      console.log(
+        `[siri-bridge] GET /gtfsrt.pb from ${req.headers.get("user-agent") ?? "?"} (${state.buffer.length} bytes)`,
+      );
       return new Response(state.buffer as unknown as BodyInit, {
         headers: { "content-type": "application/x-protobuf" },
       });
