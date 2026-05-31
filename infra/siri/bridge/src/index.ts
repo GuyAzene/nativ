@@ -58,17 +58,29 @@ async function stopPredictions(
     return cached.predictions;
   }
   const visits = await fetchStopDepartures(BASE_URL!, KEY!, stopCode);
-  const predictions: Record<string, number> = {};
+
+  // The feed can return the same trip as several visits (a fresh GPS row
+  // plus a stale schedule copy with an older RecordedAtTime). Keep, per
+  // trip, the FRESHEST live visit — not whichever happened to come last in
+  // array order — so a stale duplicate can't throw the predicted time off.
+  const best = new Map<string, { eta: number; recordedMs: number }>();
   for (const v of visits) {
     // Only emit predictions for visits backed by a live tracked vehicle.
-    // Schedule-only visits carry an ETA too, but the API must leave those
-    // rows as scheduled (grey), matching the reference board.
+    // Schedule-only visits carry an ETA too, but it equals the timetable
+    // (zero delay), so the API must leave those rows scheduled (grey).
     if (!v.live) continue;
     const tripId = reconstructTripId(v.datedRef, v.dataFrameRef);
     if (!tripId || !v.etaIso) continue;
     const ms = Date.parse(v.etaIso);
-    if (Number.isFinite(ms)) predictions[tripId] = Math.floor(ms / 1000);
+    if (!Number.isFinite(ms)) continue;
+    const recordedMs = v.recordedAt ? Date.parse(v.recordedAt) : 0;
+    const prev = best.get(tripId);
+    if (!prev || recordedMs > prev.recordedMs) {
+      best.set(tripId, { eta: Math.floor(ms / 1000), recordedMs });
+    }
   }
+  const predictions: Record<string, number> = {};
+  for (const [tripId, { eta }] of best) predictions[tripId] = eta;
   depCache.set(stopCode, { at: Date.now(), predictions });
   return predictions;
 }

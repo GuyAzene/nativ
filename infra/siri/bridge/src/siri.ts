@@ -91,8 +91,20 @@ export interface StopDeparture {
    * מקדים/live vs מתוכנן/scheduled): a live visit carries a
    * `VehicleLocation` (and a non-zero `DistanceFromStop`); a schedule-only
    * visit has neither. Only live visits should render green/realtime.
+   *
+   * NOTE (verified against the live feed): position-less visits always have
+   * ExpectedArrivalTime == AimedArrivalTime, i.e. they carry zero delay
+   * information. So there is no realtime signal to recover from a non-GPS
+   * row; greenifying only GPS-backed rows loses nothing.
    */
   live: boolean;
+  /**
+   * When SIRI recorded this visit (ISO 8601). The feed can return the SAME
+   * trip as multiple visits (a fresh GPS row plus a stale schedule copy
+   * with an old RecordedAtTime), so the consumer must dedupe by trip and
+   * keep the freshest entry rather than letting array order decide.
+   */
+  recordedAt?: string;
 }
 
 export async function fetchStopDepartures(
@@ -125,6 +137,7 @@ export async function fetchStopDepartures(
         dataFrameRef: fvjr.DataFrameRef,
         etaIso: j.MonitoredCall?.ExpectedArrivalTime,
         live: hasLocation,
+        recordedAt: visit.RecordedAtTime,
       });
     }
   }
