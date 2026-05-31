@@ -19,6 +19,10 @@ services:
       # wraps the compose command). Not sourced from any .env file.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       MOTIS_URL: http://motis:8080
+      # Optional realtime departures overlay. Set (e.g.
+      # http://siri-bridge:8090) only on a host running the SIRI bridge;
+      # unset elsewhere keeps /stops/:id/upcoming on the static schedule.
+      SIRI_BRIDGE_URL: ${SIRI_BRIDGE_URL:-}
     networks:
       - nativ
 

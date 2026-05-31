@@ -10,7 +10,7 @@
 
 import GtfsRt from "gtfs-realtime-bindings";
 import { fetchSnapshot } from "./siri.ts";
-import { buildFeed, type ConvertStats } from "./convert.ts";
+import { buildFeed, buildStopIndex, type ConvertStats } from "./convert.ts";
 
 const { transit_realtime: rt } = GtfsRt;
 
@@ -27,6 +27,9 @@ if (!BASE_URL || !KEY) {
 interface State {
   buffer: Uint8Array;
   stats: ConvertStats | null;
+  // stop_code -> (trip_id -> predicted arrival epoch seconds), for the
+  // realtime departures board (GET /departures?stop_code=...).
+  stopIndex: Map<string, Map<string, number>>;
   updatedAt: number; // epoch ms of last successful build
   fetchedAt: number; // epoch ms of last fetch attempt
   lastError: string | null;
@@ -36,6 +39,7 @@ interface State {
 const state: State = {
   buffer: emptyFeed(),
   stats: null,
+  stopIndex: new Map(),
   updatedAt: 0,
   fetchedAt: 0,
   lastError: null,
@@ -63,6 +67,7 @@ async function poll(): Promise<void> {
     );
     state.buffer = buffer;
     state.stats = stats;
+    state.stopIndex = buildStopIndex(snap.journeys);
     state.responseTimestamp = snap.responseTimestamp;
     state.updatedAt = Date.now();
     state.lastError = null;
@@ -138,6 +143,26 @@ Bun.serve({
         response_timestamp: state.responseTimestamp,
         last_error: state.lastError,
         poll_interval_ms: POLL_INTERVAL_MS,
+        stops_with_predictions: state.stopIndex.size,
+      });
+    }
+    // Realtime predicted arrivals at a stop, keyed by static trip_id.
+    // The API overlays these onto its scheduled /stops/:id/upcoming rows.
+    if (url.pathname === "/departures") {
+      const stopCode = url.searchParams.get("stop_code");
+      if (!stopCode) {
+        return Response.json({ error: "stop_code required" }, { status: 400 });
+      }
+      const byTrip = state.stopIndex.get(stopCode);
+      const predictions: Record<string, number> = {};
+      if (byTrip) {
+        for (const [tripId, eta] of byTrip) predictions[tripId] = eta;
+      }
+      return Response.json({
+        stop_code: stopCode,
+        age_seconds: state.updatedAt ? ageSec() : null,
+        // trip_id -> predicted arrival, epoch seconds.
+        predictions,
       });
     }
     return new Response("not found", { status: 404 });

@@ -4,6 +4,12 @@ import { sql } from "../db";
 
 const app = new Hono();
 
+// Optional realtime overlay for departures. When set (only where the
+// SIRI->GTFS-RT bridge runs, e.g. http://siri-bridge:8090), the upcoming
+// endpoint asks the bridge for live predicted arrivals at the stop and
+// merges them by trip_id. Unset elsewhere => static schedule only.
+const SIRI_BRIDGE_URL = process.env.SIRI_BRIDGE_URL;
+
 const stopsNearbyQuery = z.object({
   lat: z.coerce.number().min(-90).max(90),
   lon: z.coerce.number().min(-180).max(180),
@@ -159,12 +165,52 @@ app.get("/:id/upcoming", async (c) => {
     LIMIT ${limit}
   `;
 
+  // Realtime overlay: ask the bridge for live predicted arrivals at this
+  // stop and merge by trip_id. Best-effort and gated — if the bridge
+  // isn't configured or the call fails, we ship the static schedule.
+  let realtime = false;
+  let enriched = departures as Array<Record<string, unknown>>;
+  if (SIRI_BRIDGE_URL && departures.length > 0) {
+    try {
+      const codeRows = await sql`
+        SELECT stop_code FROM stops WHERE stop_id = ${id} LIMIT 1
+      `;
+      const stopCode = codeRows[0]?.stop_code as string | undefined;
+      if (stopCode) {
+        const res = await fetch(
+          `${SIRI_BRIDGE_URL}/departures?stop_code=${encodeURIComponent(stopCode)}`,
+          { signal: AbortSignal.timeout(3000) },
+        );
+        if (res.ok) {
+          const body = (await res.json()) as {
+            predictions?: Record<string, number>;
+          };
+          const predictions = body.predictions ?? {};
+          enriched = departures.map((d: Record<string, unknown>) => {
+            const row = d;
+            const eta = predictions[row.trip_id as string];
+            if (eta == null) return { ...row, realtime: false };
+            realtime = true;
+            return {
+              ...row,
+              realtime: true,
+              // Live predicted arrival at this stop, ISO 8601 UTC.
+              predicted_arrival_time: new Date(eta * 1000).toISOString(),
+            };
+          });
+        }
+      }
+    } catch (err) {
+      console.error("[stops] realtime departures overlay failed:", err);
+    }
+  }
+
   return c.json({
-    realtime: false,
+    realtime,
     stop_id: id,
     window_minutes: minutes,
-    count: departures.length,
-    departures,
+    count: enriched.length,
+    departures: enriched,
   });
 });
 
