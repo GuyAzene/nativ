@@ -65,9 +65,12 @@ export function delayMinutes(
 }
 
 // Short rider-facing label for a delay. "On time", "5 min late",
-// "2 min early". Returns null when there's nothing to say.
+// "2 min early". Returns null when there's nothing to say, OR when the
+// delta is implausibly large (> 180 min): that's almost always a stale
+// RT / schedule-reference artifact, not a real 3h+ delay, so callers
+// fall back to a plain "Live" indicator instead of a nonsense number.
 export function formatDelay(minutes: number | null): string | null {
-  if (minutes == null) return null;
+  if (minutes == null || Math.abs(minutes) > 180) return null;
   if (minutes === 0) return 'On time';
   if (minutes > 0) return `${minutes} min late`;
   return `${-minutes} min early`;
