@@ -15,7 +15,9 @@ services:
       PGPORT: 5432
       PGDATABASE: nativ
       PGUSER: nativ
-      PGPASSWORD: ${POSTGRES_PASSWORD}
+      # Injected at launch from Infisical (see Makefile: infisical-run.sh
+      # wraps the compose command). Not sourced from any .env file.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       MOTIS_URL: http://motis:8080
     networks:
       - nativ

@@ -1,5 +1,12 @@
 .PHONY: status logs up down restart api-deploy db-refresh tlv-refresh motis-refresh shell-pg shell-api help
 
+# Injects secrets from Infisical (source of truth) into the wrapped
+# command's environment via a machine identity. Used to start the
+# postgres + api containers so POSTGRES_PASSWORD comes from Infisical,
+# not from any .env file. Requires a per-machine auth file (see
+# infra/siri/.infisical-auth.env.example; on the Mac set INFISICAL_ENV=dev).
+INFISICAL := ./infra/siri/infisical-run.sh
+
 help:
 	@echo "Nativ — common operations"
 	@echo ""
@@ -27,9 +34,9 @@ logs:
 	wait
 
 up:
-	cd infra/postgres && docker compose up -d
+	$(INFISICAL) docker compose -f infra/postgres/docker-compose.yml up -d
 	cd infra/motis && docker compose up -d
-	cd infra/api && docker compose up -d
+	$(INFISICAL) docker compose -f infra/api/docker-compose.yml up -d
 
 down:
 	cd infra/api && docker compose down
@@ -37,9 +44,9 @@ down:
 	cd infra/postgres && docker compose down
 
 restart:
-	cd infra/postgres && docker compose restart
+	$(INFISICAL) docker compose -f infra/postgres/docker-compose.yml restart
 	cd infra/motis && docker compose restart
-	cd infra/api && docker compose restart
+	$(INFISICAL) docker compose -f infra/api/docker-compose.yml restart
 
 db-refresh:
 	./infra/postgres/refresh.sh
@@ -51,7 +58,7 @@ motis-refresh:
 	./infra/motis/refresh.sh
 
 api-deploy:
-	cd infra/api && docker compose up -d --build
+	$(INFISICAL) docker compose -f infra/api/docker-compose.yml up -d --build
 
 shell-pg:
 	docker exec -it nativ-pg psql -U nativ -d nativ
