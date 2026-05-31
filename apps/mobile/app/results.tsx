@@ -21,7 +21,13 @@ import {
   type PlanLeg,
   type PlanV2Response,
 } from '@/lib/api';
-import { formatDuration, formatTimeRange } from '@/lib/format';
+import {
+  delayMinutes,
+  formatDelay,
+  formatDuration,
+  formatTimeRange,
+} from '@/lib/format';
+import { LiveDot } from '@/components/LiveDot';
 import { Chevron } from '@/components/Chevron';
 import { LineBadge, shapeForRouteType } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
@@ -1079,6 +1085,13 @@ function ItineraryCard({
       ? '1 transfer'
       : `${itinerary.transfers} transfers`;
   const includesRail = itineraryHasRail(itinerary);
+  // Realtime: surface the first live transit leg's status on the card.
+  const realtimeLeg = itinerary.legs.find(
+    (l) => l.realtime && l.mode.toUpperCase() !== 'WALK',
+  );
+  const realtimeDelay = realtimeLeg
+    ? delayMinutes(realtimeLeg.scheduled_start_time, realtimeLeg.start_time)
+    : null;
 
   return (
     <Pressable
@@ -1123,6 +1136,20 @@ function ItineraryCard({
           <Text style={styles.timeRange}>
             {formatTimeRange(itinerary.start_time, itinerary.end_time)}
           </Text>
+          {realtimeLeg && (
+            <View style={styles.liveRow}>
+              <LiveDot size={7} />
+              <Text
+                style={[
+                  styles.liveText,
+                  realtimeDelay != null &&
+                    realtimeDelay > 0 && { color: colors.warn },
+                ]}
+              >
+                {formatDelay(realtimeDelay) ?? 'Live'}
+              </Text>
+            </View>
+          )}
           {transferLabel && (
             <Text style={styles.transfers}>{transferLabel}</Text>
           )}
@@ -1595,6 +1622,17 @@ const styles = StyleSheet.create({
   timeRange: {
     ...typography.caption,
     color: colors.textDim,
+  },
+  liveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 3,
+  },
+  liveText: {
+    ...typography.tiny,
+    color: colors.ok,
+    fontWeight: '600',
   },
   transfers: {
     ...typography.tiny,

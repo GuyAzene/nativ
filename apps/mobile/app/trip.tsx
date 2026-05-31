@@ -19,7 +19,8 @@ import { getOperatorBrand } from '@/lib/design/operators';
 import { LineBadge } from '@/components/LineBadge';
 import { ModeIcon } from '@/components/ModeIcon';
 import { IsraelRailLogo } from '@/components/icons/IsraelRailLogo';
-import { formatDuration, formatTime } from '@/lib/format';
+import { delayMinutes, formatDelay, formatDuration, formatTime } from '@/lib/format';
+import { LiveDot } from '@/components/LiveDot';
 import type { IntermediateStop, Itinerary, PlanLeg } from '@/lib/api';
 
 // ─── Row model ───────────────────────────────────────────────────────
@@ -64,6 +65,12 @@ type TimelineRow =
       alightStop: string;
       alightTime: string;
       minutes: number;
+      // Realtime (from MOTIS GTFS-RT). When realtime, board/alight times
+      // are live predictions; the delays (live minus scheduled, minutes)
+      // drive the "X min late" label. Unset on scheduled-only legs.
+      realtime?: boolean;
+      boardDelay?: number | null;
+      alightDelay?: number | null;
       stops: IntermediateStop[];
       // Other lines that physically serve this same (board → alight)
       // hop. Filtered to "presentable" entries (short codes / known
@@ -179,6 +186,9 @@ function buildRows(
         alightStop: leg.to.name,
         alightTime: formatTime(leg.end_time),
         minutes: Math.max(1, Math.round(leg.duration_seconds / 60)),
+        realtime: leg.realtime === true,
+        boardDelay: delayMinutes(leg.scheduled_start_time, leg.start_time),
+        alightDelay: delayMinutes(leg.scheduled_end_time, leg.end_time),
         stops: leg.intermediate_stops ?? [],
         alternates: alts,
         enrichedAlternates,
@@ -748,6 +758,7 @@ function TransitBody({
         <Text style={styles.transitHeadsign} numberOfLines={1}>
           {headsignText}
         </Text>
+        {row.realtime && <LiveDot size={7} />}
       </View>
 
       {allLines.length > 1 && (
@@ -799,8 +810,35 @@ function TransitBody({
           </Text>
         </View>
         <View style={styles.transitTimeBlock}>
-          <Text style={styles.transitTime}>{row.boardTime}</Text>
-          <Text style={styles.transitSubtle}>scheduled</Text>
+          {row.realtime ? (
+            <>
+              <View style={styles.liveTimeRow}>
+                <LiveDot size={6} />
+                <Text style={[styles.transitTime, { color: colors.ok }]}>
+                  {row.boardTime}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.transitSubtle,
+                  {
+                    color:
+                      row.boardDelay != null && row.boardDelay > 0
+                        ? colors.warn
+                        : colors.ok,
+                    fontWeight: '600',
+                  },
+                ]}
+              >
+                {formatDelay(row.boardDelay ?? null) ?? 'Live'}
+              </Text>
+            </>
+          ) : (
+            <>
+              <Text style={styles.transitTime}>{row.boardTime}</Text>
+              <Text style={styles.transitSubtle}>scheduled</Text>
+            </>
+          )}
         </View>
       </View>
 
@@ -835,7 +873,11 @@ function TransitBody({
             {row.alightStop}
           </Text>
         </View>
-        <Text style={styles.transitTime}>{row.alightTime}</Text>
+        <Text
+          style={[styles.transitTime, row.realtime && { color: colors.ok }]}
+        >
+          {row.alightTime}
+        </Text>
       </View>
     </View>
   );
@@ -1210,6 +1252,11 @@ const styles = StyleSheet.create({
   },
   transitTimeBlock: {
     alignItems: 'flex-end',
+  },
+  liveTimeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
   transitTime: {
     ...typography.monoMedium,

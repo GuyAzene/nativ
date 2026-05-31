@@ -50,3 +50,25 @@ export function formatPickedDateTime(d: Date): string {
   if (isSameDay(d, tomorrow)) return `Tomorrow ${time}`;
   return `${DATE_FORMATTER.format(d)}, ${time}`;
 }
+
+// Realtime delay (live time minus scheduled), in minutes. Positive =
+// late, negative = early, 0 = on time. Null if either side is missing.
+export function delayMinutes(
+  scheduledIso?: string,
+  liveIso?: string,
+): number | null {
+  if (!scheduledIso || !liveIso) return null;
+  const d = Math.round(
+    (new Date(liveIso).getTime() - new Date(scheduledIso).getTime()) / 60000,
+  );
+  return Number.isFinite(d) ? d : null;
+}
+
+// Short rider-facing label for a delay. "On time", "5 min late",
+// "2 min early". Returns null when there's nothing to say.
+export function formatDelay(minutes: number | null): string | null {
+  if (minutes == null) return null;
+  if (minutes === 0) return 'On time';
+  if (minutes > 0) return `${minutes} min late`;
+  return `${-minutes} min early`;
+}

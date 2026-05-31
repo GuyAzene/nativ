@@ -213,6 +213,13 @@ export type PlanLeg = {
   // Stops the trip serves between board and alight (exclusive).
   // Server-enriched from stop_times.
   intermediate_stops?: IntermediateStop[];
+  // Realtime (from MOTIS GTFS-RT). When realtime is true, start_time /
+  // end_time are live predictions and scheduled_start_time /
+  // scheduled_end_time are the static-schedule times, so the UI can show
+  // the delay. Unset on synthesizer legs (schedule-based).
+  realtime?: boolean;
+  scheduled_start_time?: string;
+  scheduled_end_time?: string;
 };
 
 export type Itinerary = {
