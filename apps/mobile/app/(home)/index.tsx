@@ -53,10 +53,10 @@ type DepartureGroup = {
   route_type: number | null;
   headsign: string | null;
   routeLongName: string | null;
-  minutes: number[];
-  // True if any of this line's upcoming arrivals is realtime (a live
-  // tracked vehicle). The `minutes` then use the predicted arrival.
-  hasRealtime: boolean;
+  // Next arrivals for this line. `live` marks a realtime (tracked)
+  // vehicle, whose `min` counts down to the predicted arrival rather
+  // than the schedule.
+  arrivals: { min: number; live: boolean }[];
 };
 
 // MoT GTFS encodes headsigns as "city_station" (e.g. "תל אביב יפו_רכבת מרכז").
@@ -170,19 +170,17 @@ function groupByLine(deps: UpcomingDeparture[]): DepartureGroup[] {
         route_type: d.route_type,
         headsign: d.trip_headsign,
         routeLongName: d.route_long_name,
-        minutes: [],
-        hasRealtime: false,
+        arrivals: [],
       };
       groups.set(line, group);
     }
-    if (live) group.hasRealtime = true;
-    if (group.minutes.length < ARRIVALS_PER_LINE) {
-      group.minutes.push(min);
+    if (group.arrivals.length < ARRIVALS_PER_LINE) {
+      group.arrivals.push({ min, live });
     }
   }
   // Sort groups by their nearest arrival.
   return Array.from(groups.values()).sort(
-    (a, b) => (a.minutes[0] ?? Infinity) - (b.minutes[0] ?? Infinity),
+    (a, b) => (a.arrivals[0]?.min ?? Infinity) - (b.arrivals[0]?.min ?? Infinity),
   );
 }
 
@@ -765,8 +763,8 @@ function DepartureRow({
   isLast: boolean;
 }) {
   const { city, station } = parseHeadsign(group.headsign, group.routeLongName);
-  const [first, ...rest] = group.minutes;
-  const isNow = first === 0;
+  const [first, ...rest] = group.arrivals;
+  const isNow = first?.min === 0;
 
   return (
     <View style={[styles.departureRow, !isLast && styles.departureRowDivider]}>
@@ -799,12 +797,12 @@ function DepartureRow({
       {/* ETA cluster: nearest big, next two small trailing. */}
       <View style={styles.departureEta}>
         <View style={styles.departureEtaPrimary}>
-          {group.hasRealtime && <LiveDot size={7} />}
+          {first?.live && <LiveDot size={7} />}
           <Text
             style={[
               styles.departureMin,
               {
-                color: group.hasRealtime
+                color: first?.live
                   ? colors.ok
                   : isNow
                   ? colors.accent
@@ -812,16 +810,27 @@ function DepartureRow({
               },
             ]}
           >
-            {isNow ? 'now' : first}
+            {isNow ? 'now' : first?.min}
           </Text>
           {!isNow && first !== undefined && (
             <Text style={styles.departureMinUnit}>min</Text>
           )}
         </View>
         {rest.length > 0 && (
-          <Text style={styles.departureEtaTrail} numberOfLines={1}>
-            {rest.join(' · ')}
-          </Text>
+          <View style={styles.departureEtaTrailRow}>
+            {rest.map((a, i) => (
+              <Text
+                key={i}
+                style={[
+                  styles.departureEtaTrail,
+                  a.live && { color: colors.ok, fontWeight: '600' },
+                ]}
+              >
+                {a.min}
+                {i < rest.length - 1 ? ' · ' : ''}
+              </Text>
+            ))}
+          </View>
         )}
       </View>
     </View>
@@ -1070,11 +1079,15 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.textDim,
   },
+  departureEtaTrailRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    marginTop: 2,
+  },
   departureEtaTrail: {
     ...typography.monoSmall,
     fontSize: 11,
     color: colors.textMute,
-    marginTop: 2,
   },
   departuresLoading: {
     paddingVertical: spacing.xl,
