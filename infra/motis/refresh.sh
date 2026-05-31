@@ -35,6 +35,22 @@ fi
 log "Copying fresh GTFS from infra/postgres/data/"
 cp "$GTFS_SOURCE" "${DATA_DIR}/${GTFS_FILE}"
 
+# Rebuild the TLV Busofash second-dataset feed from the reconciled
+# Postgres data (canonical stop ids). Non-fatal: if it fails or the
+# reconciliation map is absent, MOTIS rebuilds national-only. The
+# config references tlv-busofash.zip only if setup.sh added it; a
+# missing zip there would fail the import, so we keep the previous zip
+# on failure rather than deleting it.
+TLV_BUILD="${SCRIPT_DIR}/build-tlv-feed.sh"
+if [ -x "$TLV_BUILD" ]; then
+  log "Rebuilding TLV Busofash second-dataset feed..."
+  if "$TLV_BUILD"; then
+    log "TLV feed rebuilt"
+  else
+    log "WARNING: TLV feed rebuild failed — keeping previous tlv-busofash.zip if present"
+  fi
+fi
+
 # Remove stale index marker so MOTIS rebuilds
 log "Removing old MOTIS index"
 rm -rf "${DATA_DIR}/data"

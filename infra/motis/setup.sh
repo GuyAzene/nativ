@@ -11,6 +11,10 @@ OSM_URL="https://download.geofabrik.de/asia/israel-and-palestine-latest.osm.pbf"
 OSM_FILE="israel-and-palestine-latest.osm.pbf"
 GTFS_FILE="israel-public-transportation.zip"
 GTFS_SOURCE="${SCRIPT_DIR}/../postgres/data/${GTFS_FILE}"
+# Second dataset: the TLV Busofash weekend feed, built by
+# build-tlv-feed.sh from the reconciled Postgres data. Added to the
+# MOTIS config so it routes jointly with national.
+TLV_FEED="tlv-busofash.zip"
 
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
 
@@ -91,6 +95,34 @@ if [ ! -f "${DATA_DIR}/config.yml" ]; then
   # better matching when MoT feed coords are slightly off-network.
   sed_inplace 's/extend_missing_footpaths: false/extend_missing_footpaths: true/' "${DATA_DIR}/config.yml"
   sed_inplace 's/use_osm_stop_coordinates: false/use_osm_stop_coordinates: true/' "${DATA_DIR}/config.yml"
+
+  # Add the TLV Busofash feed as a SECOND dataset so MOTIS routes it
+  # jointly with national. merge_dupes_inter_src lets MOTIS treat
+  # co-located stops across the two feeds as one physical station, so a
+  # rider can transfer between a national line and a Busofash line at
+  # the same stop. The TLV feed uses canonical (national) stop ids from
+  # the Postgres reconciliation, so MOTIS-returned ids stay consistent
+  # with public.stops for the API's lookups. Only added if the feed zip
+  # has been built (build-tlv-feed.sh); otherwise a single-dataset
+  # config is generated unchanged.
+  if [ -f "${DATA_DIR}/${TLV_FEED}" ]; then
+    log "Adding TLV Busofash as a second MOTIS dataset (merge_dupes_inter_src)"
+    sed_inplace 's/merge_dupes_inter_src: false/merge_dupes_inter_src: true/' "${DATA_DIR}/config.yml"
+    awk -v zip="$TLV_FEED" '
+      { print }
+      /extend_calendar: false/ && !done {
+        print "    tlv-busofash:"
+        print "      path: " zip
+        print "      default_bikes_allowed: false"
+        print "      default_cars_allowed: false"
+        print "      extend_calendar: false"
+        done=1
+      }
+    ' "${DATA_DIR}/config.yml" > "${DATA_DIR}/config.yml.tmp" \
+      && mv "${DATA_DIR}/config.yml.tmp" "${DATA_DIR}/config.yml"
+  else
+    log "TLV feed ${TLV_FEED} not present; generating single-dataset config"
+  fi
 
   log "Adding server stanza for UI"
   cat >> "${DATA_DIR}/config.yml" <<EOF
