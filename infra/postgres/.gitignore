@@ -1,5 +1,6 @@
 .env
 pgdata/
 data/
+data-tlv/
 refresh.log
 refresh-cron.log

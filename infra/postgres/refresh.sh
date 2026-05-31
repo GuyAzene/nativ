@@ -88,6 +88,24 @@ log "Enriching GTFS zip with synthetic parent_station + transfers.txt..."
 
 log "=== Refresh complete ==="
 
+# Chain the TLV Busofash (weekend Shabbat-service) feed refresh into the
+# isolated `tlv` schema. Same nightly sequence so both feeds stay fresh
+# together, but NON-FATAL: a TLV download/import failure must never
+# block the national feed (already done above) or the MOTIS rebuild
+# (below). The TLV feed is independent of MOTIS for now — routing over
+# it is part of the deferred RT integration step.
+TLV_REFRESH="${SCRIPT_DIR}/tlv-refresh.sh"
+if [ -x "$TLV_REFRESH" ]; then
+  log "Chaining TLV feed refresh..."
+  if "$TLV_REFRESH"; then
+    log "TLV feed refresh complete"
+  else
+    log "WARNING: TLV feed refresh failed — national feed + MOTIS continue unaffected"
+  fi
+else
+  log "WARNING: $TLV_REFRESH not executable; skipping TLV refresh"
+fi
+
 # Chain MOTIS refresh: the routing index must be rebuilt from the same
 # GTFS feed we just imported, otherwise MOTIS emits trip_ids that
 # don't exist in our trips table and enrichLegsWithHeadway silently

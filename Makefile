@@ -1,4 +1,4 @@
-.PHONY: status logs up down restart api-deploy db-refresh motis-refresh shell-pg shell-api help
+.PHONY: status logs up down restart api-deploy db-refresh tlv-refresh motis-refresh shell-pg shell-api help
 
 help:
 	@echo "Nativ — common operations"
@@ -9,7 +9,8 @@ help:
 	@echo "  make down           Stop everything"
 	@echo "  make restart        Restart everything"
 	@echo ""
-	@echo "  make db-refresh     Run Postgres GTFS refresh"
+	@echo "  make db-refresh     Run Postgres GTFS refresh (national + chained TLV)"
+	@echo "  make tlv-refresh    Run only the TLV Busofash feed refresh"
 	@echo "  make motis-refresh  Run MOTIS index refresh"
 	@echo "  make api-deploy     Rebuild and restart API"
 	@echo ""
@@ -42,6 +43,9 @@ restart:
 
 db-refresh:
 	./infra/postgres/refresh.sh
+
+tlv-refresh:
+	./infra/postgres/tlv-refresh.sh
 
 motis-refresh:
 	./infra/motis/refresh.sh

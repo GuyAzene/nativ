@@ -156,7 +156,23 @@ caused a 36s p50 blowout once; the protocol is now codified.
 - `import.sql` — bulk-load CSVs into tables, with date conversion for calendar
 - `post_import.sql` — adds geom column, spatial index, B-tree indexes, ANALYZE
 - `refresh.sh` — full pipeline: download, BOM-strip, import, index. Cross-platform
-  (handles BSD/GNU stat and sed differences).
+  (handles BSD/GNU stat and sed differences). Chains the TLV feed refresh
+  (non-fatal) then the MOTIS refresh.
+- `tlv-schema.sql` / `tlv-import.sql` / `tlv-post-import.sql` / `tlv-refresh.sh`
+  — the Tel Aviv Busofash (weekend Shabbat-service) GTFS feed, loaded into an
+  isolated `tlv` Postgres schema. Separate publisher (HopOn Mobility for the
+  TLV municipality), Fri/Sat + holidays only, tiny (~37 routes, ~1k stops,
+  ~1.8k trips, ~75k stop_times). Kept in its own schema because GTFS IDs are
+  feed-local: TLV's numeric stop_id/route_id/agency_id/service_id would collide
+  with the national feed (TLV trip_ids are UUIDs, collision-proof). Import
+  gotchas handled: stop_times column order differs and carries an extra
+  `location_id` (loaded via raw temp then projected), trips.txt has stray
+  unquoted `"` (QUOTE E'\b'), calendar/calendar_dates dates are YYYYMMDD. This
+  is the only available GTFS-RT source (api.busnear.by, 10s updates, in-service
+  only) and exists to develop and test the realtime path while the MoT national
+  feed has no RT yet. End goal: blended result lists (last Busofash plus first
+  national departures on a Saturday evening) via MOTIS multi-dataset routing,
+  NOT by merging storage. RT wiring and MOTIS integration are deferred.
 
 ## Files in `infra/motis/`
 
