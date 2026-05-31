@@ -60,6 +60,10 @@ async function stopPredictions(
   const visits = await fetchStopDepartures(BASE_URL!, KEY!, stopCode);
   const predictions: Record<string, number> = {};
   for (const v of visits) {
+    // Only emit predictions for visits backed by a live tracked vehicle.
+    // Schedule-only visits carry an ETA too, but the API must leave those
+    // rows as scheduled (grey), matching the reference board.
+    if (!v.live) continue;
     const tripId = reconstructTripId(v.datedRef, v.dataFrameRef);
     if (!tripId || !v.etaIso) continue;
     const ms = Date.parse(v.etaIso);

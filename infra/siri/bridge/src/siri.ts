@@ -82,6 +82,17 @@ export interface StopDeparture {
   dataFrameRef?: string;
   /** Predicted arrival at this stop, ISO 8601 with offset. */
   etaIso?: string;
+  /**
+   * True only when a real tracked vehicle backs this visit. The MoT feed
+   * does NOT populate the SIRI `Monitored` flag, and it emits an
+   * ExpectedArrivalTime for schedule-only rows too (just a copy of the
+   * timetable), so "has an ETA" is NOT "is live". The actual discriminator,
+   * verified field-by-field against the reference board (busnearby's
+   * מקדים/live vs מתוכנן/scheduled): a live visit carries a
+   * `VehicleLocation` (and a non-zero `DistanceFromStop`); a schedule-only
+   * visit has neither. Only live visits should render green/realtime.
+   */
+  live: boolean;
 }
 
 export async function fetchStopDepartures(
@@ -106,10 +117,14 @@ export async function fetchStopDepartures(
       const j = visit?.MonitoredVehicleJourney;
       if (!j) continue;
       const fvjr = j.FramedVehicleJourneyRef ?? {};
+      const loc = j.VehicleLocation;
+      const hasLocation =
+        loc != null && num(loc.Latitude) != null && num(loc.Longitude) != null;
       out.push({
         datedRef: fvjr.DatedVehicleJourneyRef,
         dataFrameRef: fvjr.DataFrameRef,
         etaIso: j.MonitoredCall?.ExpectedArrivalTime,
+        live: hasLocation,
       });
     }
   }
