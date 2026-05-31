@@ -65,6 +65,40 @@ if [ "$ACTIVE" != "t" ]; then
   log "WARNING: today's date is outside the calendar window — feed may be stale"
 fi
 
+# Load + merge the TLV Busofash (weekend Shabbat-service) feed. This
+# runs BEFORE the headway matview and gtfs-enrich so the merged TLV
+# routes get headway stats and ride the same MOTIS feed as national.
+# Two phases:
+#   1. tlv-refresh.sh — download + load the tlv schema (isolated).
+#   2. tlv-merge.sql  — reconcile TLV stops onto national stop_ids and
+#      append TLV routes/trips/stop_times into public so it routes and
+#      enriches exactly like the national feed.
+# NON-FATAL throughout: a TLV failure must never block the national
+# feed (already imported above) or the MOTIS rebuild. TLV_OK gates the
+# merge on a successful load.
+TLV_OK=0
+TLV_REFRESH="${SCRIPT_DIR}/tlv-refresh.sh"
+if [ -x "$TLV_REFRESH" ]; then
+  log "Loading TLV feed into tlv schema..."
+  if "$TLV_REFRESH"; then
+    TLV_OK=1
+  else
+    log "WARNING: TLV feed load failed — continuing national + MOTIS unaffected"
+  fi
+else
+  log "WARNING: $TLV_REFRESH not executable; skipping TLV feed"
+fi
+
+if [ "$TLV_OK" = "1" ]; then
+  log "Merging TLV feed into public (stop reconciliation + append)..."
+  if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+       -f - < tlv-merge.sql > /dev/null; then
+    log "TLV merge into public complete"
+  else
+    log "WARNING: TLV merge failed — national feed unaffected, TLV absent from public this cycle"
+  fi
+fi
+
 # Build the route_headway materialized view (and its dependency
 # route_rep_stop). Used by the routing pipeline's risk_premium(headway)
 # and missed-cycle buffer. CREATE IF NOT EXISTS handles first run;
@@ -87,24 +121,6 @@ log "Enriching GTFS zip with synthetic parent_station + transfers.txt..."
   >> "$LOG" 2>&1
 
 log "=== Refresh complete ==="
-
-# Chain the TLV Busofash (weekend Shabbat-service) feed refresh into the
-# isolated `tlv` schema. Same nightly sequence so both feeds stay fresh
-# together, but NON-FATAL: a TLV download/import failure must never
-# block the national feed (already done above) or the MOTIS rebuild
-# (below). The TLV feed is independent of MOTIS for now — routing over
-# it is part of the deferred RT integration step.
-TLV_REFRESH="${SCRIPT_DIR}/tlv-refresh.sh"
-if [ -x "$TLV_REFRESH" ]; then
-  log "Chaining TLV feed refresh..."
-  if "$TLV_REFRESH"; then
-    log "TLV feed refresh complete"
-  else
-    log "WARNING: TLV feed refresh failed — national feed + MOTIS continue unaffected"
-  fi
-else
-  log "WARNING: $TLV_REFRESH not executable; skipping TLV refresh"
-fi
 
 # Chain MOTIS refresh: the routing index must be rebuilt from the same
 # GTFS feed we just imported, otherwise MOTIS emits trip_ids that
