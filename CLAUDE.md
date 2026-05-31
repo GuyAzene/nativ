@@ -82,7 +82,22 @@ Code flows Mac → GitHub → guy-cloud. Never edit files directly on guy-cloud.
   on disk, owned by container uid 999. Gitignored.
 
 - **`.env` per machine, never committed.** `.env.example` is the template that IS
-  committed. Each machine has its own local password.
+  committed. `.env` files hold only NON-secret per-machine config now
+  (`PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`, `API_HOST_BIND`, `MOTIS_UID/GID`).
+
+- **Infisical is the source of truth for secrets.** All real secrets live in the
+  Infisical cloud project (`dev` env = Mac, `prod` env = guy-cloud), never in
+  `.env` or git. Three secrets today: `POSTGRES_PASSWORD` (the DB password) and
+  `MOT_SIRI_BASE_URL` / `MOT_SIRI_KEY` (the MoT SIRI realtime creds). Services
+  that need a secret are launched via `infra/siri/infisical-run.sh`, which
+  authenticates a per-machine Infisical machine identity (creds in a gitignored
+  `infra/siri/.infisical-auth.env`, NEVER read by the assistant) and injects the
+  secrets into the process env. The Makefile's `up`/`restart`/`api-deploy` wrap
+  the postgres + api compose commands with it so `POSTGRES_PASSWORD` comes from
+  Infisical. Postgres passwords are still per-machine: each Infisical env must
+  hold that machine's actual DB password (a mismatch shows as
+  `password authentication failed for user "nativ"`). Caveat: starting the
+  containers now requires the machine-identity auth file on that box.
 
 - **Project-level compose name.** `docker-compose.yml` declares `name: nativ-postgres`
   explicitly so the project name doesn't depend on what folder docker compose is
@@ -313,8 +328,14 @@ validity window expired in the static index.
   Postgres client) was added in 1.2; older versions break the API at startup.
 - Don't introduce a `DATABASE_URL` for the API. Random base64 passwords contain
   characters that break URL parsing. The API uses discrete `PGHOST`/`PGPORT`/
-  `PGDATABASE`/`PGUSER`/`PGPASSWORD` env vars, consumed by `Bun.SQL` as an
-  options object.
+  `PGDATABASE`/`PGUSER` env vars plus the password, consumed by `Bun.SQL` as an
+  options object. `db.ts` reads the password from `POSTGRES_PASSWORD` (the
+  Infisical secret name) and falls back to `PGPASSWORD`.
+- Don't put real secrets in `.env` files or commit them. Infisical is the source
+  of truth (see "Infisical is the source of truth for secrets" above). To run a
+  service that needs a secret, wrap the command in `infra/siri/infisical-run.sh`
+  (the Makefile already does for postgres + api). Never `cat`/`read` an
+  `infra/siri/.infisical-auth.env` or `*.env.bak` — they hold real credentials.
 - Don't put new services on host port 3000 on guy-cloud. It's reserved for
   `nativ-api`. (Open WebUI lost a fight here.)
 - Don't re-investigate OTP2's `filterItinerariesWithSameFirstOrLastTrip`

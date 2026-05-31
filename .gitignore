@@ -1,3 +1,6 @@
 node_modules/
 .DS_Store
 *.log
+# Secret-bearing files: never commit. Real secrets live in Infisical.
+*.env.bak
+.infisical-auth.env
