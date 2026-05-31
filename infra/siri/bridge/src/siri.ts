@@ -71,6 +71,51 @@ export async function fetchSnapshot(
   return parseSnapshot(await res.json());
 }
 
+// ── Per-stop StopMonitoring (the departures board source) ────────────
+// The system snapshot (AllActiveTripsFilter) only carries a vehicle's
+// onward calls, so it misses arrivals whose StopPointRef we can't match
+// to a stop_code. A direct per-stop StopMonitoring query returns the
+// COMPLETE set of predicted arrivals at one stop, exactly like the
+// official apps. Used for GET /departures.
+export interface StopDeparture {
+  datedRef?: string;
+  dataFrameRef?: string;
+  /** Predicted arrival at this stop, ISO 8601 with offset. */
+  etaIso?: string;
+}
+
+export async function fetchStopDepartures(
+  baseUrl: string,
+  key: string,
+  stopCode: string,
+  timeoutMs = 15000,
+): Promise<StopDeparture[]> {
+  // PreviewInterval=PT60M to cover the same 60-minute board window.
+  const url =
+    `${baseUrl.replace(/\/+$/, "")}/2.8/json?Key=${key}` +
+    `&MonitoringRef=${encodeURIComponent(stopCode)}&PreviewInterval=PT60M`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) {
+    throw new Error(`SIRI stop ${stopCode}: ${res.status} ${res.statusText}`);
+  }
+  const data: any = await res.json();
+  const sd = data?.Siri?.ServiceDelivery;
+  const out: StopDeparture[] = [];
+  for (const del of toArray<any>(sd?.StopMonitoringDelivery)) {
+    for (const visit of toArray<any>(del?.MonitoredStopVisit)) {
+      const j = visit?.MonitoredVehicleJourney;
+      if (!j) continue;
+      const fvjr = j.FramedVehicleJourneyRef ?? {};
+      out.push({
+        datedRef: fvjr.DatedVehicleJourneyRef,
+        dataFrameRef: fvjr.DataFrameRef,
+        etaIso: j.MonitoredCall?.ExpectedArrivalTime,
+      });
+    }
+  }
+  return out;
+}
+
 // Exported for offline testing against a captured payload.
 export function parseSnapshot(data: any): SiriSnapshot {
   const sd = data?.Siri?.ServiceDelivery;

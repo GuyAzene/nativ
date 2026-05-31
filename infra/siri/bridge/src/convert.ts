@@ -51,33 +51,6 @@ function epochSec(iso: string | undefined): number | undefined {
 
 const SCHEDULED = rt.TripDescriptor.ScheduleRelationship.SCHEDULED;
 
-// Index for the realtime departures board: stop_code -> (trip_id ->
-// predicted arrival epoch seconds). Built from the same journeys, so a
-// per-stop lookup is O(1) at request time. Keyed by StopPointRef (the
-// national stop_code) and the reconstructed static trip_id, which is
-// exactly what the API's /stops/:id/upcoming rows carry.
-export function buildStopIndex(
-  journeys: SiriJourney[],
-): Map<string, Map<string, number>> {
-  const index = new Map<string, Map<string, number>>();
-  for (const j of journeys) {
-    const tripId = reconstructTripId(j.datedRef, j.dataFrameRef);
-    if (!tripId) continue;
-    for (const c of j.calls) {
-      if (!c.stopPointRef || !c.expectedArrival) continue;
-      const eta = epochSec(c.expectedArrival);
-      if (eta == null) continue;
-      let byTrip = index.get(c.stopPointRef);
-      if (!byTrip) {
-        byTrip = new Map();
-        index.set(c.stopPointRef, byTrip);
-      }
-      byTrip.set(tripId, eta);
-    }
-  }
-  return index;
-}
-
 export function buildFeed(
   journeys: SiriJourney[],
   nowSec: number,
