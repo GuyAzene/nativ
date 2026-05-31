@@ -1,0 +1,29 @@
+# SIRI -> GTFS-RT bridge. Runs only on a host where the MoT SIRI endpoint
+# is reachable (IP-locked + credentials). Joins the shared nativ-network
+# so MOTIS can poll it at http://siri-bridge:8090/gtfsrt.pb.
+#
+# Start with secrets injected (the SIRI creds come from .env or a secret
+# manager):
+#   ./infra/secrets-run.sh docker compose -f infra/siri/docker-compose.yml up -d --build
+name: nativ-siri-bridge
+
+services:
+  siri-bridge:
+    build:
+      context: .
+      dockerfile: bridge/Dockerfile
+    container_name: nativ-siri-bridge
+    hostname: siri-bridge
+    restart: unless-stopped
+    environment:
+      MOT_SIRI_BASE_URL: ${MOT_SIRI_BASE_URL}
+      MOT_SIRI_KEY: ${MOT_SIRI_KEY}
+      PORT: 8090
+      SIRI_POLL_INTERVAL_MS: ${SIRI_POLL_INTERVAL_MS:-30000}
+    networks:
+      - nativ
+
+networks:
+  nativ:
+    external: true
+    name: nativ-network

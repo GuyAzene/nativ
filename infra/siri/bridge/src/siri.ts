@@ -1,0 +1,115 @@
+// Fetch + parse the MoT SIRI-SM snapshot into a normalized list of
+// vehicle journeys. Uses the system-wide AllActiveTripsFilter snapshot
+// (JSON, calls detail), which the Data Center regenerates every ~30s and
+// which carries, per vehicle: its position and predicted arrival times
+// to every stop it has not yet visited (OnwardCalls).
+//
+// SIRI-Lite is HTTP GET; the request is <base>/2.8/json?Key=...&params.
+// The endpoint is IP-locked by MoT, so this only works from an
+// allowlisted host.
+
+export interface SiriCall {
+  /** Stop order on the trip; SIRI says first stop is Order 1. Maps to GTFS stop_sequence. */
+  order: number;
+  /** ISO8601 with offset, e.g. 2026-05-31T14:53:00+03:00 */
+  expectedArrival?: string;
+  /** National stop_code (not our stop_id). */
+  stopPointRef?: string;
+}
+
+export interface SiriJourney {
+  recordedAt?: string;
+  lineRef?: string;
+  /** FramedVehicleJourneyRef.DatedVehicleJourneyRef ("0" => unscheduled). */
+  datedRef?: string;
+  /** FramedVehicleJourneyRef.DataFrameRef, e.g. "2026-05-31". */
+  dataFrameRef?: string;
+  operatorRef?: string;
+  vehicleRef?: string;
+  lat?: number;
+  lon?: number;
+  bearing?: number;
+  /** km/h per the MoT feed. */
+  velocityKmh?: number;
+  calls: SiriCall[];
+}
+
+export interface SiriSnapshot {
+  responseTimestamp?: string;
+  journeys: SiriJourney[];
+}
+
+function toArray<T>(v: T | T[] | undefined | null): T[] {
+  if (v == null) return [];
+  return Array.isArray(v) ? v : [v];
+}
+
+function num(v: unknown): number | undefined {
+  if (v == null) return undefined;
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+const SNAPSHOT_QUERY =
+  "MonitoringRef=AllActiveTripsFilter&StopVisitDetailLevel=calls";
+
+export function snapshotUrl(baseUrl: string, key: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}/2.8/json?Key=${key}&${SNAPSHOT_QUERY}`;
+}
+
+export async function fetchSnapshot(
+  baseUrl: string,
+  key: string,
+  timeoutMs = 45000,
+): Promise<SiriSnapshot> {
+  const res = await fetch(snapshotUrl(baseUrl, key), {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    throw new Error(`SIRI request failed: ${res.status} ${res.statusText}`);
+  }
+  return parseSnapshot(await res.json());
+}
+
+// Exported for offline testing against a captured payload.
+export function parseSnapshot(data: any): SiriSnapshot {
+  const sd = data?.Siri?.ServiceDelivery;
+  const journeys: SiriJourney[] = [];
+  for (const del of toArray<any>(sd?.StopMonitoringDelivery)) {
+    for (const visit of toArray<any>(del?.MonitoredStopVisit)) {
+      const j = visit?.MonitoredVehicleJourney;
+      if (!j) continue;
+      const fvjr = j.FramedVehicleJourneyRef ?? {};
+      const calls: SiriCall[] = [];
+      const pushCall = (c: any) => {
+        const order = num(c?.Order);
+        if (order == null) return;
+        calls.push({
+          order,
+          expectedArrival: c?.ExpectedArrivalTime,
+          stopPointRef: c?.StopPointRef,
+        });
+      };
+      // MonitoredCall is the stop the vehicle is at / just passed; it
+      // usually has no prediction in snapshot mode. OnwardCalls carry
+      // the predictions for every stop ahead.
+      pushCall(j.MonitoredCall);
+      for (const oc of toArray<any>(j.OnwardCalls?.OnwardCall)) pushCall(oc);
+
+      journeys.push({
+        recordedAt: visit.RecordedAtTime,
+        lineRef: j.LineRef,
+        datedRef: fvjr.DatedVehicleJourneyRef,
+        dataFrameRef: fvjr.DataFrameRef,
+        operatorRef: j.OperatorRef,
+        vehicleRef: j.VehicleRef,
+        lat: num(j.VehicleLocation?.Latitude),
+        lon: num(j.VehicleLocation?.Longitude),
+        bearing: num(j.Bearing),
+        velocityKmh: num(j.Velocity),
+        calls,
+      });
+    }
+  }
+  return { responseTimestamp: sd?.ResponseTimestamp, journeys };
+}
