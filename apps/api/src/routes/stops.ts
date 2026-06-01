@@ -326,24 +326,36 @@ app.get("/:id/upcoming", async (c) => {
     // One time axis: predicted for live, SIRI-or-GTFS schedule otherwise.
     .sort((a, b) => a.eff - b.eff);
 
-  // Collapse rows that would render identically — same line + same displayed
-  // minute. This catches the residual case where a leftover live SIRI trip
-  // and a static row describe the same physical bus but their origin
-  // departures differ by a hair, so the exact-key join didn't unify them.
-  // A live row wins over a grey one at the same (line, minute).
-  const byDisplay = new Map<string, { row: Record<string, unknown>; eff: number }>();
-  for (const item of ranked) {
-    const row = item.row as Record<string, unknown>;
-    const line = String(row.route_short_name ?? "");
-    const minute = Math.floor(item.eff / 60);
-    const key = `${line}|${minute}`;
-    const prev = byDisplay.get(key);
-    if (!prev || (item.row.realtime && !prev.row.realtime)) {
-      byDisplay.set(key, item);
-    }
+  // Drop a GREY row when a LIVE row of the same line arrives within
+  // DEDUP_WINDOW. Such a grey is almost always the same physical bus the
+  // exact (route_id, origin) join missed by a minute (SIRI's origin time
+  // drifts from our GTFS), surfacing once as a matched live/orphan row and
+  // again as an unmatched grey — the duplicate (one green, one white) at
+  // nearly the same minute. Collapsing grey-into-live removes the clutter
+  // and matches the reference board, which shows only the live one.
+  //
+  // Deliberately one-directional: we NEVER drop a live row, so a genuinely
+  // distinct tracked bus can't be hidden. Two live rows close together are
+  // kept (real bunching); two grey rows close together are kept (we don't
+  // merge schedule). At worst this hides a scheduled twin ~1-2 min from a
+  // live bus, which is the right call for the board.
+  const DEDUP_WINDOW = 150; // seconds
+  const liveMinsByLine = new Map<string, number[]>();
+  for (const { row, eff } of ranked) {
+    if (!row.realtime) continue;
+    const line = String((row as Record<string, unknown>).route_short_name ?? "");
+    (liveMinsByLine.get(line) ?? liveMinsByLine.set(line, []).get(line)!).push(eff);
   }
+  const deduped = ranked.filter(({ row, eff }) => {
+    if (row.realtime) return true; // never drop a live row
+    const line = String((row as Record<string, unknown>).route_short_name ?? "");
+    const liveTimes = liveMinsByLine.get(line);
+    if (!liveTimes) return true;
+    // Drop this grey row if a live row of the same line is within the window.
+    return !liveTimes.some((lt) => Math.abs(lt - eff) <= DEDUP_WINDOW);
+  });
 
-  const enriched = [...byDisplay.values()]
+  const enriched = deduped
     .sort((a, b) => a.eff - b.eff)
     .slice(0, limit)
     .map(({ row }) => {
