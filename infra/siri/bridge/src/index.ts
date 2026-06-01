@@ -46,19 +46,26 @@ const state: State = {
 // stop don't hammer the SIRI endpoint. trip_id -> predicted epoch sec.
 const DEP_CACHE_MS = 15000;
 
-// One predicted arrival at the stop, keyed by LINE (not trip_id). SIRI's
-// DatedVehicleJourneyRef is not reliably the GTFS trip_id (line 66's dvjr
-// `499336` exists in no feed version; only ~5/9 dvjr matched), so the API
-// matches these to static rows by (line + arrival time) instead.
-interface LineArrival {
-  /** Predicted arrival epoch sec. */
+// One predicted arrival at the stop, identified by its exact GTFS trip via
+// (lineRef == route_id) + (originDeparture == trip's first-stop departure).
+// Verified: (route_id, origin-departure-minute) is unique per route per day,
+// and SIRI's LineRef/OriginAimedDepartureTime map to GTFS route_id/origin
+// departure to the minute. This is stable across feed publications, unlike
+// SIRI's DatedVehicleJourneyRef (line 66's dvjr `499336` exists in no feed
+// version), which is why we join on this instead of trip_id.
+interface TripArrival {
+  /** SIRI LineRef == GTFS route_id. */
+  lineRef: string;
+  /** OriginAimedDepartureTime as "HH:MM". */
+  originDeparture: string;
+  /** Predicted arrival at this stop, epoch sec. */
   eta: number;
   /** True when a tracked vehicle backs it (green); false = SIRI schedule. */
   live: boolean;
 }
 interface StopBoard {
-  /** PublishedLineName -> arrivals (ascending by eta), live + scheduled. */
-  arrivals: Record<string, LineArrival[]>;
+  /** One entry per identified trip arriving at this stop. */
+  arrivals: TripArrival[];
 }
 const depCache = new Map<string, { at: number; board: StopBoard }>();
 
@@ -69,30 +76,37 @@ async function stopBoard(stopCode: string): Promise<StopBoard> {
   }
   const visits = await fetchStopDepartures(BASE_URL!, KEY!, stopCode);
 
-  // Group by line, dedupe identical (eta, live) so the same trip seen as
-  // several visits doesn't double-count, then sort ascending by eta. The
-  // API zips each line's SIRI arrivals against that line's static rows in
-  // time order.
-  const byLine = new Map<string, Map<string, LineArrival>>();
+  // Key by (lineRef, originDeparture) — the exact trip identity. Dedupe the
+  // same trip seen as several visits (a fresh live row + a stale schedule
+  // copy); prefer the live one, and among same-liveness keep the freshest.
+  const byTrip = new Map<string, TripArrival & { recordedMs: number }>();
   for (const v of visits) {
-    if (!v.line || !v.etaIso) continue;
+    if (!v.lineRef || !v.originDeparture || !v.etaIso) continue;
     const ms = Date.parse(v.etaIso);
     if (!Number.isFinite(ms)) continue;
     const eta = Math.floor(ms / 1000);
-    const arr = byLine.get(v.line) ?? new Map<string, LineArrival>();
-    // Key on eta ALONE so the same arrival seen as both a live and a
-    // scheduled visit collapses to one entry; prefer the live flag.
-    const key = String(eta);
-    const existing = arr.get(key);
-    if (!existing || (v.live && !existing.live)) {
-      arr.set(key, { eta, live: v.live });
+    const recordedMs = v.recordedAt ? Date.parse(v.recordedAt) : 0;
+    const key = `${v.lineRef}|${v.originDeparture}`;
+    const existing = byTrip.get(key);
+    const better =
+      !existing ||
+      (v.live && !existing.live) ||
+      (v.live === existing.live && recordedMs > existing.recordedMs);
+    if (better) {
+      byTrip.set(key, {
+        lineRef: v.lineRef,
+        originDeparture: v.originDeparture,
+        eta,
+        live: v.live,
+        recordedMs,
+      });
     }
-    byLine.set(v.line, arr);
   }
-  const board: StopBoard = { arrivals: {} };
-  for (const [line, m] of byLine) {
-    board.arrivals[line] = [...m.values()].sort((a, b) => a.eta - b.eta);
-  }
+  const board: StopBoard = {
+    arrivals: [...byTrip.values()]
+      .map(({ recordedMs, ...a }) => a)
+      .sort((a, b) => a.eta - b.eta),
+  };
   depCache.set(stopCode, { at: Date.now(), board });
   return board;
 }
@@ -212,7 +226,7 @@ Bun.serve({
         return Response.json(
           {
             stop_code: stopCode,
-            arrivals: {},
+            arrivals: [],
             error: err instanceof Error ? err.message : String(err),
           },
           { status: 502 },

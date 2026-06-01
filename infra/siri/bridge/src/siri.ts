@@ -106,13 +106,24 @@ export interface StopDeparture {
    */
   recordedAt?: string;
   /**
-   * PublishedLineName — the human line number ("66", "90", ...). This is
-   * the durable join key. SIRI's DatedVehicleJourneyRef is NOT reliably the
-   * GTFS trip_id (verified: line 66's dvjr `499336` exists in no feed
-   * version; only ~5/9 dvjr matched), so the API matches SIRI visits to
-   * static rows by (line + arrival time) instead of trip_id.
+   * PublishedLineName — the human line number ("66", "90", ...). Display
+   * only; the join is on lineRef + originDeparture below.
    */
   line?: string;
+  /**
+   * SIRI LineRef. Verified == GTFS route_id (2510 -> line 61, 2533 -> 66).
+   * Stable across feed publications, unlike trip_id.
+   */
+  lineRef?: string;
+  /**
+   * OriginAimedDepartureTime as "HH:MM" (Asia/Jerusalem). Verified to equal
+   * the GTFS trip's first-stop departure_time to the minute. Together with
+   * lineRef this is the durable trip identity: (route_id, origin-departure)
+   * is unique per route per day. SIRI's DatedVehicleJourneyRef is NOT
+   * reliably the GTFS trip_id (line 66's dvjr `499336` exists in no feed
+   * version), which is why we join on this instead.
+   */
+  originDeparture?: string;
 }
 
 export async function fetchStopDepartures(
@@ -140,6 +151,12 @@ export async function fetchStopDepartures(
       const loc = j.VehicleLocation;
       const hasLocation =
         loc != null && num(loc.Latitude) != null && num(loc.Longitude) != null;
+      // OriginAimedDepartureTime -> "HH:MM" in Asia/Jerusalem. The MoT feed
+      // emits ISO with a +03:00/+02:00 offset, so the HH:MM in the string is
+      // already local wall time; slice it directly (offset-safe vs Date()).
+      const oadt: string | undefined = j.OriginAimedDepartureTime;
+      const originDeparture =
+        oadt && oadt.length >= 16 ? oadt.slice(11, 16) : undefined;
       out.push({
         datedRef: fvjr.DatedVehicleJourneyRef,
         dataFrameRef: fvjr.DataFrameRef,
@@ -147,6 +164,8 @@ export async function fetchStopDepartures(
         live: hasLocation,
         recordedAt: visit.RecordedAtTime,
         line: j.PublishedLineName,
+        lineRef: j.LineRef,
+        originDeparture,
       });
     }
   }
