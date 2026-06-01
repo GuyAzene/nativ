@@ -333,7 +333,8 @@ app.get("/:id/upcoming", async (c) => {
   // A live row wins over a grey one at the same (line, minute).
   const byDisplay = new Map<string, { row: Record<string, unknown>; eff: number }>();
   for (const item of ranked) {
-    const line = String(item.row.route_short_name ?? "");
+    const row = item.row as Record<string, unknown>;
+    const line = String(row.route_short_name ?? "");
     const minute = Math.floor(item.eff / 60);
     const key = `${line}|${minute}`;
     const prev = byDisplay.get(key);
