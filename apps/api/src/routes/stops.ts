@@ -234,48 +234,102 @@ app.get("/:id/upcoming", async (c) => {
       hour12: false,
     });
 
-  // Per line, an index pointer into its SIRI arrivals. Static rows for a
-  // line are already in ascending departure_time order (SQL ORDER BY), and
-  // each line's SIRI arrivals were sorted ascending by the bridge, so we
-  // consume them in lockstep: row k of line L pairs with SIRI arrival k.
-  const lineCursor: Record<string, number> = {};
+  // Match each static row to the NEAREST-in-time SIRI arrival of the same
+  // line (not by index). Index-zip drifts whenever a bus has already
+  // departed in SIRI's view but our static feed still lists it: the
+  // indices slip by one and every subsequent pairing — and thus every
+  // predicted time — is wrong (the "scatter"). Nearest-time matching is
+  // robust to count/offset differences between the two lists. Each SIRI
+  // arrival is consumed at most once (a Set of used indices per line), so
+  // two static rows can't claim the same arrival.
+  const MATCH_TOLERANCE_SEC = 12 * 60;
+  const usedByLine: Record<string, Set<number>> = {};
 
-  const enriched = (departures as Array<Record<string, unknown>>)
-    .map((d) => {
-      const line = String(d.route_short_name ?? "");
-      const scheduledEpoch = Number(d.scheduled_epoch);
-      const lineArrivals = arrivalsByLine[line];
-      const idx = lineCursor[line] ?? 0;
-      const match = lineArrivals?.[idx];
-      if (match) {
-        lineCursor[line] = idx + 1;
-        if (match.live) {
-          realtime = true;
-          return {
-            row: {
-              ...d,
-              realtime: true,
-              // Live predicted arrival at this stop, ISO 8601 UTC.
-              predicted_arrival_time: new Date(match.eta * 1000).toISOString(),
-            },
-            eff: match.eta,
-          };
-        }
-        // Not tracked, but SIRI carries the operator schedule — show and
-        // sort by THAT (matches the reference board); the row stays grey.
+  const matchNearest = (
+    line: string,
+    schedEpoch: number,
+  ): { eta: number; live: boolean } | null => {
+    const candidates = arrivalsByLine[line];
+    if (!candidates || candidates.length === 0) return null;
+    const used = (usedByLine[line] ??= new Set());
+    let best = -1;
+    let bestDelta = Infinity;
+    for (let i = 0; i < candidates.length; i++) {
+      if (used.has(i)) continue;
+      const delta = Math.abs(candidates[i]!.eta - schedEpoch);
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = i;
+      }
+    }
+    if (best < 0 || bestDelta > MATCH_TOLERANCE_SEC) return null;
+    used.add(best);
+    return candidates[best]!;
+  };
+
+  const staticRows = (departures as Array<Record<string, unknown>>).map((d) => {
+    const line = String(d.route_short_name ?? "");
+    const scheduledEpoch = Number(d.scheduled_epoch);
+    const match = matchNearest(line, scheduledEpoch);
+    if (match) {
+      if (match.live) {
+        realtime = true;
         return {
           row: {
             ...d,
-            realtime: false,
-            departure_time: localHms(match.eta),
-            schedule_source: "siri",
+            realtime: true,
+            predicted_arrival_time: new Date(match.eta * 1000).toISOString(),
           },
           eff: match.eta,
         };
       }
-      // SIRI silent on this line/instance: keep our GTFS schedule.
-      return { row: { ...d, realtime: false }, eff: scheduledEpoch };
-    })
+      return {
+        row: {
+          ...d,
+          realtime: false,
+          departure_time: localHms(match.eta),
+          schedule_source: "siri",
+        },
+        eff: match.eta,
+      };
+    }
+    return { row: { ...d, realtime: false }, eff: scheduledEpoch };
+  });
+
+  // Coverage: SIRI may report more arrivals for a line than our static
+  // window returned (a live bus whose static row fell outside the window,
+  // or extra runs). Surface those leftover LIVE arrivals as their own rows
+  // so the board carries the same realtime breadth as the reference board,
+  // borrowing line-level display fields (operator color, headsign, etc.)
+  // from any static row of the same line.
+  const lineTemplate: Record<string, Record<string, unknown>> = {};
+  for (const d of departures as Array<Record<string, unknown>>) {
+    const line = String(d.route_short_name ?? "");
+    if (!lineTemplate[line]) lineTemplate[line] = d;
+  }
+  const extraRows: Array<{ row: Record<string, unknown>; eff: number }> = [];
+  for (const [line, candidates] of Object.entries(arrivalsByLine)) {
+    const used = usedByLine[line] ?? new Set<number>();
+    const tmpl = lineTemplate[line];
+    if (!tmpl) continue; // line not in our static schedule for this stop/day
+    for (let i = 0; i < candidates.length; i++) {
+      if (used.has(i)) continue;
+      const a = candidates[i]!;
+      if (!a.live) continue; // only resurface tracked buses, not extra schedule
+      realtime = true;
+      extraRows.push({
+        row: {
+          ...tmpl,
+          trip_id: undefined,
+          realtime: true,
+          predicted_arrival_time: new Date(a.eta * 1000).toISOString(),
+        },
+        eff: a.eta,
+      });
+    }
+  }
+
+  const enriched = [...staticRows, ...extraRows]
     // Live rows: keep if arriving now or later (60s grace for "arriving").
     // Non-live rows: strictly future, so the grace window only resurfaces
     // buses we actually have a live prediction for.
