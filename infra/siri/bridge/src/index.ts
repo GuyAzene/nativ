@@ -80,8 +80,9 @@ async function stopBoard(stopCode: string): Promise<StopBoard> {
     if (!Number.isFinite(ms)) continue;
     const eta = Math.floor(ms / 1000);
     const arr = byLine.get(v.line) ?? new Map<string, LineArrival>();
-    const key = `${eta}|${v.live ? 1 : 0}`;
-    // Prefer the live row if both a live and scheduled visit share an eta.
+    // Key on eta ALONE so the same arrival seen as both a live and a
+    // scheduled visit collapses to one entry; prefer the live flag.
+    const key = String(eta);
     const existing = arr.get(key);
     if (!existing || (v.live && !existing.live)) {
       arr.set(key, { eta, live: v.live });
