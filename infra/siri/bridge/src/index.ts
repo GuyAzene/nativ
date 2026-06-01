@@ -10,7 +10,7 @@
 
 import GtfsRt from "gtfs-realtime-bindings";
 import { fetchSnapshot, fetchStopDepartures } from "./siri.ts";
-import { buildFeed, reconstructTripId, type ConvertStats } from "./convert.ts";
+import { buildFeed, type ConvertStats } from "./convert.ts";
 
 const { transit_realtime: rt } = GtfsRt;
 
@@ -45,19 +45,20 @@ const state: State = {
 // StopMonitoring query, cached briefly so repeated views of the same
 // stop don't hammer the SIRI endpoint. trip_id -> predicted epoch sec.
 const DEP_CACHE_MS = 15000;
+
+// One predicted arrival at the stop, keyed by LINE (not trip_id). SIRI's
+// DatedVehicleJourneyRef is not reliably the GTFS trip_id (line 66's dvjr
+// `499336` exists in no feed version; only ~5/9 dvjr matched), so the API
+// matches these to static rows by (line + arrival time) instead.
+interface LineArrival {
+  /** Predicted arrival epoch sec. */
+  eta: number;
+  /** True when a tracked vehicle backs it (green); false = SIRI schedule. */
+  live: boolean;
+}
 interface StopBoard {
-  /** trip_id -> predicted arrival epoch sec, for GPS-tracked (live) buses. */
-  predictions: Record<string, number>;
-  /**
-   * trip_id -> operator schedule epoch sec, for buses NOT yet tracked. The
-   * MoT GTFS we import nightly disagrees with the operator's live SIRI
-   * schedule (AimedArrivalTime) by a few minutes for the same physical run,
-   * and the reference board follows SIRI. Non-live visits always have
-   * Expected == Aimed (verified: zero delay), so the ETA on a non-live row
-   * IS a clean schedule. The API overlays this onto grey rows (they stay
-   * grey) and falls back to our GTFS time for trips SIRI doesn't list.
-   */
-  scheduled: Record<string, number>;
+  /** PublishedLineName -> arrivals (ascending by eta), live + scheduled. */
+  arrivals: Record<string, LineArrival[]>;
 }
 const depCache = new Map<string, { at: number; board: StopBoard }>();
 
@@ -68,27 +69,29 @@ async function stopBoard(stopCode: string): Promise<StopBoard> {
   }
   const visits = await fetchStopDepartures(BASE_URL!, KEY!, stopCode);
 
-  // The feed can return the same trip as several visits (a fresh row plus a
-  // stale copy with an older RecordedAtTime). Keep, per trip, the FRESHEST
-  // visit in its bucket — not whichever came last in array order — so a
-  // stale duplicate can't throw the time off.
-  const live = new Map<string, { eta: number; recordedMs: number }>();
-  const sched = new Map<string, { eta: number; recordedMs: number }>();
+  // Group by line, dedupe identical (eta, live) so the same trip seen as
+  // several visits doesn't double-count, then sort ascending by eta. The
+  // API zips each line's SIRI arrivals against that line's static rows in
+  // time order.
+  const byLine = new Map<string, Map<string, LineArrival>>();
   for (const v of visits) {
-    const tripId = reconstructTripId(v.datedRef, v.dataFrameRef);
-    if (!tripId || !v.etaIso) continue;
+    if (!v.line || !v.etaIso) continue;
     const ms = Date.parse(v.etaIso);
     if (!Number.isFinite(ms)) continue;
-    const recordedMs = v.recordedAt ? Date.parse(v.recordedAt) : 0;
-    const bucket = v.live ? live : sched;
-    const prev = bucket.get(tripId);
-    if (!prev || recordedMs > prev.recordedMs) {
-      bucket.set(tripId, { eta: Math.floor(ms / 1000), recordedMs });
+    const eta = Math.floor(ms / 1000);
+    const arr = byLine.get(v.line) ?? new Map<string, LineArrival>();
+    const key = `${eta}|${v.live ? 1 : 0}`;
+    // Prefer the live row if both a live and scheduled visit share an eta.
+    const existing = arr.get(key);
+    if (!existing || (v.live && !existing.live)) {
+      arr.set(key, { eta, live: v.live });
     }
+    byLine.set(v.line, arr);
   }
-  const board: StopBoard = { predictions: {}, scheduled: {} };
-  for (const [tripId, { eta }] of live) board.predictions[tripId] = eta;
-  for (const [tripId, { eta }] of sched) board.scheduled[tripId] = eta;
+  const board: StopBoard = { arrivals: {} };
+  for (const [line, m] of byLine) {
+    board.arrivals[line] = [...m.values()].sort((a, b) => a.eta - b.eta);
+  }
   depCache.set(stopCode, { at: Date.now(), board });
   return board;
 }
@@ -193,9 +196,9 @@ Bun.serve({
         departures_cache_size: depCache.size,
       });
     }
-    // Realtime predicted arrivals at a stop, keyed by static trip_id, via
-    // a direct per-stop StopMonitoring query (complete coverage). The API
-    // overlays these onto its scheduled /stops/:id/upcoming rows.
+    // Realtime predicted arrivals at a stop, keyed by LINE, via a direct
+    // per-stop StopMonitoring query (complete coverage). The API zips each
+    // line's arrivals against that line's static rows by time order.
     if (url.pathname === "/departures") {
       const stopCode = url.searchParams.get("stop_code");
       if (!stopCode) {
@@ -208,8 +211,7 @@ Bun.serve({
         return Response.json(
           {
             stop_code: stopCode,
-            predictions: {},
-            scheduled: {},
+            arrivals: {},
             error: err instanceof Error ? err.message : String(err),
           },
           { status: 502 },

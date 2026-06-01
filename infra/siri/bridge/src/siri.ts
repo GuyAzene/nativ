@@ -105,6 +105,14 @@ export interface StopDeparture {
    * keep the freshest entry rather than letting array order decide.
    */
   recordedAt?: string;
+  /**
+   * PublishedLineName — the human line number ("66", "90", ...). This is
+   * the durable join key. SIRI's DatedVehicleJourneyRef is NOT reliably the
+   * GTFS trip_id (verified: line 66's dvjr `499336` exists in no feed
+   * version; only ~5/9 dvjr matched), so the API matches SIRI visits to
+   * static rows by (line + arrival time) instead of trip_id.
+   */
+  line?: string;
 }
 
 export async function fetchStopDepartures(
@@ -138,6 +146,7 @@ export async function fetchStopDepartures(
         etaIso: j.MonitoredCall?.ExpectedArrivalTime,
         live: hasLocation,
         recordedAt: visit.RecordedAtTime,
+        line: j.PublishedLineName,
       });
     }
   }

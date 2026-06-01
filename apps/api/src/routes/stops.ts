@@ -185,11 +185,22 @@ app.get("/:id/upcoming", async (c) => {
   `;
 
   // Realtime overlay: ask the bridge for live predicted arrivals at this
-  // stop and merge by trip_id. Best-effort and gated — if the bridge
-  // isn't configured or the call fails, we ship the static schedule.
+  // stop, keyed by LINE. Best-effort and gated — if the bridge isn't
+  // configured or the call fails, we ship the static schedule.
+  //
+  // We match on (line + arrival time), NOT trip_id. SIRI's
+  // DatedVehicleJourneyRef is not reliably the GTFS trip_id (verified:
+  // line 66's dvjr `499336` exists in no feed version; only ~5/9 dvjr
+  // matched), so a trip_id merge silently dropped most realtime. Instead
+  // we zip each line's SIRI arrivals against that line's static rows in
+  // ascending time order: the Nth upcoming SIRI arrival of line L maps to
+  // the Nth upcoming static row of line L. SIRI arrivals carry a `live`
+  // flag (tracked vehicle = green; otherwise it's the operator schedule,
+  // which we still prefer over our GTFS time since the reference board
+  // follows it).
+  type LineArrival = { eta: number; live: boolean };
   let realtime = false;
-  let predictions: Record<string, number> = {};
-  let scheduled: Record<string, number> = {};
+  let arrivalsByLine: Record<string, LineArrival[]> = {};
   if (SIRI_BRIDGE_URL && departures.length > 0) {
     try {
       const codeRows = await sql`
@@ -203,11 +214,9 @@ app.get("/:id/upcoming", async (c) => {
         );
         if (res.ok) {
           const body = (await res.json()) as {
-            predictions?: Record<string, number>;
-            scheduled?: Record<string, number>;
+            arrivals?: Record<string, LineArrival[]>;
           };
-          predictions = body.predictions ?? {};
-          scheduled = body.scheduled ?? {};
+          arrivalsByLine = body.arrivals ?? {};
         }
       }
     } catch (err) {
@@ -225,54 +234,46 @@ app.get("/:id/upcoming", async (c) => {
       hour12: false,
     });
 
-  // Match on the BASE trip id (the part before "_"), not the full
-  // date-suffixed id. SIRI reconstructs trip_id as `<base>_<operating-date
-  // DDMMYY>`, but our static GTFS feed suffixes every trip with the feed's
-  // fixed publication stamp (constant across the whole validity window),
-  // NOT the operating date. The two suffixes coincide only on the feed's
-  // publication day, so a full-id merge silently produced zero realtime
-  // matches on every other day. The base id is the stable physical-trip
-  // identifier (verified unique among same-day-active national trips; the
-  // only collisions are a degenerate base="1" family SIRI never predicts),
-  // so we re-key the bridge maps by base and look up by base.
-  const baseOf = (id: string): string => id.split("_")[0]!;
-  const predByBase: Record<string, number> = {};
-  for (const [k, v] of Object.entries(predictions)) predByBase[baseOf(k)] = v;
-  const schedByBase: Record<string, number> = {};
-  for (const [k, v] of Object.entries(scheduled)) schedByBase[baseOf(k)] = v;
+  // Per line, an index pointer into its SIRI arrivals. Static rows for a
+  // line are already in ascending departure_time order (SQL ORDER BY), and
+  // each line's SIRI arrivals were sorted ascending by the bridge, so we
+  // consume them in lockstep: row k of line L pairs with SIRI arrival k.
+  const lineCursor: Record<string, number> = {};
 
   const enriched = (departures as Array<Record<string, unknown>>)
     .map((d) => {
-      const tripBase = baseOf(d.trip_id as string);
+      const line = String(d.route_short_name ?? "");
       const scheduledEpoch = Number(d.scheduled_epoch);
-      const eta = predByBase[tripBase];
-      if (eta != null) {
-        realtime = true;
-        return {
-          row: {
-            ...d,
-            realtime: true,
-            // Live predicted arrival at this stop, ISO 8601 UTC.
-            predicted_arrival_time: new Date(eta * 1000).toISOString(),
-          },
-          eff: eta,
-        };
-      }
-      // Not live. If SIRI carries the operator schedule for this trip, show
-      // and sort by THAT (matches the reference board); the row stays grey.
-      const siriSched = schedByBase[tripBase];
-      if (siriSched != null) {
+      const lineArrivals = arrivalsByLine[line];
+      const idx = lineCursor[line] ?? 0;
+      const match = lineArrivals?.[idx];
+      if (match) {
+        lineCursor[line] = idx + 1;
+        if (match.live) {
+          realtime = true;
+          return {
+            row: {
+              ...d,
+              realtime: true,
+              // Live predicted arrival at this stop, ISO 8601 UTC.
+              predicted_arrival_time: new Date(match.eta * 1000).toISOString(),
+            },
+            eff: match.eta,
+          };
+        }
+        // Not tracked, but SIRI carries the operator schedule — show and
+        // sort by THAT (matches the reference board); the row stays grey.
         return {
           row: {
             ...d,
             realtime: false,
-            departure_time: localHms(siriSched),
+            departure_time: localHms(match.eta),
             schedule_source: "siri",
           },
-          eff: siriSched,
+          eff: match.eta,
         };
       }
-      // SIRI silent on this trip: keep our GTFS schedule.
+      // SIRI silent on this line/instance: keep our GTFS schedule.
       return { row: { ...d, realtime: false }, eff: scheduledEpoch };
     })
     // Live rows: keep if arriving now or later (60s grace for "arriving").
