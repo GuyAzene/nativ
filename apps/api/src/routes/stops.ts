@@ -316,7 +316,7 @@ app.get("/:id/upcoming", async (c) => {
     });
   }
 
-  const enriched = [...staticRows, ...extraRows]
+  const ranked = [...staticRows, ...extraRows]
     // Live rows: keep if arriving now or later (60s grace for "arriving").
     // Non-live rows: strictly future, so the grace window only resurfaces
     // buses we actually have a live prediction for.
@@ -324,13 +324,34 @@ app.get("/:id/upcoming", async (c) => {
       row.realtime ? eff >= nowEpoch - 60 : eff >= nowEpoch,
     )
     // One time axis: predicted for live, SIRI-or-GTFS schedule otherwise.
+    .sort((a, b) => a.eff - b.eff);
+
+  // Collapse rows that would render identically — same line + same displayed
+  // minute. This catches the residual case where a leftover live SIRI trip
+  // and a static row describe the same physical bus but their origin
+  // departures differ by a hair, so the exact-key join didn't unify them.
+  // A live row wins over a grey one at the same (line, minute).
+  const byDisplay = new Map<string, { row: Record<string, unknown>; eff: number }>();
+  for (const item of ranked) {
+    const line = String(item.row.route_short_name ?? "");
+    const minute = Math.floor(item.eff / 60);
+    const key = `${line}|${minute}`;
+    const prev = byDisplay.get(key);
+    if (!prev || (item.row.realtime && !prev.row.realtime)) {
+      byDisplay.set(key, item);
+    }
+  }
+
+  const enriched = [...byDisplay.values()]
     .sort((a, b) => a.eff - b.eff)
     .slice(0, limit)
     .map(({ row }) => {
-      // Drop internal-only fields from the wire shape.
+      // Drop internal-only fields from the wire shape (used server-side for
+      // the realtime join / sort, not part of the client contract).
       const rest = { ...row } as Record<string, unknown>;
       delete rest.scheduled_epoch;
       delete rest.origin_departure;
+      delete rest.route_id;
       return rest;
     });
 
