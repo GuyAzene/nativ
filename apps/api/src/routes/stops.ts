@@ -225,11 +225,27 @@ app.get("/:id/upcoming", async (c) => {
       hour12: false,
     });
 
+  // Match on the BASE trip id (the part before "_"), not the full
+  // date-suffixed id. SIRI reconstructs trip_id as `<base>_<operating-date
+  // DDMMYY>`, but our static GTFS feed suffixes every trip with the feed's
+  // fixed publication stamp (constant across the whole validity window),
+  // NOT the operating date. The two suffixes coincide only on the feed's
+  // publication day, so a full-id merge silently produced zero realtime
+  // matches on every other day. The base id is the stable physical-trip
+  // identifier (verified unique among same-day-active national trips; the
+  // only collisions are a degenerate base="1" family SIRI never predicts),
+  // so we re-key the bridge maps by base and look up by base.
+  const baseOf = (id: string): string => id.split("_")[0]!;
+  const predByBase: Record<string, number> = {};
+  for (const [k, v] of Object.entries(predictions)) predByBase[baseOf(k)] = v;
+  const schedByBase: Record<string, number> = {};
+  for (const [k, v] of Object.entries(scheduled)) schedByBase[baseOf(k)] = v;
+
   const enriched = (departures as Array<Record<string, unknown>>)
     .map((d) => {
-      const tripId = d.trip_id as string;
+      const tripBase = baseOf(d.trip_id as string);
       const scheduledEpoch = Number(d.scheduled_epoch);
-      const eta = predictions[tripId];
+      const eta = predByBase[tripBase];
       if (eta != null) {
         realtime = true;
         return {
@@ -244,7 +260,7 @@ app.get("/:id/upcoming", async (c) => {
       }
       // Not live. If SIRI carries the operator schedule for this trip, show
       // and sort by THAT (matches the reference board); the row stays grey.
-      const siriSched = scheduled[tripId];
+      const siriSched = schedByBase[tripBase];
       if (siriSched != null) {
         return {
           row: {
