@@ -62,6 +62,8 @@ interface TripArrival {
   eta: number;
   /** True when a tracked vehicle backs it (green); false = SIRI schedule. */
   live: boolean;
+  /** False = vehicle has not started its journey (sitting at/near origin). */
+  departed?: boolean;
   /** Vehicle GPS (when live) so the API can compute a position-based ETA. */
   lat?: number;
   lon?: number;
@@ -101,6 +103,7 @@ async function stopBoard(stopCode: string): Promise<StopBoard> {
         originDeparture: v.originDeparture,
         eta,
         live: v.live,
+        departed: v.departed,
         lat: v.lat,
         lon: v.lon,
         recordedMs,

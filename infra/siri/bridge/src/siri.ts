@@ -124,6 +124,12 @@ export interface StopDeparture {
    * version), which is why we join on this instead.
    */
   originDeparture?: string;
+  /**
+   * False when the vehicle has NOT started its journey (MonitoredCall.
+   * AimedArrivalTime present, per ICD p.14) — i.e. sitting at/near origin.
+   * Drives the max(now, scheduled-origin) anchor in the ETA computation.
+   */
+  departed?: boolean;
   /** Vehicle GPS latitude (when live). Used by the API's position-based ETA. */
   lat?: number;
   /** Vehicle GPS longitude (when live). */
@@ -169,14 +175,14 @@ export async function fetchStopDepartures(
       const hasLocation =
         loc != null && num(loc.Latitude) != null && num(loc.Longitude) != null;
 
-      // "Has the vehicle departed its origin?" Per the MoT ICD (p.14),
+      // "Has the vehicle started its journey?" Per the MoT ICD (p.14),
       // MonitoredCall.AimedArrivalTime "will pass only when the Vehicle has
-      // NOT started the journey." So its PRESENCE means not-yet-departed
-      // (scheduled only), even if a stale depot GPS fix exists. Verified on
-      // the live feed: AimedArrivalTime-absent == en route (always has GPS);
-      // AimedArrivalTime-present == not departed (sits at origin, vel 0,
-      // exp==aim). A not-departed bus must NOT show as live "now" (the
-      // "33 now for 10 minutes" bug); the reference board greys it.
+      // NOT started the journey." So its PRESENCE means not-yet-departed.
+      // We do NOT hide these — a not-departed bus with a real GPS fix is
+      // still a live vehicle the rider should see; we instead compute its
+      // ETA honestly (see rt_board_eta): an undeparted bus's arrival is
+      // anchored to max(now, scheduled origin departure) + travel time from
+      // its position, so it neither freezes at "now" nor lies early.
       const departed = j.MonitoredCall?.AimedArrivalTime == null;
 
       // OriginAimedDepartureTime -> "HH:MM" in Asia/Jerusalem. The MoT feed
@@ -189,15 +195,16 @@ export async function fetchStopDepartures(
         datedRef: fvjr.DatedVehicleJourneyRef,
         dataFrameRef: fvjr.DataFrameRef,
         etaIso: j.MonitoredCall?.ExpectedArrivalTime,
-        // Live only when the vehicle has BOTH a GPS fix AND has departed
-        // origin. Not-departed buses fall to their scheduled time (grey).
-        live: hasLocation && departed,
+        // Live whenever we have a GPS fix (departed or sitting at origin).
+        // The not-departed honesty lives in the ETA formula, not in hiding.
+        live: hasLocation,
+        departed,
         recordedAt: visit.RecordedAtTime,
         line: j.PublishedLineName,
         lineRef: j.LineRef,
         originDeparture,
-        lat: hasLocation && departed ? num(loc.Latitude) : undefined,
-        lon: hasLocation && departed ? num(loc.Longitude) : undefined,
+        lat: hasLocation ? num(loc.Latitude) : undefined,
+        lon: hasLocation ? num(loc.Longitude) : undefined,
       });
     }
   }

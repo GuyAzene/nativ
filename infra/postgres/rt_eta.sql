@@ -30,6 +30,7 @@
 -- route_type branch here. CP3 adds the explicit agency-ETA plausibility gate.
 
 DROP FUNCTION IF EXISTS rt_position_eta(text, text, double precision, double precision, text, timestamptz);
+DROP FUNCTION IF EXISTS rt_position_eta(text, text, double precision, double precision, text, boolean, timestamptz);
 
 CREATE FUNCTION rt_position_eta(
   p_route_id    text,
@@ -37,6 +38,7 @@ CREATE FUNCTION rt_position_eta(
   p_lat         double precision,
   p_lon         double precision,
   p_target_stop text,               -- monitored stop_id
+  p_departed    boolean DEFAULT true, -- false => vehicle has not started journey
   p_now         timestamptz DEFAULT now()
 ) RETURNS TABLE(
   trip_id       text,
@@ -134,6 +136,30 @@ BEGIN
     reason := 'stop_not_on_trip'; RETURN NEXT; RETURN;
   END IF;
 
+  -- NOT-DEPARTED short-circuit. A bus still at its origin is often parked off
+  -- the line shape (depot/terminal), which would trip the off-route guard
+  -- below — but its ETA is schedule-anchored and needs no snap. Compute it
+  -- here from max(now, scheduled_origin) + full scheduled travel time, before
+  -- any GPS-snap guard can drop it.
+  IF NOT p_departed THEN
+    SELECT MIN(SPLIT_PART(st.departure_time,':',1)::int*3600
+               + SPLIT_PART(st.departure_time,':',2)::int*60
+               + SPLIT_PART(st.departure_time,':',3)::int)
+      INTO v_origin_sec
+    FROM stop_times st WHERE st.trip_id = v_trip;
+    DECLARE
+      v_start_sec  double precision := GREATEST(v_now_sec, v_origin_sec);
+      v_travel_sec double precision := GREATEST(0, v_arr_sec - v_origin_sec);
+    BEGIN
+      trip_id := v_trip; s_stop := v_s_stop; sched_arr_sec := v_arr_sec;
+      deviation_sec := (v_start_sec + v_travel_sec) - v_arr_sec;
+      eta_ts := ((v_today::timestamp AT TIME ZONE 'Asia/Jerusalem')
+                 + make_interval(secs => v_start_sec + v_travel_sec));
+      reason := 'not_departed';
+      RETURN NEXT; RETURN;
+    END;
+  END IF;
+
   -- Snap vehicle to the shape.
   v_pt := ST_SetSRID(ST_MakePoint(p_lon, p_lat), 4326);
   SELECT sg.length_m,
@@ -190,23 +216,20 @@ BEGIN
     v_sched := v_lo_sec + (v_s_veh - v_lo_s) / (v_hi_s - v_lo_s) * (v_hi_sec - v_lo_sec);
   END IF;
 
-  v_dev := v_now_sec - v_sched;
-
-  -- Pre-departure layover: bus sitting at/near origin before it is due to
-  -- leave -> trust the schedule, never predict an early arrival.
-  IF v_s_veh <= COALESCE(v_lo_s, 0) + 50 AND v_now_sec < v_origin_sec THEN
-    v_dev := 0; v_reason := 'layover';
-  END IF;
-
-  -- Clamp so a bad snap can't produce a wild ETA.
-  v_dev := GREATEST(DEV_MIN, LEAST(DEV_MAX, v_dev));
-
   trip_id       := v_trip;
   s_veh         := v_s_veh;
   off_route_m   := v_off;
   s_stop        := v_s_stop;
   sched_arr_sec := v_arr_sec;
   sched_at_sveh := v_sched;
+
+  -- (Not-departed buses are handled by the short-circuit above, before the
+  -- GPS-snap guards, since they may be parked off the line shape.)
+
+  -- DEPARTED bus: live schedule-deviation from position.
+  v_dev := v_now_sec - v_sched;
+  -- Clamp so a bad snap can't produce a wild ETA.
+  v_dev := GREATEST(DEV_MIN, LEAST(DEV_MAX, v_dev));
   deviation_sec := v_dev;
   -- Rebuild a timestamptz from today's Jerusalem midnight + (arr + dev) seconds.
   eta_ts := ((v_today::timestamp AT TIME ZONE 'Asia/Jerusalem')
@@ -244,6 +267,7 @@ $$;
 -- frozen-ETA / far-but-soon case) while not second-guessing good agency data.
 
 DROP FUNCTION IF EXISTS rt_board_eta(text, text, double precision, double precision, text, int, timestamptz, timestamptz);
+DROP FUNCTION IF EXISTS rt_board_eta(text, text, double precision, double precision, text, int, timestamptz, boolean, timestamptz);
 
 CREATE FUNCTION rt_board_eta(
   p_route_id    text,
@@ -253,6 +277,7 @@ CREATE FUNCTION rt_board_eta(
   p_target_stop text,
   p_route_type  int,
   p_agency_eta  timestamptz,        -- SIRI ExpectedArrivalTime (may be NULL)
+  p_departed    boolean DEFAULT true,
   p_now         timestamptz DEFAULT now()
 ) RETURNS TABLE(
   eta_ts        timestamptz,
@@ -275,7 +300,7 @@ BEGIN
   END IF;
 
   SELECT * INTO r
-  FROM rt_position_eta(p_route_id, p_origin_dep, p_lat, p_lon, p_target_stop, p_now);
+  FROM rt_position_eta(p_route_id, p_origin_dep, p_lat, p_lon, p_target_stop, p_departed, p_now);
 
   d_remain_m    := r.s_stop - r.s_veh;
   deviation_sec := r.deviation_sec;

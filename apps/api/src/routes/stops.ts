@@ -211,6 +211,7 @@ app.get("/:id/upcoming", async (c) => {
     originDeparture: string;
     eta: number;          // agency ExpectedArrivalTime (epoch sec)
     live: boolean;
+    departed?: boolean;
     lat?: number;
     lon?: number;
   };
@@ -273,17 +274,19 @@ app.get("/:id/upcoming", async (c) => {
       const agencyEtas = liveArrivals.map((a) =>
         new Date(a.eta * 1000).toISOString(),
       );
+      const departedFlags = liveArrivals.map((a) => a.departed !== false);
       const corrected = await sql`
         SELECT v.k,
                EXTRACT(EPOCH FROM b.eta_ts)::bigint AS eta_sec
         FROM unnest(
                ${keys}::text[], ${routeIds}::text[], ${origins}::text[],
-               ${lats}::float8[], ${lons}::float8[], ${agencyEtas}::timestamptz[]
-             ) AS v(k, route_id, origin, lat, lon, agency_eta)
+               ${lats}::float8[], ${lons}::float8[], ${agencyEtas}::timestamptz[],
+               ${departedFlags}::boolean[]
+             ) AS v(k, route_id, origin, lat, lon, agency_eta, departed)
         JOIN routes r ON r.route_id = v.route_id
         CROSS JOIN LATERAL rt_board_eta(
           v.route_id, v.origin, v.lat, v.lon,
-          ${id}, COALESCE(r.route_type, 3), v.agency_eta
+          ${id}, COALESCE(r.route_type, 3), v.agency_eta, v.departed
         ) b
         WHERE b.eta_ts IS NOT NULL
       `;
