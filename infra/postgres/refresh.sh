@@ -67,6 +67,25 @@ else
   log "WARNING: shapes_post.sql failed (realtime ETA shapes unavailable)"
 fi
 
+# Additive-ETA segment definitions + the Israel day-type/bucket helpers
+# (research "Stage 0"). seg_def rebuilds from the current feed each refresh;
+# eta_calendar (re)creates the day_type/bucket functions + il_holidays. Both
+# non-fatal: a failure only degrades the observed-time ETA layer, never static
+# or routing. The persistent seg_runtime rollup keys on stable national stop
+# pairs, so rebuilding seg_def here does not disturb accrued history.
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < eta_calendar.sql > /dev/null 2>&1; then
+  log "eta_calendar helpers built"
+else
+  log "WARNING: eta_calendar.sql failed (day-type/bucket helpers unavailable)"
+fi
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < seg_def.sql > /dev/null 2>&1; then
+  log "seg_def built"
+else
+  log "WARNING: seg_def.sql failed (additive ETA segment defs unavailable)"
+fi
+
 # Sanity check: today's date should be within the calendar window
 ACTIVE=$(docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
   "SELECT CURRENT_DATE BETWEEN MIN(start_date) AND MAX(end_date) FROM calendar;")
