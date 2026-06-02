@@ -95,6 +95,15 @@ if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
 else
   log "WARNING: seg_runtime.sql failed (observed-time rollup unavailable)"
 fi
+# ETA accuracy benchmark functions (read-only; run on demand via
+# SELECT * FROM eta_benchmark(<day>)). Created here only so the box's
+# functions stay in sync with the repo.
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < eta_benchmark.sql > /dev/null 2>&1; then
+  log "eta_benchmark functions ready"
+else
+  log "WARNING: eta_benchmark.sql failed (accuracy benchmark unavailable)"
+fi
 
 # Sanity check: today's date should be within the calendar window
 ACTIVE=$(docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
