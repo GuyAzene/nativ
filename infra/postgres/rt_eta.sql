@@ -55,6 +55,7 @@ DECLARE
   MAX_OFFROUTE_M constant double precision := 100;   -- reject snaps beyond this
   DEV_MIN        constant double precision := -120;  -- allow up to 2 min early
   DEV_MAX        constant double precision := 3600;  -- cap lateness at 60 min
+  MIN_N          constant int := 5;                  -- min seg_runtime samples to trust observed
   v_today        date;
   v_dow          int;
   v_now_sec      double precision;
@@ -74,6 +75,7 @@ DECLARE
   v_hi_sec       double precision;
   v_sched        double precision;
   v_dev          double precision;
+  v_remaining    double precision;
   v_reason       text := 'ok';
 BEGIN
   v_today   := (p_now AT TIME ZONE 'Asia/Jerusalem')::date;
@@ -180,61 +182,51 @@ BEGIN
     sched_arr_sec:=v_arr_sec; reason:='passed'; RETURN NEXT; RETURN;
   END IF;
 
-  -- Interpolate the scheduled time at s_veh from the bracketing stops
-  -- (by shape_dist_traveled). lower = last stop at/before s_veh.
-  SELECT st.shape_dist_traveled,
-         SPLIT_PART(st.departure_time,':',1)::int*3600
-           + SPLIT_PART(st.departure_time,':',2)::int*60
-           + SPLIT_PART(st.departure_time,':',3)::int
-    INTO v_lo_s, v_lo_sec
-  FROM stop_times st
-  WHERE st.trip_id = v_trip AND st.shape_dist_traveled <= v_s_veh
-  ORDER BY st.shape_dist_traveled DESC LIMIT 1;
-
-  SELECT st.shape_dist_traveled,
-         SPLIT_PART(st.arrival_time,':',1)::int*3600
-           + SPLIT_PART(st.arrival_time,':',2)::int*60
-           + SPLIT_PART(st.arrival_time,':',3)::int
-    INTO v_hi_s, v_hi_sec
-  FROM stop_times st
-  WHERE st.trip_id = v_trip AND st.shape_dist_traveled >= v_s_veh
-  ORDER BY st.shape_dist_traveled ASC LIMIT 1;
-
-  -- Origin scheduled departure (first stop) for the layover guard.
-  SELECT MIN(SPLIT_PART(st.departure_time,':',1)::int*3600
-             + SPLIT_PART(st.departure_time,':',2)::int*60
-             + SPLIT_PART(st.departure_time,':',3)::int)
-    INTO v_origin_sec
-  FROM stop_times st WHERE st.trip_id = v_trip;
-
-  IF v_lo_s IS NULL THEN
-    -- s_veh is before the first stop's distance: vehicle at/approaching origin.
-    v_sched := v_origin_sec;
-  ELSIF v_hi_s IS NULL OR v_hi_s = v_lo_s THEN
-    v_sched := v_lo_sec;
-  ELSE
-    v_sched := v_lo_sec + (v_s_veh - v_lo_s) / (v_hi_s - v_lo_s) * (v_hi_sec - v_lo_sec);
-  END IF;
-
   trip_id       := v_trip;
   s_veh         := v_s_veh;
   off_route_m   := v_off;
   s_stop        := v_s_stop;
   sched_arr_sec := v_arr_sec;
-  sched_at_sveh := v_sched;
 
-  -- (Not-departed buses are handled by the short-circuit above, before the
-  -- GPS-snap guards, since they may be parked off the line shape.)
+  -- DEPARTED bus: ADDITIVE ETA (research "Stage 0"). Sum the distance-prorated
+  -- travel time of every segment between the vehicle's snapped position and the
+  -- target stop, preferring the OBSERVED time-of-day median (seg_runtime, when
+  -- it has >= MIN_N samples for this day_type+bucket) and falling back to the
+  -- SCHEDULED time (seg_def.scheduled_sec) per segment otherwise.
+  --   eta = now + Σ segment_time · (prorated remaining fraction)
+  --
+  -- This is the congestion fix: a segment that historically takes 7 min at
+  -- 08:30 contributes 7 min even when the schedule allots 2, and a bus stuck
+  -- mid-segment can no longer freeze the countdown — every DOWNSTREAM segment
+  -- still accrues its full historical time-of-day running time. With
+  -- seg_runtime empty the sum reduces to scheduled remaining time, i.e. exactly
+  -- today's behaviour (no regression until observed history matures).
+  --
+  -- Bucket/day_type are evaluated at p_now (current conditions); over a typical
+  -- trip the bucket shifts by at most 1-2, refined in a later stage. The
+  -- per-segment fraction handles both the partial CURRENT segment (overlap
+  -- begins at s_veh) and the target stop landing on a segment boundary.
+  SELECT COALESCE(SUM(
+           COALESCE(sr.p50, sd.scheduled_sec)
+           * (LEAST(sd.end_m, v_s_stop) - GREATEST(sd.start_m, v_s_veh))
+             / NULLIF(sd.end_m - sd.start_m, 0)
+         ), 0)
+    INTO v_remaining
+  FROM seg_def sd
+  LEFT JOIN seg_runtime sr
+    ON  sr.from_stop_id = sd.from_stop_id AND sr.to_stop_id = sd.to_stop_id
+    AND sr.day_type = eta_day_type(p_now) AND sr.bucket = eta_bucket(p_now)
+    AND sr.n >= MIN_N
+  WHERE sd.shape_id = v_shape
+    AND sd.end_m   > v_s_veh
+    AND sd.start_m < v_s_stop;
 
-  -- DEPARTED bus: live schedule-deviation from position.
-  v_dev := v_now_sec - v_sched;
-  -- Clamp so a bad snap can't produce a wild ETA.
-  v_dev := GREATEST(DEV_MIN, LEAST(DEV_MAX, v_dev));
-  deviation_sec := v_dev;
-  -- Rebuild a timestamptz from today's Jerusalem midnight + (arr + dev) seconds.
-  eta_ts := ((v_today::timestamp AT TIME ZONE 'Asia/Jerusalem')
-             + make_interval(secs => v_arr_sec + v_dev));
-  reason := v_reason;
+  sched_at_sveh := NULL;   -- legacy field; the additive model does not interpolate
+  eta_ts        := p_now + make_interval(secs => v_remaining);
+  -- "deviation" reinterpreted as predicted-minus-scheduled remaining time
+  -- (positive => we predict slower than the timetable).
+  deviation_sec := v_remaining - (v_arr_sec - v_now_sec);
+  reason        := v_reason;
   RETURN NEXT;
 END;
 $$;
