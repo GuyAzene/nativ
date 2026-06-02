@@ -85,6 +85,16 @@ if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
 else
   log "WARNING: seg_def.sql failed (additive ETA segment defs unavailable)"
 fi
+# Observed-time tables + rollup functions. seg_obs/seg_runtime live OUTSIDE
+# schema.sql (like veh_obs), so this only (re)creates them if missing and
+# refreshes the functions; accrued history is preserved. The nightly
+# extraction itself runs later, after veh_obs maintenance.
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < seg_runtime.sql > /dev/null 2>&1; then
+  log "seg_runtime tables/functions ready"
+else
+  log "WARNING: seg_runtime.sql failed (observed-time rollup unavailable)"
+fi
 
 # Sanity check: today's date should be within the calendar window
 ACTIVE=$(docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
@@ -160,6 +170,20 @@ if docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
   log "Maintaining veh_obs archive (partitions + retention)..."
   docker exec -i nativ-pg psql -U nativ -d nativ -q -f - < veh_obs_maintain.sql \
     >> "$LOG" 2>&1 || log "WARNING: veh_obs maintenance failed (non-fatal)"
+
+  # Roll yesterday's raw positions up into segment observations, then rebuild
+  # the seg_runtime percentiles over the retained seg_obs window. Yesterday is
+  # the most recent FULLY-complete service day (refresh runs ~23:30), so each
+  # day is extracted exactly once, the night after. Both non-fatal: a failure
+  # only stalls the observed-time ETA layer; static + position ETA are intact.
+  if docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
+       "SELECT to_regclass('public.seg_runtime') IS NOT NULL" 2>/dev/null | grep -q t; then
+    log "Rolling up segment travel times (extract yesterday + rebuild)..."
+    docker exec -i nativ-pg psql -U nativ -d nativ -q \
+      -c "SELECT eta_extract_seg_obs((now() AT TIME ZONE 'Asia/Jerusalem')::date - 1);" \
+      -c "SELECT eta_rebuild_seg_runtime(30);" >> "$LOG" 2>&1 \
+      || log "WARNING: seg_runtime rollup failed (non-fatal)"
+  fi
 fi
 
 # Chain MOTIS refresh: the routing index must be rebuilt from the same
