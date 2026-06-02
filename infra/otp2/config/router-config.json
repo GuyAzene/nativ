@@ -1,0 +1,10 @@
+{
+  "routingDefaults": {
+    "walkReluctance": 1.75,
+    "waitReluctance": 1.0,
+    "transferSlack": "2m",
+    "itineraryFilters": {
+      "filterItinerariesWithSameFirstOrLastTrip": false
+    }
+  }
+}

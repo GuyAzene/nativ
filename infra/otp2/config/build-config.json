@@ -1,0 +1,8 @@
+{
+  "osm": [
+    { "source": "israel-and-palestine-latest.osm.pbf" }
+  ],
+  "transitFeeds": [
+    { "type": "gtfs", "feedId": "IL", "source": "israel-public-transportation.zip" }
+  ]
+}

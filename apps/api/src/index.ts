@@ -3,6 +3,7 @@ import { logger } from "hono/logger";
 import healthRoutes from "./routes/health";
 import stopsRoutes from "./routes/stops";
 import planRoutes from "./routes/plan";
+import planOtpRoutes from "./routes/plan-otp";
 import geocodeRoutes from "./routes/geocode";
 
 const app = new Hono();
@@ -47,6 +48,8 @@ app.use("*", async (c, next) => {
 
 app.route("/health", healthRoutes);
 app.route("/stops", stopsRoutes);
+// More-specific OTP2 path registered before /plan so it can't be shadowed.
+app.route("/plan/otp2", planOtpRoutes);
 app.route("/plan", planRoutes);
 app.route("/geocode", geocodeRoutes);
 
