@@ -21,7 +21,7 @@ app.use("*", logger());
 // To change what's public, edit PUBLIC_ALLOWLIST below (path prefixes).
 // Documented in infra/cloudflared/README.md.
 const PUBLIC_ALLOWLIST = (
-  process.env.PUBLIC_ROUTE_ALLOWLIST ?? "/health,/stops,/plan"
+  process.env.PUBLIC_ROUTE_ALLOWLIST ?? "/health,/stops,/plan,/geocode"
 )
   .split(",")
   .map((p) => p.trim())

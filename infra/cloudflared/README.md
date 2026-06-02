@@ -23,7 +23,9 @@ arrive with Cloudflare headers (`cf-connecting-ip` / `cf-ray`) are limited to
 an allowlist; anything else returns `403`. Tailnet/direct traffic is
 unrestricted (no CF headers). See `apps/api/src/index.ts`.
 
-Default public allowlist (path prefixes): `/health`, `/stops`, `/plan`.
+Default public allowlist (path prefixes): `/health`, `/stops`, `/plan`,
+`/geocode`. All are read-only GET endpoints (geocode/plan also accept the
+query params the app sends); none mutate data.
 
 **To change what's public:** set `PUBLIC_ROUTE_ALLOWLIST` (comma-separated
 prefixes) on the API container, or edit the `PUBLIC_ALLOWLIST` default in
