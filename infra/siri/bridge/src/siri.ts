@@ -24,6 +24,14 @@ export interface SiriJourney {
   datedRef?: string;
   /** FramedVehicleJourneyRef.DataFrameRef, e.g. "2026-05-31". */
   dataFrameRef?: string;
+  /**
+   * OriginAimedDepartureTime as "HH:MM" (Asia/Jerusalem). With lineRef
+   * (== route_id) this is the durable trip identity: (route_id,
+   * origin-departure) is unique per route per day, stable across feed
+   * publications (unlike datedRef / trip_id). Archived into veh_obs so the
+   * nightly seg_runtime rollup can resolve each track to its exact shape.
+   */
+  originDeparture?: string;
   operatorRef?: string;
   vehicleRef?: string;
   lat?: number;
@@ -236,11 +244,19 @@ export function parseSnapshot(data: any): SiriSnapshot {
       pushCall(j.MonitoredCall);
       for (const oc of toArray<any>(j.OnwardCalls?.OnwardCall)) pushCall(oc);
 
+      // OriginAimedDepartureTime -> "HH:MM" local (offset-safe slice, as in
+      // fetchStopDepartures): the ISO carries a +03:00/+02:00 offset so the
+      // HH:MM in the string is already Jerusalem wall time.
+      const oadt: string | undefined = j.OriginAimedDepartureTime;
+      const originDeparture =
+        oadt && oadt.length >= 16 ? oadt.slice(11, 16) : undefined;
+
       journeys.push({
         recordedAt: visit.RecordedAtTime,
         lineRef: j.LineRef,
         datedRef: fvjr.DatedVehicleJourneyRef,
         dataFrameRef: fvjr.DataFrameRef,
+        originDeparture,
         operatorRef: j.OperatorRef,
         vehicleRef: j.VehicleRef,
         lat: num(j.VehicleLocation?.Latitude),

@@ -78,7 +78,7 @@ export async function archivePositions(journeys: SiriJourney[]): Promise<void> {
         vehicle_ref: j.vehicleRef!,
         line_ref: j.lineRef ?? null,
         dated_ref: j.datedRef ?? null,
-        origin_dep: null as string | null, // origin HH:MM derived later if needed
+        origin_dep: j.originDeparture ?? null, // trip identity (route_id, origin_dep)
         lat: j.lat!,
         lon: j.lon!,
         bearing: j.bearing ?? null,
