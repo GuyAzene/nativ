@@ -7,6 +7,9 @@ const BASE_URL = process.env.EXPO_PUBLIC_API_URL;
 if (!BASE_URL) {
   throw new Error('EXPO_PUBLIC_API_URL is not set');
 }
+// Temporary: surface which API base the bundle actually compiled with, so a
+// stale EXPO_PUBLIC_API_URL (cached bundle) is obvious in the logs.
+console.log('[api] BASE_URL =', BASE_URL);
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
