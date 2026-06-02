@@ -11,6 +11,7 @@
 import GtfsRt from "gtfs-realtime-bindings";
 import { fetchSnapshot, fetchStopDepartures } from "./siri.ts";
 import { buildFeed, type ConvertStats } from "./convert.ts";
+import { archivePositions } from "./archive.ts";
 
 const { transit_realtime: rt } = GtfsRt;
 
@@ -144,6 +145,9 @@ async function poll(): Promise<void> {
     state.responseTimestamp = snap.responseTimestamp;
     state.updatedAt = Date.now();
     state.lastError = null;
+    // Best-effort: persist this snapshot's vehicle positions for the
+    // historical segment-speed model (Stage 2). Never blocks/fails the poll.
+    void archivePositions(snap.journeys);
     console.log(
       `[siri-bridge] ${new Date().toISOString()} journeys=${stats.journeys} ` +
         `matched=${stats.matchedTrips} unscheduled=${stats.unscheduled} ` +

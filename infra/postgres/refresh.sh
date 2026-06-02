@@ -131,6 +131,18 @@ log "Enriching GTFS zip with synthetic parent_station + transfers.txt..."
 
 log "=== Refresh complete ==="
 
+# Vehicle-position archive maintenance (Stage 2 congestion model). Roll
+# partitions forward and drop raw older than the retention window so the
+# firehose can't fill the disk. veh_obs lives OUTSIDE schema.sql (it must
+# survive the nightly schema reset), so this is best-effort: if the table
+# isn't created yet (archive not enabled on this host), it's a no-op.
+if docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
+     "SELECT to_regclass('public.veh_obs') IS NOT NULL" 2>/dev/null | grep -q t; then
+  log "Maintaining veh_obs archive (partitions + retention)..."
+  docker exec -i nativ-pg psql -U nativ -d nativ -q -f - < veh_obs_maintain.sql \
+    >> "$LOG" 2>&1 || log "WARNING: veh_obs maintenance failed (non-fatal)"
+fi
+
 # Chain MOTIS refresh: the routing index must be rebuilt from the same
 # GTFS feed we just imported, otherwise MOTIS emits trip_ids that
 # don't exist in our trips table and enrichLegsWithHeadway silently

@@ -20,6 +20,17 @@ services:
       MOT_SIRI_KEY: ${MOT_SIRI_KEY}
       PORT: 8090
       SIRI_POLL_INTERVAL_MS: ${SIRI_POLL_INTERVAL_MS:-30000}
+      # Position archive (Stage 2 congestion model). When ARCHIVE_POSITIONS is
+      # "true", the bridge writes each poll's vehicle positions into Postgres
+      # `veh_obs` over nativ-network. Best-effort; off by default. PG creds
+      # mirror the API (discrete vars + POSTGRES_PASSWORD from the secret
+      # manager — NOT a DATABASE_URL, per the base64-password gotcha).
+      ARCHIVE_POSITIONS: ${ARCHIVE_POSITIONS:-false}
+      PGHOST: ${PGHOST:-postgres}
+      PGPORT: ${PGPORT:-5432}
+      PGDATABASE: ${PGDATABASE:-nativ}
+      PGUSER: ${PGUSER:-nativ}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     networks:
       - nativ
 
