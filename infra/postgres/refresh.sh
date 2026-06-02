@@ -104,6 +104,15 @@ if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
 else
   log "WARNING: eta_benchmark.sql failed (accuracy benchmark unavailable)"
 fi
+# Corridor-bundle recovery (OTP path): reconstructs frequent parallel-line
+# bundles the router Pareto-prunes (the rider's real daily route). Function
+# only; called per-request by the API.
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < corridor_bundles.sql > /dev/null 2>&1; then
+  log "corridor_bundles function ready"
+else
+  log "WARNING: corridor_bundles.sql failed (OTP bundle recovery unavailable)"
+fi
 
 # Sanity check: today's date should be within the calendar window
 ACTIVE=$(docker exec -i nativ-pg psql -U nativ -d nativ -tAc \

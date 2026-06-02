@@ -16,12 +16,8 @@ import { z } from "zod";
 import { coordSchema } from "../schemas";
 import { otpPlan, stripFeedId, type OtpItinerary } from "../otp";
 import { sql } from "../db";
-import {
-  aggregateItineraries,
-  type EnrichedItinerary,
-  type EnrichedLeg,
-} from "./plan/aggregate";
-import { enrichCardsFromPostgres, computeServiceDateInIdt } from "./plan/enrich";
+import type { EnrichedItinerary, EnrichedLeg } from "./plan/aggregate";
+import { aggregateOtp, OTP_MAX_CARDS, type OtpCard } from "./plan/otp-aggregate";
 
 const app = new Hono();
 
@@ -188,35 +184,145 @@ app.post("/", async (c) => {
   }
 
   const queryDate = new Date(queryIso);
-  const aggregateResult = aggregateItineraries(candidates, {
-    destination: { lat: to.lat, lon: to.lon },
-    queryTime: queryDate,
-    windowMinutes: 60,
-  });
+  const otpCards = aggregateOtp(candidates);
 
-  let enrichmentStats: unknown = null;
+  // ── Corridor-bundle recovery ──────────────────────────────────────────
+  // Any Pareto router prunes a frequent parallel-line bundle when one faster
+  // line reaches the same transfer sooner — so a rider's real daily route
+  // (e.g. 24/25/125/126 -> 347) never appears. Recover those bundles directly
+  // from Postgres and merge them in, scored by COMBINED frequency so a
+  // "leave-now" bundle ranks like Moovit ranks it. (Spiess-Florian.)
+  let bundleCards: OtpCard[] = [];
   try {
-    enrichmentStats = await enrichCardsFromPostgres(
-      aggregateResult.cards,
-      computeServiceDateInIdt(queryIso),
-      queryDate,
-      sql,
+    const jeru = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Jerusalem", weekday: "short", hour: "2-digit", hour12: false,
+    }).formatToParts(queryDate);
+    const wd = jeru.find((p) => p.type === "weekday")?.value ?? "Wed";
+    const hour = Number(jeru.find((p) => p.type === "hour")?.value ?? "9");
+    const dow = wd === "Fri" ? "friday" : wd === "Sat" ? "saturday" : "weekday";
+
+    // Restrict recovery to the destination lines OTP actually used to reach the
+    // destination (the last transit slot of each OTP card) — recover frequent
+    // boardings that FEED those lines, not bundles to every marginal nearby route.
+    const destRoutes = [
+      ...new Set(
+        otpCards.flatMap((c) => {
+          const last = c.transit_slots[c.transit_slots.length - 1];
+          return (last?.lines ?? []).map((l) => l.route_id).filter(Boolean) as string[];
+        }),
+      ),
+    ];
+    const rows = destRoutes.length === 0 ? [] : (await sql`
+      SELECT dest_route_id, dest_short_name, transfer_stop, board_parent,
+             boarding_lines, boarding_route_ids, n_lines, combined_headway_sec
+      FROM recover_corridor_bundles(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon}, ${dow}, ${hour}, ${destRoutes.join(",")})
+    `) as Array<{
+      dest_route_id: string; dest_short_name: string; transfer_stop: string;
+      board_parent: string; boarding_lines: string[]; boarding_route_ids: string[];
+      n_lines: number; combined_headway_sec: number;
+    }>;
+
+    // Proxy travel time per destination line = the fastest OTP itinerary that
+    // uses that line (bundles share the dest line, so this approximates their
+    // ride). Falls back to 45 min.
+    const proxyByDest = new Map<string, number>();
+    for (const it of candidates) {
+      for (const leg of it.legs) {
+        if (isWalk(leg.mode) || !leg.route_short_name) continue;
+        const cur = proxyByDest.get(leg.route_short_name);
+        if (cur == null || it.duration_seconds < cur)
+          proxyByDest.set(leg.route_short_name, it.duration_seconds);
+      }
+    }
+    // Signatures of OTP cards (boarding-line-set | dest line) to skip dupes.
+    const otpSig = new Set(
+      otpCards.map((c) => {
+        const first = (c.transit_slots[0]?.lines ?? []).map((l) => l.route_short_name).sort().join(",");
+        const last = c.transit_slots[c.transit_slots.length - 1]?.lines?.[0]?.route_short_name ?? "";
+        return `${first}|${last}`;
+      }),
     );
+
+    // Dedupe bundles that resolved to the same (board_parent, transfer, dest)
+    // twice (parent variants), keeping the widest line set.
+    const byKey = new Map<string, (typeof rows)[number]>();
+    for (const r of rows) {
+      const k = `${r.board_parent}|${r.transfer_stop}|${r.dest_route_id}`;
+      const ex = byKey.get(k);
+      if (!ex || r.n_lines > ex.n_lines) byKey.set(k, r);
+    }
+
+    const bundleSeen = new Set<string>();
+    for (const r of byKey.values()) {
+      const sig = `${[...r.boarding_lines].sort().join(",")}|${r.dest_short_name}`;
+      if (otpSig.has(sig) || bundleSeen.has(sig)) continue; // dup of an OTP card or another bundle
+      bundleSeen.add(sig);
+      const proxy = proxyByDest.get(r.dest_short_name) ?? 2700;
+      const wait = (r.combined_headway_sec ?? 1800) / 2;
+      bundleCards.push({
+        group_key: `BUNDLE:${r.board_parent}>${r.transfer_stop}>${r.dest_route_id}`,
+        mode_pattern: "BUS-BUS",
+        transfers: 1,
+        duration_seconds: Math.round(proxy),
+        start_time: "", end_time: "",
+        representative_idx: -1,
+        is_bundle: true,
+        transfer_stop: r.transfer_stop,
+        combined_headway_sec: r.combined_headway_sec,
+        // gc: proxy ride + combined-frequency wait + one transfer. The low
+        // bundle wait is what lets a frequent bundle rank near the fastest.
+        gc: proxy + 1.0 * wait + 300,
+        transit_slots: [
+          { mode: "BUS", from_name: "", to_name: "",
+            lines: r.boarding_lines.map((n, i) => ({
+              route_short_name: n, route_id: r.boarding_route_ids[i],
+            })) },
+          { mode: "BUS", from_name: "", to_name: "",
+            lines: [{ route_short_name: r.dest_short_name, route_id: r.dest_route_id }] },
+        ],
+        variant_idxs: [],
+      });
+    }
   } catch (err) {
-    console.error("[plan/otp2] line enrichment failed:", err);
+    console.error("[plan/otp2] corridor-bundle recovery failed:", err);
   }
 
+  // Drop a bundle whose boarding line-set is a subset of another bundle's for
+  // the same destination line (e.g. 21/425 ⊂ 128/21/425) — keep the widest.
+  const bset = (c: OtpCard) =>
+    new Set((c.transit_slots[0]?.lines ?? []).map((l) => l.route_short_name));
+  const bdest = (c: OtpCard) =>
+    c.transit_slots[c.transit_slots.length - 1]?.lines?.[0]?.route_short_name;
+  bundleCards = bundleCards.filter(
+    (a) =>
+      !bundleCards.some(
+        (b) =>
+          b !== a &&
+          bdest(a) === bdest(b) &&
+          bset(a).size < bset(b).size &&
+          [...bset(a)].every((x) => bset(b).has(x)),
+      ),
+  );
+
+  // OTP's real itineraries come first (ranked by their gc); then fill the
+  // remaining slots with the most FREQUENT recovered bundles (lowest combined
+  // headway). This keeps the engine's genuine fastest options on top while
+  // surfacing the high-frequency daily-route bundles the engine pruned —
+  // without letting bundles crowd out real cards.
+  bundleCards.sort(
+    (a, b) => (a.combined_headway_sec ?? 1e9) - (b.combined_headway_sec ?? 1e9),
+  );
+  const cards = [...otpCards, ...bundleCards].slice(0, OTP_MAX_CARDS);
   console.log(
-    `[plan otp2] otp_itineraries=${itineraries.length} cards=${aggregateResult.cards.length}`,
+    `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length}`,
   );
 
   return c.json({
     realtime: false,
     pipeline: "otp",
-    count: aggregateResult.cards.length,
-    cards: aggregateResult.cards,
+    count: cards.length,
+    cards,
     itineraries: candidates,
-    diagnostics: { ...aggregateResult.diagnostics, enrichment: enrichmentStats },
   });
 });
 

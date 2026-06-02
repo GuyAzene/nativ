@@ -1,11 +1,22 @@
 {
   "routingDefaults": {
-    "walkReluctance": 1.75,
+    "numItineraries": 20,
+    "searchWindow": "2h",
+    "walk": { "speed": 1.33, "reluctance": 4.0, "boardCost": 120 },
     "waitReluctance": 1.0,
     "transferSlack": "2m",
+    "boardSlack": "0s",
+    "transferPenalty": 0,
+    "transitReluctanceForMode": { "RAIL": 0.8, "SUBWAY": 0.8, "TRAM": 0.9 },
+    "accessEgress": { "maxDuration": "50m" },
+    "maxDirectStreetDurationForMode": { "WALK": "2h" },
     "itineraryFilters": {
-      "removeWalkAllTheWayResults": true,
-      "filterItinerariesWithSameFirstOrLastTrip": false
+      "transitGeneralizedCostLimit": { "costLimitFunction": "600 + 1.4 x", "intervalRelaxFactor": 0.4 },
+      "nonTransitGeneralizedCostLimit": "3600 + 2.0 x",
+      "removeItinerariesWithSameRoutesAndStops": true,
+      "filterItinerariesWithSameFirstOrLastTrip": false,
+      "groupSimilarityKeepOne": 0.99,
+      "groupSimilarityKeepThree": 0.95
     }
   }
 }
