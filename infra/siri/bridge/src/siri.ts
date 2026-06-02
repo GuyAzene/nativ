@@ -168,6 +168,17 @@ export async function fetchStopDepartures(
       const loc = j.VehicleLocation;
       const hasLocation =
         loc != null && num(loc.Latitude) != null && num(loc.Longitude) != null;
+
+      // "Has the vehicle departed its origin?" Per the MoT ICD (p.14),
+      // MonitoredCall.AimedArrivalTime "will pass only when the Vehicle has
+      // NOT started the journey." So its PRESENCE means not-yet-departed
+      // (scheduled only), even if a stale depot GPS fix exists. Verified on
+      // the live feed: AimedArrivalTime-absent == en route (always has GPS);
+      // AimedArrivalTime-present == not departed (sits at origin, vel 0,
+      // exp==aim). A not-departed bus must NOT show as live "now" (the
+      // "33 now for 10 minutes" bug); the reference board greys it.
+      const departed = j.MonitoredCall?.AimedArrivalTime == null;
+
       // OriginAimedDepartureTime -> "HH:MM" in Asia/Jerusalem. The MoT feed
       // emits ISO with a +03:00/+02:00 offset, so the HH:MM in the string is
       // already local wall time; slice it directly (offset-safe vs Date()).
@@ -178,13 +189,15 @@ export async function fetchStopDepartures(
         datedRef: fvjr.DatedVehicleJourneyRef,
         dataFrameRef: fvjr.DataFrameRef,
         etaIso: j.MonitoredCall?.ExpectedArrivalTime,
-        live: hasLocation,
+        // Live only when the vehicle has BOTH a GPS fix AND has departed
+        // origin. Not-departed buses fall to their scheduled time (grey).
+        live: hasLocation && departed,
         recordedAt: visit.RecordedAtTime,
         line: j.PublishedLineName,
         lineRef: j.LineRef,
         originDeparture,
-        lat: hasLocation ? num(loc.Latitude) : undefined,
-        lon: hasLocation ? num(loc.Longitude) : undefined,
+        lat: hasLocation && departed ? num(loc.Latitude) : undefined,
+        lon: hasLocation && departed ? num(loc.Longitude) : undefined,
       });
     }
   }
