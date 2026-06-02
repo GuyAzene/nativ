@@ -58,10 +58,13 @@ interface TripArrival {
   lineRef: string;
   /** OriginAimedDepartureTime as "HH:MM". */
   originDeparture: string;
-  /** Predicted arrival at this stop, epoch sec. */
+  /** Agency predicted arrival at this stop, epoch sec (SIRI ExpectedArrivalTime). */
   eta: number;
   /** True when a tracked vehicle backs it (green); false = SIRI schedule. */
   live: boolean;
+  /** Vehicle GPS (when live) so the API can compute a position-based ETA. */
+  lat?: number;
+  lon?: number;
 }
 interface StopBoard {
   /** One entry per identified trip arriving at this stop. */
@@ -98,6 +101,8 @@ async function stopBoard(stopCode: string): Promise<StopBoard> {
         originDeparture: v.originDeparture,
         eta,
         live: v.live,
+        lat: v.lat,
+        lon: v.lon,
         recordedMs,
       });
     }

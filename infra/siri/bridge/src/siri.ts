@@ -124,6 +124,10 @@ export interface StopDeparture {
    * version), which is why we join on this instead.
    */
   originDeparture?: string;
+  /** Vehicle GPS latitude (when live). Used by the API's position-based ETA. */
+  lat?: number;
+  /** Vehicle GPS longitude (when live). */
+  lon?: number;
 }
 
 export async function fetchStopDepartures(
@@ -179,6 +183,8 @@ export async function fetchStopDepartures(
         line: j.PublishedLineName,
         lineRef: j.LineRef,
         originDeparture,
+        lat: hasLocation ? num(loc.Latitude) : undefined,
+        lon: hasLocation ? num(loc.Longitude) : undefined,
       });
     }
   }

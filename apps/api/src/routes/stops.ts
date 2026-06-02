@@ -209,8 +209,10 @@ app.get("/:id/upcoming", async (c) => {
   type TripArrival = {
     lineRef: string;
     originDeparture: string;
-    eta: number;
+    eta: number;          // agency ExpectedArrivalTime (epoch sec)
     live: boolean;
+    lat?: number;
+    lon?: number;
   };
   let realtime = false;
   let siriArrivals: TripArrival[] = [];
@@ -245,10 +247,56 @@ app.get("/:id/upcoming", async (c) => {
       hour12: false,
     });
 
-  // Index SIRI arrivals by exact trip identity "<route_id>|<origin HH:MM>".
+  // CP4: replace the agency ExpectedArrivalTime with a POSITION-BASED ETA for
+  // buses (rt_board_eta in Postgres). The agency ETA is schedule-bound and
+  // goes stale (frozen countdown, ETA inverse to distance); rt_board_eta
+  // snaps the vehicle's GPS to its shape, derives a live schedule-deviation,
+  // and gates the agency value — substituting the position ETA only when the
+  // agency one is implausible/stale, and trusting the operator otherwise. Rail
+  // / light rail (route_type 0,2, no shapes) keep the agency ETA by design.
+  // One batched call: feed every live arrival's (route_id, origin, lat/lon,
+  // route_type, agency_eta) through the function; map result back by trip key.
+  const correctedEta = new Map<string, number>(); // "route_id|origin" -> epoch sec
+  const liveArrivals = siriArrivals.filter(
+    (a) => a.live && a.lat != null && a.lon != null,
+  );
+  if (liveArrivals.length > 0) {
+    try {
+      const inputs = liveArrivals.map((a) => ({
+        k: `${a.lineRef}|${a.originDeparture}`,
+        route_id: a.lineRef,
+        origin: a.originDeparture,
+        lat: a.lat!,
+        lon: a.lon!,
+        agency_eta: new Date(a.eta * 1000).toISOString(),
+      }));
+      const corrected = await sql`
+        SELECT v.k,
+               EXTRACT(EPOCH FROM b.eta_ts)::bigint AS eta_sec
+        FROM ${sql(inputs)} AS v
+        JOIN routes r ON r.route_id = v.route_id
+        CROSS JOIN LATERAL rt_board_eta(
+          v.route_id, v.origin, v.lat::float8, v.lon::float8,
+          ${id}, COALESCE(r.route_type, 3), v.agency_eta::timestamptz
+        ) b
+        WHERE b.eta_ts IS NOT NULL
+      `;
+      for (const row of corrected as Array<{ k: string; eta_sec: string }>) {
+        correctedEta.set(row.k, Number(row.eta_sec));
+      }
+    } catch (err) {
+      console.error("[stops] position-ETA (rt_board_eta) failed:", err);
+      // Non-fatal: fall through to the agency ETA below.
+    }
+  }
+
+  // Index SIRI arrivals by exact trip identity "<route_id>|<origin HH:MM>",
+  // applying the position-corrected ETA where rt_board_eta produced one.
   const siriByTrip = new Map<string, TripArrival>();
   for (const a of siriArrivals) {
-    siriByTrip.set(`${a.lineRef}|${a.originDeparture}`, a);
+    const key = `${a.lineRef}|${a.originDeparture}`;
+    const corrected = correctedEta.get(key);
+    siriByTrip.set(key, corrected != null ? { ...a, eta: corrected } : a);
   }
   const tripKeyOf = (d: Record<string, unknown>): string =>
     `${String(d.route_id ?? "")}|${String(d.origin_departure ?? "")}`;
@@ -304,15 +352,16 @@ app.get("/:id/upcoming", async (c) => {
     if (matchedKeys.has(key)) continue; // already shown via a static row
     const tmpl = routeTemplate[a.lineRef];
     if (!tmpl) continue; // route not in our static schedule for this stop/day
+    const eta = correctedEta.get(key) ?? a.eta; // position-corrected when available
     realtime = true;
     extraRows.push({
       row: {
         ...tmpl,
         trip_id: undefined,
         realtime: true,
-        predicted_arrival_time: new Date(a.eta * 1000).toISOString(),
+        predicted_arrival_time: new Date(eta * 1000).toISOString(),
       },
-      eff: a.eta,
+      eff: eta,
     });
   }
 
