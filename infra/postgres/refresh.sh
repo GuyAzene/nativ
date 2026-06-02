@@ -57,6 +57,15 @@ docker exec -i nativ-pg psql -U nativ -d nativ -q -f - < import.sql > /dev/null
 log "Data imported"
 docker exec -i nativ-pg psql -U nativ -d nativ -q -f - < post_import.sql > /dev/null
 log "Indexes built"
+# Build per-shape LineString geometry for the realtime ETA sidecar (CP1+).
+# Non-fatal: if it fails, static + routing are unaffected; only the
+# position-based ETA layer degrades.
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < shapes_post.sql > /dev/null 2>&1; then
+  log "shape_geom built"
+else
+  log "WARNING: shapes_post.sql failed (realtime ETA shapes unavailable)"
+fi
 
 # Sanity check: today's date should be within the calendar window
 ACTIVE=$(docker exec -i nativ-pg psql -U nativ -d nativ -tAc \

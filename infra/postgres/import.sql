@@ -27,3 +27,4 @@ FROM calendar_raw;
 -- in the feed that contains stray quotes — the others stay on defaults.
 COPY trips      FROM '/tmp/gtfs/trips.txt'      WITH (FORMAT csv, HEADER true, QUOTE E'\b');
 COPY stop_times FROM '/tmp/gtfs/stop_times.txt' WITH (FORMAT csv, HEADER true);
+COPY shapes     FROM '/tmp/gtfs/shapes.txt'     WITH (FORMAT csv, HEADER true);

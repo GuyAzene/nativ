@@ -1,4 +1,5 @@
 -- Drop in reverse-dependency order so re-runs work cleanly
+DROP TABLE IF EXISTS shapes CASCADE;
 DROP TABLE IF EXISTS stop_times CASCADE;
 DROP TABLE IF EXISTS trips CASCADE;
 DROP TABLE IF EXISTS calendar CASCADE;
@@ -71,4 +72,19 @@ CREATE TABLE stop_times (
   drop_off_type        smallint,
   shape_dist_traveled  double precision,
   PRIMARY KEY (trip_id, stop_sequence)
+);
+
+-- Raw shape points (shapes.txt). One row per (shape_id, point). The MoT
+-- feed's shapes.txt carries NO shape_dist_traveled column, only lat/lon/
+-- sequence, so the cumulative distance per shape is built in shapes_post.sql.
+-- Used by the realtime ETA sidecar (CP1+): snap a live VehicleLocation onto
+-- its trip's shape to get distance-along-route, comparable in METERS to
+-- stop_times.shape_dist_traveled (verified: shape geographic length and
+-- stop_times max agree to ~0.5%).
+CREATE TABLE shapes (
+  shape_id          text NOT NULL,
+  shape_pt_lat      double precision NOT NULL,
+  shape_pt_lon      double precision NOT NULL,
+  shape_pt_sequence integer NOT NULL,
+  PRIMARY KEY (shape_id, shape_pt_sequence)
 );
