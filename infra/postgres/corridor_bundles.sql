@@ -66,8 +66,13 @@ rep AS (
   JOIN LATERAL (SELECT count(*) n FROM stop_times st WHERE st.trip_id = t.trip_id) c ON true
   ORDER BY t.route_id, c.n DESC, t.trip_id
 ),
-rseq AS (   -- route_id -> stop_id -> sequence (+geom)
-  SELECT rep.route_id, st.stop_id, MIN(st.stop_sequence) AS seq, s.geom
+rseq AS (   -- route_id -> stop_id -> sequence (+geom, +board/alight permissions)
+  -- pu/du: GTFS pickup_type / drop_off_type. 1 = NOT allowed (e.g. 608 is
+  -- drop-off-only until Glilot, so you cannot board it there). MIN keeps the
+  -- most-permissive value if a stop recurs.
+  SELECT rep.route_id, st.stop_id, MIN(st.stop_sequence) AS seq, s.geom,
+         MIN(COALESCE(st.pickup_type, 0))   AS pu,
+         MIN(COALESCE(st.drop_off_type, 0)) AS du
   FROM rep JOIN stop_times st ON st.trip_id = rep.trip_id
            JOIN stops s ON s.stop_id = st.stop_id
   GROUP BY rep.route_id, st.stop_id, s.geom
@@ -78,11 +83,12 @@ dest_lines AS (
   FROM rseq rq JOIN d_stops ds ON ds.stop_id = rq.stop_id JOIN routes r ON r.route_id = rq.route_id
   WHERE p_dest_routes IS NULL OR rq.route_id = ANY(string_to_array(p_dest_routes, ','))
 ),
--- Origin lines: routes boardable near the origin, with the boarding seq.
+-- Origin lines: routes you can actually BOARD near the origin (pickup allowed).
 orig_lines AS (
   SELECT DISTINCT rq.route_id AS a_route, r.route_short_name AS a_name,
          os.parent AS board_parent, rq.seq AS board_seq
   FROM rseq rq JOIN o_stops os ON os.stop_id = rq.stop_id JOIN routes r ON r.route_id = rq.route_id
+  WHERE rq.pu <> 1   -- boardable here (excludes drop-off-only stops, e.g. 608 near origin)
 ),
 -- Valid one-transfer corridors: A goes board -> SA (forward); B goes SB -> dest
 -- (forward); SA within p_xfer_m of SB. Transfer stop = B's boarding stop SB.
@@ -91,8 +97,10 @@ xfer AS (
          dl.b_route, dl.b_name, rb.stop_id AS transfer_stop
   FROM orig_lines al
   JOIN rseq ra ON ra.route_id = al.a_route AND ra.seq > al.board_seq           -- A after boarding
+             AND ra.du <> 1                                                    -- can ALIGHT A here
   JOIN dest_lines dl ON dl.b_name <> al.a_name
   JOIN rseq rb ON rb.route_id = dl.b_route AND rb.seq < dl.d_seq               -- B before dest
+             AND rb.pu <> 1                                                    -- can BOARD B here
   WHERE ST_DWithin(ra.geom, rb.geom, p_xfer_m)                                 -- A meets B
 ),
 -- Attach each boarding route's median headway at the query day/hour (default
@@ -101,9 +109,11 @@ xfer AS (
 per_route AS (
   SELECT DISTINCT x.b_route, x.b_name, x.transfer_stop, x.board_parent,
          x.a_route, x.a_name,
-         COALESCE((SELECT MIN(rh.median_headway_seconds) FROM route_headway rh
-                   WHERE rh.route_id = x.a_route AND rh.dow_bucket = p_dow
-                     AND rh.hour_of_day = p_hour), 1800.0) AS hw
+         -- real median headway at this day/hour; NULL => the line does NOT run
+         -- then (e.g. 699/425 at 09:00) -> dropped below.
+         (SELECT MIN(rh.median_headway_seconds) FROM route_headway rh
+          WHERE rh.route_id = x.a_route AND rh.dow_bucket = p_dow
+            AND rh.hour_of_day = p_hour AND rh.sample_count > 0) AS hw
   FROM xfer x
 )
 SELECT
@@ -114,6 +124,7 @@ SELECT
   -- bundle effective wait basis: combined frequency 1 / sum(1/h_i)
   (1.0 / NULLIF(SUM(1.0 / hw), 0))             AS combined_headway_sec
 FROM per_route
+WHERE hw IS NOT NULL          -- only lines that actually run at this day/hour
 GROUP BY b_route, b_name, transfer_stop, board_parent
 HAVING count(DISTINCT a_name) >= p_min_lines;
 $$;
