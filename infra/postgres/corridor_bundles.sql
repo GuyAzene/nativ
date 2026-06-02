@@ -23,6 +23,11 @@
 --
 -- Idempotent (CREATE OR REPLACE). Pure read. STABLE.
 
+-- Return-type changed over time; CREATE OR REPLACE can't alter it, so drop first.
+DROP FUNCTION IF EXISTS recover_corridor_bundles(
+  double precision, double precision, double precision, double precision,
+  text, integer, text, double precision, double precision, integer);
+
 CREATE OR REPLACE FUNCTION recover_corridor_bundles(
   p_o_lat   double precision,
   p_o_lon   double precision,
@@ -42,7 +47,8 @@ CREATE OR REPLACE FUNCTION recover_corridor_bundles(
   boarding_lines  text[],
   boarding_route_ids text[],
   n_lines         int,
-  combined_headway_sec double precision
+  combined_headway_sec double precision,
+  transfer_walk_m double precision
 ) LANGUAGE sql STABLE AS $$
 WITH
 og AS (SELECT ST_SetSRID(ST_MakePoint(p_o_lon, p_o_lat), 4326)::geography g),
@@ -94,7 +100,8 @@ orig_lines AS (
 -- (forward); SA within p_xfer_m of SB. Transfer stop = B's boarding stop SB.
 xfer AS (
   SELECT al.a_route, al.a_name, al.board_parent,
-         dl.b_route, dl.b_name, rb.stop_id AS transfer_stop
+         dl.b_route, dl.b_name, rb.stop_id AS transfer_stop,
+         ST_Distance(ra.geom, rb.geom) AS xwalk          -- alight(A) -> board(B) walk, meters
   FROM orig_lines al
   JOIN rseq ra ON ra.route_id = al.a_route AND ra.seq > al.board_seq           -- A after boarding
              AND ra.du <> 1                                                    -- can ALIGHT A here
@@ -107,14 +114,16 @@ xfer AS (
 -- 30 min when the matview has no sample), de-duplicated to one row per
 -- (bundle, boarding route).
 per_route AS (
-  SELECT DISTINCT x.b_route, x.b_name, x.transfer_stop, x.board_parent,
-         x.a_route, x.a_name,
-         -- real median headway at this day/hour; NULL => the line does NOT run
-         -- then (e.g. 699/425 at 09:00) -> dropped below.
+  -- One row per (bundle, boarding line A): its best (shortest) transfer walk and
+  -- its real median headway at this day/hour (NULL => A does NOT run then, e.g.
+  -- 699/425 at 09:00 -> dropped below).
+  SELECT x.b_route, x.b_name, x.transfer_stop, x.board_parent, x.a_route, x.a_name,
+         MIN(x.xwalk) AS xwalk,
          (SELECT MIN(rh.median_headway_seconds) FROM route_headway rh
           WHERE rh.route_id = x.a_route AND rh.dow_bucket = p_dow
             AND rh.hour_of_day = p_hour AND rh.sample_count > 0) AS hw
   FROM xfer x
+  GROUP BY x.b_route, x.b_name, x.transfer_stop, x.board_parent, x.a_route, x.a_name
 )
 SELECT
   b_route, b_name, transfer_stop, board_parent,
@@ -122,7 +131,8 @@ SELECT
   array_agg(DISTINCT a_route)                  AS boarding_route_ids,
   count(DISTINCT a_name)::int                  AS n_lines,
   -- bundle effective wait basis: combined frequency 1 / sum(1/h_i)
-  (1.0 / NULLIF(SUM(1.0 / hw), 0))             AS combined_headway_sec
+  (1.0 / NULLIF(SUM(1.0 / hw), 0))             AS combined_headway_sec,
+  ROUND(MIN(xwalk))::double precision          AS transfer_walk_m
 FROM per_route
 WHERE hw IS NOT NULL          -- only lines that actually run at this day/hour
 GROUP BY b_route, b_name, transfer_stop, board_parent

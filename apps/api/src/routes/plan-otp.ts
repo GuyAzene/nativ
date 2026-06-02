@@ -214,12 +214,12 @@ app.post("/", async (c) => {
     ];
     const rows = destRoutes.length === 0 ? [] : (await sql`
       SELECT dest_route_id, dest_short_name, transfer_stop, board_parent,
-             boarding_lines, boarding_route_ids, n_lines, combined_headway_sec
+             boarding_lines, boarding_route_ids, n_lines, combined_headway_sec, transfer_walk_m
       FROM recover_corridor_bundles(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon}, ${dow}, ${hour}, ${destRoutes.join(",")})
     `) as Array<{
       dest_route_id: string; dest_short_name: string; transfer_stop: string;
       board_parent: string; boarding_lines: string[]; boarding_route_ids: string[];
-      n_lines: number; combined_headway_sec: number;
+      n_lines: number; combined_headway_sec: number; transfer_walk_m: number;
     }>;
 
     // Proxy travel time per destination line = the fastest OTP itinerary that
@@ -259,6 +259,7 @@ app.post("/", async (c) => {
       bundleSeen.add(sig);
       const proxy = proxyByDest.get(r.dest_short_name) ?? 2700;
       const wait = (r.combined_headway_sec ?? 1800) / 2;
+      const xferWalkSec = (r.transfer_walk_m ?? 0) / 1.33; // walk speed ~1.33 m/s
       bundleCards.push({
         group_key: `BUNDLE:${r.board_parent}>${r.transfer_stop}>${r.dest_route_id}`,
         mode_pattern: "BUS-BUS",
@@ -269,9 +270,11 @@ app.post("/", async (c) => {
         is_bundle: true,
         transfer_stop: r.transfer_stop,
         combined_headway_sec: r.combined_headway_sec,
-        // gc: proxy ride + combined-frequency wait + one transfer. The low
-        // bundle wait is what lets a frequent bundle rank near the fastest.
-        gc: proxy + 1.0 * wait + 300,
+        // gc: proxy ride + combined-frequency wait + transfer walk + one
+        // transfer. The low bundle wait lets a frequent bundle rank near the
+        // fastest; the transfer-walk term makes a tighter transfer (e.g. the
+        // 0-walk daily bundle) beat a walk-requiring one for a shared line.
+        gc: proxy + 1.0 * wait + 1.75 * xferWalkSec + 300,
         transit_slots: [
           { mode: "BUS", from_name: "", to_name: "",
             lines: r.boarding_lines.map((n, i) => ({
@@ -287,32 +290,52 @@ app.post("/", async (c) => {
     console.error("[plan/otp2] corridor-bundle recovery failed:", err);
   }
 
-  // Drop a bundle whose boarding line-set is a subset of another bundle's for
-  // the same destination line (e.g. 21/425 ⊂ 128/21/425) — keep the widest.
-  const bset = (c: OtpCard) =>
-    new Set((c.transit_slots[0]?.lines ?? []).map((l) => l.route_short_name));
-  const bdest = (c: OtpCard) =>
-    c.transit_slots[c.transit_slots.length - 1]?.lines?.[0]?.route_short_name;
-  bundleCards = bundleCards.filter(
-    (a) =>
-      !bundleCards.some(
-        (b) =>
-          b !== a &&
-          bdest(a) === bdest(b) &&
-          bset(a).size < bset(b).size &&
-          [...bset(a)].every((x) => bset(b).has(x)),
-      ),
+  const firstLines = (c: OtpCard) => c.transit_slots[0]?.lines ?? [];
+  const destSig = (c: OtpCard) =>
+    (c.transit_slots[c.transit_slots.length - 1]?.lines ?? [])
+      .map((l) => l.route_short_name).sort().join(",");
+
+  // Per-line dedupe, scoped per destination. A boarding line shouldn't appear in
+  // two cards to the SAME destination — show it only on its best (lowest-gc)
+  // route and strip it from the rest. (Different destinations keep the line:
+  // 90->347 and 90->34/39 both stay.) Folding transfer-walk into bundle gc makes
+  // "best" prefer the tighter transfer, so e.g. 125 stays on 125/126/24/25->347
+  // and 125/9->347 collapses to 9->347.
+  let all = [...otpCards, ...bundleCards];
+  const byDest = new Map<string, OtpCard[]>();
+  for (const c of all) {
+    const k = destSig(c);
+    (byDest.get(k) ?? byDest.set(k, []).get(k)!).push(c);
+  }
+  for (const group of byDest.values()) {
+    // best home for a line: a REAL OTP itinerary beats a reconstructed bundle
+    // (bundle proxy-gc isn't comparable to OTP's weighted gc); within the same
+    // kind, lower gc wins.
+    const best = new Map<string, OtpCard>();
+    for (const c of group)
+      for (const l of firstLines(c)) {
+        const b = best.get(l.route_short_name);
+        const cWins =
+          !b ||
+          (!c.is_bundle && b.is_bundle) ||
+          (!!c.is_bundle === !!b.is_bundle && (c.gc ?? 1e9) < (b.gc ?? 1e9));
+        if (cWins) best.set(l.route_short_name, c);
+      }
+    for (const c of group) {
+      const slot = c.transit_slots[0];
+      if (slot) slot.lines = slot.lines.filter((l) => best.get(l.route_short_name) === c);
+    }
+  }
+  // Drop cards whose boarding slot emptied (all their lines moved elsewhere).
+  all = all.filter(
+    (c) => c.mode_pattern === "WALK" || (c.transit_slots[0]?.lines?.length ?? 0) > 0,
   );
 
-  // OTP's real itineraries come first (ranked by their gc); then fill the
-  // remaining slots with the most FREQUENT recovered bundles (lowest combined
-  // headway). This keeps the engine's genuine fastest options on top while
-  // surfacing the high-frequency daily-route bundles the engine pruned —
-  // without letting bundles crowd out real cards.
-  bundleCards.sort(
-    (a, b) => (a.combined_headway_sec ?? 1e9) - (b.combined_headway_sec ?? 1e9),
-  );
-  const cards = [...otpCards, ...bundleCards].slice(0, OTP_MAX_CARDS);
+  // OTP's real cards first (by gc), then recovered bundles (by gc), capped.
+  const cards = [
+    ...all.filter((c) => !c.is_bundle).sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9)),
+    ...all.filter((c) => c.is_bundle).sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9)),
+  ].slice(0, OTP_MAX_CARDS);
   console.log(
     `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length}`,
   );
