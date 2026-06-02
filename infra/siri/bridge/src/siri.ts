@@ -148,6 +148,19 @@ export async function fetchStopDepartures(
       const j = visit?.MonitoredVehicleJourney;
       if (!j) continue;
       const fvjr = j.FramedVehicleJourneyRef ?? {};
+
+      // Reject finished-trip "ghosts". The MoT ICD defines
+      // DatedVehicleJourneyRef = "0" as no scheduled-trip association. The
+      // data center emits such an entry for a vehicle's COMPLETED trip, with
+      // the GPS frozen where the run ended and the OLD origin departure time
+      // retained — so it would otherwise match a real scheduled departure and
+      // show as a live arrival that never comes (the "ghost" busnearby et al.
+      // don't display). The same physical vehicle reappears on its CURRENT
+      // trip with a real trip id and a fresh RecordedAtTime. Verified on the
+      // full live feed: trip="0" entries had a median record age of ~32 min
+      // (86% stale) vs ~37 s for real-trip entries. Drop them at the source.
+      if (fvjr.DatedVehicleJourneyRef === "0") continue;
+
       const loc = j.VehicleLocation;
       const hasLocation =
         loc != null && num(loc.Latitude) != null && num(loc.Longitude) != null;
