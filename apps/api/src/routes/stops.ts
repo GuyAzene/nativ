@@ -351,14 +351,55 @@ app.get("/:id/upcoming", async (c) => {
     const rid = String(d.route_id ?? "");
     if (!routeTemplate[rid]) routeTemplate[rid] = d;
   }
+  // Candidate orphans: live arrivals we couldn't match to a scheduled trip
+  // (e.g. SIRI's OriginAimedDepartureTime is inconsistent with our GTFS).
+  const orphanCandidates = siriArrivals.filter(
+    (a) =>
+      a.live &&
+      a.lat != null &&
+      a.lon != null &&
+      !matchedKeys.has(`${a.lineRef}|${a.originDeparture}`) &&
+      routeTemplate[a.lineRef],
+  );
+
+  // Resolve each orphan's ETA from its GPS ALONE via rt_orphan_eta — never
+  // from SIRI's claimed ExpectedArrivalTime, which for these is unreliable
+  // (it's why they didn't match). The function snaps the vehicle to the
+  // route's active trips and returns now + the schedule's remaining travel
+  // time from where the bus physically is; it returns NULL when the GPS
+  // can't be placed on a serving trip (off-route / already past), in which
+  // case we DROP the orphan rather than invent a time. This kills the
+  // "bus 15 km away shown as 3 min" phantom that duplicated a real arrival.
+  const orphanEta = new Map<number, number>(); // index -> epoch sec
+  if (orphanCandidates.length > 0) {
+    try {
+      const idxs = orphanCandidates.map((_, i) => i);
+      const routeIds = orphanCandidates.map((a) => a.lineRef);
+      const lats = orphanCandidates.map((a) => a.lat!);
+      const lons = orphanCandidates.map((a) => a.lon!);
+      const rows = await sql`
+        SELECT v.i,
+               EXTRACT(EPOCH FROM rt_orphan_eta(
+                 v.route_id, v.lat, v.lon, ${id}
+               ))::bigint AS eta_sec
+        FROM unnest(
+               ${idxs}::int[], ${routeIds}::text[],
+               ${lats}::float8[], ${lons}::float8[]
+             ) AS v(i, route_id, lat, lon)
+      `;
+      for (const row of rows as Array<{ i: number; eta_sec: string | null }>) {
+        if (row.eta_sec != null) orphanEta.set(Number(row.i), Number(row.eta_sec));
+      }
+    } catch (err) {
+      console.error("[stops] orphan position-ETA failed:", err);
+    }
+  }
+
   const extraRows: Array<{ row: Record<string, unknown>; eff: number }> = [];
-  for (const a of siriArrivals) {
-    if (!a.live) continue; // only resurface tracked buses, not extra schedule
-    const key = `${a.lineRef}|${a.originDeparture}`;
-    if (matchedKeys.has(key)) continue; // already shown via a static row
-    const tmpl = routeTemplate[a.lineRef];
-    if (!tmpl) continue; // route not in our static schedule for this stop/day
-    const eta = correctedEta.get(key) ?? a.eta; // position-corrected when available
+  orphanCandidates.forEach((a, i) => {
+    const eta = orphanEta.get(i);
+    if (eta == null) return; // couldn't place on the route -> drop, don't invent
+    const tmpl = routeTemplate[a.lineRef]!;
     realtime = true;
     extraRows.push({
       row: {
@@ -369,7 +410,7 @@ app.get("/:id/upcoming", async (c) => {
       },
       eff: eta,
     });
-  }
+  });
 
   const ranked = [...staticRows, ...extraRows]
     // Live rows: keep if arriving now or later (60s grace for "arriving").

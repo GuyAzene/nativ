@@ -316,3 +316,113 @@ BEGIN
   RETURN NEXT;
 END;
 $$;
+
+
+-- ───────────────────────────────────────────────────────────────────────
+-- CP4 fix: position-only ETA for a LIVE vehicle whose SIRI trip metadata
+-- (OriginAimedDepartureTime / ExpectedArrivalTime) can't be trusted or
+-- matched. The earlier "leftover-coverage orphan" path trusted SIRI's raw
+-- ExpectedArrivalTime, so a bus physically 15 km from the stop (1.5 km into
+-- a 17 km route) but tagged exp=13:44 showed as "3 min", duplicating the
+-- real bus. Here we ignore SIRI's claimed times entirely and let the
+-- vehicle's GPS decide:
+--
+--   1. Find the route's active trips today that serve the target stop.
+--   2. Snap the GPS to each candidate shape; keep the best on-route match
+--      (smallest perpendicular offset, within MAX_OFFROUTE_M) where the stop
+--      is still AHEAD of the vehicle (s_veh < s_stop).
+--   3. Interpolate the schedule time at s_veh and at the stop on that trip;
+--      remaining_sched = sched_at_stop - sched_at_s_veh is the schedule's own
+--      travel time for the distance the bus still has to cover.
+--   4. eta = now + remaining_sched.   (Position-true; if the bus is far, the
+--      remaining schedule time is large, so no false "arriving soon".)
+--
+-- Returns NULL when the GPS can't be placed on any serving trip's shape
+-- (off-route / already past the stop on all candidates) -> caller drops the
+-- orphan rather than inventing a time. No reliance on SIRI origin/exp.
+
+DROP FUNCTION IF EXISTS rt_orphan_eta(text, double precision, double precision, text, timestamptz);
+
+CREATE FUNCTION rt_orphan_eta(
+  p_route_id    text,
+  p_lat         double precision,
+  p_lon         double precision,
+  p_target_stop text,
+  p_now         timestamptz DEFAULT now()
+) RETURNS timestamptz LANGUAGE plpgsql STABLE AS $$
+DECLARE
+  MAX_OFFROUTE_M constant double precision := 100;
+  v_today date := (p_now AT TIME ZONE 'Asia/Jerusalem')::date;
+  v_dow   int  := EXTRACT(DOW FROM (p_now AT TIME ZONE 'Asia/Jerusalem'))::int;
+  v_pt    geometry := ST_SetSRID(ST_MakePoint(p_lon, p_lat), 4326);
+  r       record;
+BEGIN
+  -- Best on-route candidate trip for this vehicle right now.
+  SELECT
+    t.trip_id,
+    sg.length_m * ST_LineLocatePoint(sg.geom_geom, v_pt) AS s_veh,
+    ST_Distance(sg.geom_geog, v_pt::geography)            AS off_m,
+    st_target.shape_dist_traveled                         AS s_stop,
+    (SPLIT_PART(st_target.arrival_time,':',1)::int*3600
+     + SPLIT_PART(st_target.arrival_time,':',2)::int*60
+     + SPLIT_PART(st_target.arrival_time,':',3)::int)      AS arr_sec
+  INTO r
+  FROM trips t
+  JOIN calendar c   ON c.service_id = t.service_id
+  JOIN shape_geom sg ON sg.shape_id = t.shape_id
+  JOIN stop_times st_target ON st_target.trip_id = t.trip_id
+                           AND st_target.stop_id = p_target_stop
+  WHERE t.route_id = p_route_id
+    AND v_today BETWEEN c.start_date AND c.end_date
+    AND CASE v_dow WHEN 0 THEN c.sunday WHEN 1 THEN c.monday WHEN 2 THEN c.tuesday
+                   WHEN 3 THEN c.wednesday WHEN 4 THEN c.thursday WHEN 5 THEN c.friday
+                   WHEN 6 THEN c.saturday END = 1
+    AND ST_Distance(sg.geom_geog, v_pt::geography) <= MAX_OFFROUTE_M
+    AND sg.length_m * ST_LineLocatePoint(sg.geom_geom, v_pt)
+        < st_target.shape_dist_traveled            -- stop still ahead
+  ORDER BY ST_Distance(sg.geom_geog, v_pt::geography) ASC
+  LIMIT 1;
+
+  IF r.trip_id IS NULL THEN
+    RETURN NULL;  -- can't place this vehicle on a serving trip -> drop orphan
+  END IF;
+
+  -- Schedule's own travel time from s_veh to the stop (interpolate sched at s_veh).
+  DECLARE
+    v_lo_s double precision; v_lo_sec double precision;
+    v_hi_s double precision; v_hi_sec double precision;
+    v_sched_at_veh double precision;
+    v_remaining double precision;
+  BEGIN
+    SELECT st.shape_dist_traveled,
+           SPLIT_PART(st.departure_time,':',1)::int*3600
+             + SPLIT_PART(st.departure_time,':',2)::int*60
+             + SPLIT_PART(st.departure_time,':',3)::int
+      INTO v_lo_s, v_lo_sec
+    FROM stop_times st
+    WHERE st.trip_id = r.trip_id AND st.shape_dist_traveled <= r.s_veh
+    ORDER BY st.shape_dist_traveled DESC LIMIT 1;
+
+    SELECT st.shape_dist_traveled,
+           SPLIT_PART(st.arrival_time,':',1)::int*3600
+             + SPLIT_PART(st.arrival_time,':',2)::int*60
+             + SPLIT_PART(st.arrival_time,':',3)::int
+      INTO v_hi_s, v_hi_sec
+    FROM stop_times st
+    WHERE st.trip_id = r.trip_id AND st.shape_dist_traveled >= r.s_veh
+    ORDER BY st.shape_dist_traveled ASC LIMIT 1;
+
+    IF v_lo_s IS NULL THEN
+      v_sched_at_veh := v_hi_sec;
+    ELSIF v_hi_s IS NULL OR v_hi_s = v_lo_s THEN
+      v_sched_at_veh := v_lo_sec;
+    ELSE
+      v_sched_at_veh := v_lo_sec + (r.s_veh - v_lo_s)/(v_hi_s - v_lo_s)*(v_hi_sec - v_lo_sec);
+    END IF;
+
+    v_remaining := r.arr_sec - v_sched_at_veh;        -- schedule travel time left
+    IF v_remaining < 0 THEN v_remaining := 0; END IF;
+    RETURN p_now + make_interval(secs => v_remaining);
+  END;
+END;
+$$;
