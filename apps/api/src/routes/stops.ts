@@ -262,22 +262,28 @@ app.get("/:id/upcoming", async (c) => {
   );
   if (liveArrivals.length > 0) {
     try {
-      const inputs = liveArrivals.map((a) => ({
-        k: `${a.lineRef}|${a.originDeparture}`,
-        route_id: a.lineRef,
-        origin: a.originDeparture,
-        lat: a.lat!,
-        lon: a.lon!,
-        agency_eta: new Date(a.eta * 1000).toISOString(),
-      }));
+      // bun:sql doesn't allow an object-array helper as a VALUES table
+      // (helpers are INSERT/UPDATE/WHERE-IN only), so pass parallel arrays
+      // and unnest them into a derived table. Keys stay aligned by index.
+      const keys = liveArrivals.map((a) => `${a.lineRef}|${a.originDeparture}`);
+      const routeIds = liveArrivals.map((a) => a.lineRef);
+      const origins = liveArrivals.map((a) => a.originDeparture);
+      const lats = liveArrivals.map((a) => a.lat!);
+      const lons = liveArrivals.map((a) => a.lon!);
+      const agencyEtas = liveArrivals.map((a) =>
+        new Date(a.eta * 1000).toISOString(),
+      );
       const corrected = await sql`
         SELECT v.k,
                EXTRACT(EPOCH FROM b.eta_ts)::bigint AS eta_sec
-        FROM ${sql(inputs)} AS v
+        FROM unnest(
+               ${keys}::text[], ${routeIds}::text[], ${origins}::text[],
+               ${lats}::float8[], ${lons}::float8[], ${agencyEtas}::timestamptz[]
+             ) AS v(k, route_id, origin, lat, lon, agency_eta)
         JOIN routes r ON r.route_id = v.route_id
         CROSS JOIN LATERAL rt_board_eta(
-          v.route_id, v.origin, v.lat::float8, v.lon::float8,
-          ${id}, COALESCE(r.route_type, 3), v.agency_eta::timestamptz
+          v.route_id, v.origin, v.lat, v.lon,
+          ${id}, COALESCE(r.route_type, 3), v.agency_eta
         ) b
         WHERE b.eta_ts IS NOT NULL
       `;
