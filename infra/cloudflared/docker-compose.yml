@@ -1,0 +1,31 @@
+name: nativ-cloudflared
+
+# Cloudflare Tunnel — exposes the API publicly at https://nativ.azene.co
+# WITHOUT opening any inbound port on the host or OCI. cloudflared makes an
+# OUTBOUND connection to Cloudflare's edge; Cloudflare terminates TLS, fronts
+# DDoS / rate-limiting, and forwards requests through the tunnel to the API
+# over the internal nativ-network (http://nativ-api:3000). The OCI security
+# list stays locked to Tailscale only — nothing inbound changes.
+#
+# Auth: token-based. The token comes from the named tunnel you create in the
+# Cloudflare Zero Trust dashboard (see README.md). It is a SECRET — kept in
+# this folder's gitignored .env (TUNNEL_TOKEN=...), never committed.
+#
+# Public hostname -> service mapping (nativ.azene.co -> nativ-api:3000) is
+# configured in the Cloudflare dashboard for the tunnel, NOT here. See README.
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: nativ-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    networks:
+      - nativ
+
+networks:
+  nativ:
+    external: true
+    name: nativ-network

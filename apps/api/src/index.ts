@@ -9,6 +9,42 @@ const app = new Hono();
 
 app.use("*", logger());
 
+// ── Public-edge allowlist ───────────────────────────────────────────────
+// Requests arriving over the public Cloudflare Tunnel are restricted to a
+// safe set of read-only transit endpoints. Anything else (e.g. future
+// auth / user / Convex routes) returns 403 until it's explicitly added —
+// so adding a new route never accidentally exposes it to the internet.
+//
+// Tailnet / direct (dev, mobile-over-Tailscale) traffic is UNRESTRICTED:
+// it never carries Cloudflare's headers, so the guard is skipped.
+//
+// To change what's public, edit PUBLIC_ALLOWLIST below (path prefixes).
+// Documented in infra/cloudflared/README.md.
+const PUBLIC_ALLOWLIST = (
+  process.env.PUBLIC_ROUTE_ALLOWLIST ?? "/health,/stops,/plan"
+)
+  .split(",")
+  .map((p) => p.trim())
+  .filter(Boolean);
+
+app.use("*", async (c, next) => {
+  // cloudflared sets these headers on tunneled requests; their presence
+  // means the request came from the public internet via Cloudflare.
+  const viaPublicTunnel =
+    c.req.header("cf-connecting-ip") != null ||
+    c.req.header("cf-ray") != null;
+  if (viaPublicTunnel) {
+    const path = c.req.path;
+    const allowed = PUBLIC_ALLOWLIST.some(
+      (prefix) => path === prefix || path.startsWith(prefix + "/"),
+    );
+    if (!allowed) {
+      return c.json({ error: "not_available" }, 403);
+    }
+  }
+  return next();
+});
+
 app.route("/health", healthRoutes);
 app.route("/stops", stopsRoutes);
 app.route("/plan", planRoutes);

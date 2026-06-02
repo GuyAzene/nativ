@@ -1,4 +1,4 @@
-.PHONY: status logs up down restart api-deploy db-refresh tlv-refresh motis-refresh siri-up siri-down siri-logs shell-pg shell-api help
+.PHONY: status logs up down restart api-deploy db-refresh tlv-refresh motis-refresh siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs shell-pg shell-api help
 
 # Optional secret injection wrapper. By default it is a no-op
 # pass-through and the postgres + api containers read POSTGRES_PASSWORD
@@ -71,6 +71,18 @@ siri-down:
 
 siri-logs:
 	docker logs -f --tail 50 nativ-siri-bridge
+
+# Cloudflare Tunnel — publishes the API at https://nativ.azene.co with no
+# open inbound ports (see infra/cloudflared/README.md). Needs TUNNEL_TOKEN
+# in the environment (infra/cloudflared/.env or a secret manager).
+cloudflared-up:
+	$(SECRETS) docker compose -f infra/cloudflared/docker-compose.yml up -d
+
+cloudflared-down:
+	docker compose -f infra/cloudflared/docker-compose.yml down
+
+cloudflared-logs:
+	docker logs -f --tail 50 nativ-cloudflared
 
 shell-pg:
 	docker exec -it nativ-pg psql -U nativ -d nativ
