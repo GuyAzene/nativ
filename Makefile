@@ -1,4 +1,4 @@
-.PHONY: status logs up down restart api-deploy db-refresh tlv-refresh motis-refresh siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs shell-pg shell-api help
+.PHONY: status logs up down restart api-deploy db-refresh tlv-refresh motis-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs shell-pg shell-api help
 
 # Optional secret injection wrapper. By default it is a no-op
 # pass-through and the postgres + api containers read POSTGRES_PASSWORD
@@ -56,6 +56,24 @@ tlv-refresh:
 
 motis-refresh:
 	./infra/motis/refresh.sh
+
+# OTP2 alternative routing engine (evaluated next to MOTIS). otp2-setup builds
+# the graph (briefly stops MOTIS to free RAM) and serves on :8082; the API
+# reaches it at http://otp2:8080 via /plan/otp2.
+otp2-setup:
+	./infra/otp2/setup.sh
+
+otp2-up:
+	cd infra/otp2 && docker compose up -d
+
+otp2-down:
+	cd infra/otp2 && docker compose down
+
+otp2-refresh:
+	./infra/otp2/refresh.sh
+
+otp2-logs:
+	docker logs -f --tail 50 nativ-otp2
 
 api-deploy:
 	$(SECRETS) docker compose -f infra/api/docker-compose.yml up -d --build

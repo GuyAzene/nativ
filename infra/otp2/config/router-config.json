@@ -4,6 +4,7 @@
     "waitReluctance": 1.0,
     "transferSlack": "2m",
     "itineraryFilters": {
+      "removeWalkAllTheWayResults": true,
       "filterItinerariesWithSameFirstOrLastTrip": false
     }
   }

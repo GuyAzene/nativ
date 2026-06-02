@@ -215,3 +215,18 @@ if [ -x "$MOTIS_REFRESH" ]; then
 else
   log "WARNING: $MOTIS_REFRESH not executable; skipping chain"
 fi
+
+# Chain OTP2 rebuild — ONLY where OTP2 is actually deployed (a built graph
+# exists). Non-fatal and gated, so hosts not running the OTP2 eval are
+# unaffected and a Postgres/MOTIS refresh is never failed by OTP2. OTP2's
+# refresh briefly stops MOTIS for its build (and always restarts it), so it
+# runs last, after the MOTIS index is already rebuilt.
+OTP2_REFRESH="${SCRIPT_DIR}/../otp2/refresh.sh"
+if [ -x "$OTP2_REFRESH" ] && [ -f "${SCRIPT_DIR}/../otp2/data/graph.obj" ]; then
+  log "Chaining OTP2 rebuild..."
+  if "$OTP2_REFRESH" >> "$LOG" 2>&1; then
+    log "OTP2 rebuild complete"
+  else
+    log "WARNING: OTP2 rebuild failed (non-fatal; MOTIS unaffected)"
+  fi
+fi
