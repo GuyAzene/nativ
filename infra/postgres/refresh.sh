@@ -114,6 +114,16 @@ else
   log "WARNING: corridor_bundles.sql failed (OTP bundle recovery unavailable)"
 fi
 
+# Real-schedule bundle trip construction (OTP path, research6 Stage 1): builds
+# the actual next journey (real stops/times/headsigns/walk legs) for recovered
+# bundle cards. Function only; called per-request by the API.
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < bundle_trip.sql > /dev/null 2>&1; then
+  log "build_bundle_trip function ready"
+else
+  log "WARNING: bundle_trip.sql failed (bundle cards fall back to synth timing)"
+fi
+
 # Sanity check: today's date should be within the calendar window
 ACTIVE=$(docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
   "SELECT CURRENT_DATE BETWEEN MIN(start_date) AND MAX(end_date) FROM calendar;")

@@ -43,7 +43,33 @@ const planRequest = z.object({
 
 const isWalk = (mode: string) => mode.toUpperCase() === "WALK";
 const msToIso = (ms: number) => new Date(ms).toISOString();
-const WALK_SPEED = 1.33; // m/s, matches router-config walk.speed
+const WALK_SPEED = 1.25; // m/s, matches router-config walk.speed
+const WALK_CIRCUITY = 1.4; // Boscoe network-to-Euclidean mean
+
+function haversineM(aLat: number, aLon: number, bLat: number, bLon: number): number {
+  const R = 6371000;
+  const dLat = ((bLat - aLat) * Math.PI) / 180;
+  const dLon = ((bLon - aLon) * Math.PI) / 180;
+  const la1 = (aLat * Math.PI) / 180;
+  const la2 = (bLat * Math.PI) / 180;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(la1) * Math.cos(la2) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+const walkSec = (aLat: number, aLon: number, bLat: number, bLon: number) =>
+  Math.round((haversineM(aLat, aLon, bLat, bLon) * WALK_CIRCUITY) / WALK_SPEED);
+
+// Row returned by build_bundle_trip (real-schedule bundle journey).
+type BundleTripRow = {
+  board_route: string; board_short: string; board_headsign: string | null;
+  board_stop: string; board_stop_name: string; board_lat: number; board_lon: number;
+  board_dep_sec: number; transfer_arr_sec: number;
+  transfer_name: string; transfer_lat: number; transfer_lon: number;
+  dest_headsign: string | null; dest_board_sec: number;
+  alight_stop: string; alight_stop_name: string; alight_lat: number; alight_lon: number;
+  alight_arr_sec: number;
+};
 
 // Map OTP2's GraphQL itineraries into EnrichedItinerary (still missing the
 // Postgres-resolved parent_station / route metadata — backfilled below).
@@ -421,6 +447,15 @@ app.post("/", async (c) => {
   // points here so the app's trip-detail screen renders real legs.
   const bundleItins: EnrichedItinerary[] = [];
   const bundleSeen = new Set<string>();
+
+  // Service-date anchor for real-schedule bundle construction (research6 Stage
+  // 1). serviceMidnightMs = UTC ms of the service date's local midnight, so
+  // (sec since service midnight) -> absolute ms = serviceMidnightMs + sec*1000.
+  const bundleServiceDate = computeServiceDateInIdt(queryIso);
+  const bundleWinStart = queryTimeOffsetSeconds(queryDate, bundleServiceDate);
+  const serviceMidnightMs = queryDate.getTime() - bundleWinStart * 1000;
+  const ACCESS_FLOOR_SEC = 240; // earliest board = now + walk/ready floor
+  const bundleAfterSec = bundleWinStart + ACCESS_FLOOR_SEC;
   for (const r of byKey.values()) {
     if (directLines.has(r.dest_short_name)) continue; // dest is a direct ride — no transfer needed
     // Candidate first-leg lines for the greedy set (one per route_id; the
@@ -452,71 +487,109 @@ app.post("/", async (c) => {
     bundleSeen.add(sig);
 
     const xferWalkSec = (r.transfer_walk_m ?? 0) / WALK_SPEED;
-    // Anchor to the earliest dest leg the rider can actually reach (ride to the
-    // transfer + the transfer walk + a 1-min buffer).
-    const tail = bestTail(r.dest_route_id, setR.rideSec + xferWalkSec + 60);
     const F = memberLines.reduce((a, m) => a + 1 / m.headwaySec, 0);
     const combinedHeadway = F > 0 ? 1 / F : null;
 
-    // Synthesize an itinerary: board the representative member line -> transfer
-    // -> reuse the REAL dest-line tail legs from the OTP itinerary we costed.
-    const board = memberLines[0];
-    let tailLegs: EnrichedLeg[] = [];
-    if (tail.itinIdx >= 0)
-      tailLegs = candidates[tail.itinIdx].legs
-        .slice(tail.legIdx)
-        .map((l) => ({ ...l }));
-    const transferMs =
-      tailLegs[0]?.start_time != null
+    // ── Real-schedule trip (research6 Stage 1) ───────────────────────────
+    // Build the ACTUAL next journey from stop_times so the card has a real
+    // boarding stop, real board time, real headsigns, and access/egress walk
+    // legs. Falls back to the headway-median synth if no real connection found.
+    let tripRow: BundleTripRow | null = null;
+    try {
+      const memberIds = memberLines
+        .map((m) => m.route_id)
+        .filter(Boolean)
+        .join(",");
+      const rows = (await sql`
+        SELECT * FROM build_bundle_trip(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon},
+          ${memberIds}, ${r.transfer_stop}, ${r.dest_route_id},
+          ${bundleServiceDate}::date, ${bundleAfterSec})
+      `) as BundleTripRow[];
+      tripRow = rows[0] ?? null;
+    } catch (err) {
+      console.error("[plan/otp2] build_bundle_trip failed:", err);
+    }
+
+    let legs: EnrichedLeg[];
+    let boardHeadsign: string | undefined;
+    let destHeadsign: string | undefined;
+    let realBoardDepMs: number;
+    let tailCost: number;
+
+    if (tripRow) {
+      const abs = (sec: number) => msToIso(serviceMidnightMs + sec * 1000);
+      const accSec = walkSec(from.lat, from.lon, tripRow.board_lat, tripRow.board_lon);
+      const egrSec = walkSec(tripRow.alight_lat, tripRow.alight_lon, to.lat, to.lon);
+      realBoardDepMs = serviceMidnightMs + tripRow.board_dep_sec * 1000;
+      boardHeadsign = tripRow.board_headsign ?? undefined;
+      destHeadsign = tripRow.dest_headsign ?? undefined;
+      const boardStop = { name: tripRow.board_stop_name, lat: tripRow.board_lat, lon: tripRow.board_lon, stop_id: tripRow.board_stop };
+      const xfer = { name: tripRow.transfer_name, lat: tripRow.transfer_lat, lon: tripRow.transfer_lon, stop_id: r.transfer_stop };
+      const alight = { name: tripRow.alight_stop_name, lat: tripRow.alight_lat, lon: tripRow.alight_lon, stop_id: tripRow.alight_stop };
+      // Clamp the access walk so it never starts before "now" (the board time is
+      // real; if the full walk would start in the past, show a shorter walk from
+      // now rather than time travel).
+      const accStartMs = Math.max(queryDate.getTime(), realBoardDepMs - accSec * 1000);
+      legs = [
+        { mode: "WALK", from: { name: "", lat: from.lat, lon: from.lon }, to: boardStop,
+          start_time: msToIso(accStartMs), end_time: abs(tripRow.board_dep_sec),
+          duration_seconds: Math.round((realBoardDepMs - accStartMs) / 1000) },
+        { mode: "BUS", from: boardStop, to: xfer,
+          start_time: abs(tripRow.board_dep_sec), end_time: abs(tripRow.transfer_arr_sec),
+          duration_seconds: Math.max(0, tripRow.transfer_arr_sec - tripRow.board_dep_sec),
+          route_short_name: tripRow.board_short, route_id: tripRow.board_route, headsign: boardHeadsign },
+        { mode: "BUS", from: xfer, to: alight,
+          start_time: abs(tripRow.dest_board_sec), end_time: abs(tripRow.alight_arr_sec),
+          duration_seconds: Math.max(0, tripRow.alight_arr_sec - tripRow.dest_board_sec),
+          route_short_name: r.dest_short_name, route_id: r.dest_route_id, headsign: destHeadsign },
+        { mode: "WALK", from: alight, to: { name: "Destination", lat: to.lat, lon: to.lon },
+          start_time: abs(tripRow.alight_arr_sec), end_time: msToIso(serviceMidnightMs + (tripRow.alight_arr_sec + egrSec) * 1000), duration_seconds: egrSec },
+      ];
+      // gc tail cost from the REAL journey (dest ride + egress walk), so ranking
+      // tracks the real trip; first-leg expected cost stays from the bundle set.
+      tailCost = Math.max(0, tripRow.alight_arr_sec - tripRow.transfer_arr_sec) + W_WALK * egrSec;
+    } else {
+      // Fallback: headway-median synth anchored to the earliest reachable OTP tail.
+      const tail = bestTail(r.dest_route_id, setR.rideSec + xferWalkSec + 60);
+      tailCost = tail.cost;
+      const board = memberLines[0];
+      let tailLegs: EnrichedLeg[] = [];
+      if (tail.itinIdx >= 0)
+        tailLegs = candidates[tail.itinIdx].legs.slice(tail.legIdx).map((l) => ({ ...l }));
+      const transferMs = tailLegs[0]?.start_time != null
         ? new Date(tailLegs[0].start_time).getTime()
         : queryDate.getTime() + Math.round(setR.waitSec * 1000);
-    const transferPoint = tailLegs[0]?.from ?? {
-      name: "",
-      lat: to.lat,
-      lon: to.lon,
-      stop_id: r.transfer_stop,
-    };
-    const boardLeg: EnrichedLeg = {
-      mode: "BUS",
-      from: { name: "", lat: from.lat, lon: from.lon },
-      to: transferPoint,
-      start_time: msToIso(
-        transferMs - Math.round((setR.rideSec + xferWalkSec) * 1000),
-      ),
-      end_time: msToIso(transferMs - Math.round(xferWalkSec * 1000)),
-      duration_seconds: Math.round(setR.rideSec),
-      route_short_name: board.route_short_name,
-      route_id: board.route_id,
-      headway_seconds: Math.round(board.headwaySec),
-    };
-    if (tailLegs.length === 0) {
-      const destEndMs = transferMs + Math.round(tail.cost * 1000);
-      tailLegs = [
-        {
-          mode: "BUS",
-          from: transferPoint,
-          to: { name: "", lat: to.lat, lon: to.lon },
-          start_time: msToIso(transferMs),
-          end_time: msToIso(destEndMs),
-          duration_seconds: Math.round(tail.cost),
-          route_short_name: r.dest_short_name,
-          route_id: r.dest_route_id,
-          headway_seconds: null,
-        },
-      ];
+      const transferPoint = tailLegs[0]?.from ?? { name: "", lat: to.lat, lon: to.lon, stop_id: r.transfer_stop };
+      const boardLeg: EnrichedLeg = {
+        mode: "BUS", from: { name: "", lat: from.lat, lon: from.lon }, to: transferPoint,
+        start_time: msToIso(transferMs - Math.round((setR.rideSec + xferWalkSec) * 1000)),
+        end_time: msToIso(transferMs - Math.round(xferWalkSec * 1000)),
+        duration_seconds: Math.round(setR.rideSec),
+        route_short_name: board.route_short_name, route_id: board.route_id, headway_seconds: Math.round(board.headwaySec),
+      };
+      if (tailLegs.length === 0) {
+        const destEndMs = transferMs + Math.round(tail.cost * 1000);
+        tailLegs = [{ mode: "BUS", from: transferPoint, to: { name: "", lat: to.lat, lon: to.lon },
+          start_time: msToIso(transferMs), end_time: msToIso(destEndMs), duration_seconds: Math.round(tail.cost),
+          route_short_name: r.dest_short_name, route_id: r.dest_route_id, headway_seconds: null }];
+      }
+      destHeadsign = tailLegs[0]?.headsign ?? undefined;
+      legs = [boardLeg, ...tailLegs];
+      realBoardDepMs = new Date(boardLeg.start_time).getTime();
     }
-    const legs = [boardLeg, ...tailLegs];
-    const startMs = new Date(boardLeg.start_time).getTime();
+
+    const startMs = new Date(legs[0].start_time).getTime();
     const endMs = new Date(legs[legs.length - 1].end_time).getTime();
-    // Time relevance: penalize the gap between the bundle's real soonest
-    // departure and its combined-frequency expected wait (a dest line not
-    // running for ~2h must not rank like it leaves now).
-    const realWaitB = Math.max(0, (startMs - queryDate.getTime()) / 1000);
-    const gapPenaltyB = W_WAIT * Math.max(0, realWaitB - setR.waitSec);
+    // Time relevance: penalize only the wait BEYOND the access walk + expected
+    // headway wait — walking to the stop isn't a "gap"; a line not running for
+    // hours is.
+    const accessSec = legs[0].mode.toUpperCase() === "WALK" ? legs[0].duration_seconds : 0;
+    const realWaitB = Math.max(0, (realBoardDepMs - queryDate.getTime()) / 1000);
+    const gapPenaltyB = W_WAIT * Math.max(0, realWaitB - accessSec - setR.waitSec);
     const repIdx = candidates.length + bundleItins.length;
     bundleItins.push({
       duration_seconds: Math.round((endMs - startMs) / 1000),
-      start_time: boardLeg.start_time,
+      start_time: legs[0].start_time,
       end_time: msToIso(endMs),
       transfers: 1,
       legs,
@@ -527,17 +600,15 @@ app.post("/", async (c) => {
       mode_pattern: "BUS-BUS",
       transfers: 1,
       duration_seconds: Math.round((endMs - startMs) / 1000),
-      start_time: boardLeg.start_time,
+      start_time: legs[0].start_time,
       end_time: msToIso(endMs),
       representative_idx: repIdx,
       is_bundle: true,
       transfer_stop: r.transfer_stop,
       combined_headway_sec: combinedHeadway ?? undefined,
-      // Unified Spiess-Florian gc: first-leg expected cost (combined-frequency
-      // wait + frequency-weighted ride to the transfer) + transfer walk + one
-      // transfer + the shared destination-line tail. Same space as otpGc, so a
-      // frequent bundle ranks fairly against the single time-fastest line.
-      gc: setR.cost + W_WALK * xferWalkSec + TRANSFER_PENALTY + tail.cost + gapPenaltyB,
+      // Unified Spiess-Florian gc: first-leg expected cost + transfer walk + one
+      // transfer + the (real, when available) dest tail, plus the gap penalty.
+      gc: setR.cost + W_WALK * xferWalkSec + TRANSFER_PENALTY + tailCost + gapPenaltyB,
       transit_slots: [
         {
           mode: "BUS",
@@ -546,6 +617,7 @@ app.post("/", async (c) => {
           lines: memberLines.map((m) => ({
             route_short_name: m.route_short_name ?? "",
             route_id: m.route_id,
+            headsign: boardHeadsign,
           })),
         },
         {
@@ -556,8 +628,7 @@ app.post("/", async (c) => {
             {
               route_short_name: r.dest_short_name,
               route_id: r.dest_route_id,
-              // real headsign from the reused dest leg (avoids "In service")
-              headsign: tailLegs[0]?.headsign,
+              headsign: destHeadsign,
             },
           ],
         },
