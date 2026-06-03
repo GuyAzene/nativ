@@ -105,6 +105,8 @@ private final class NativPanelLayout: FloatingPanelLayout {
             .tip: FloatingPanelLayoutAnchor(absoluteInset: 250, edge: .bottom, referenceGuide: .safeArea),
         ]
     }
+    // No dimming/scrim over the map behind the panel.
+    func backdropAlpha(for state: FloatingPanelState) -> CGFloat { 0 }
 }
 
 /// Host VC whose empty area passes touches through to the map behind.

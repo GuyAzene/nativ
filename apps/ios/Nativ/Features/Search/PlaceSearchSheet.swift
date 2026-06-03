@@ -29,7 +29,13 @@ struct PlaceSearchSheet: View {
             }
         }
         .presentationDetents([.large])
-        .onAppear { vm.setQuery(vm.activeText); focused = true }
+        // Focus after the sheet finishes presenting so the keyboard comes up
+        // promptly and reliably (setting it during .onAppear can stall).
+        .task {
+            vm.setQuery(vm.activeText)
+            try? await Task.sleep(for: .milliseconds(60))
+            focused = true
+        }
         .onChange(of: vm.activeText) { _, t in vm.setQuery(t) }
     }
 

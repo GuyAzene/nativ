@@ -40,6 +40,11 @@ struct TravelView: View {
             Map(position: $camera) { mapContent }
                 .mapStyle(.standard(pointsOfInterest: .excludingAll))
                 .ignoresSafeArea()
+                // Float the Apple Maps logo / Legal link above the collapsed
+                // panel (Apple requires them visible; the panel covered them).
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Color.clear.frame(height: 258).allowsHitTesting(false)
+                }
             FloatingSheet(detent: $detent) { sheetView }
         }
         .sheet(isPresented: $searchSheetOpen) {
@@ -161,7 +166,7 @@ struct TravelView: View {
                     Divider()
                     resultsBody
                 } else {
-                    Text(greeting).font(.title.bold())
+                    Text(greeting).font(.largeTitle.bold())
                     Picker("", selection: $mode) {
                         Text("Find journey").tag(HomeMode.find)
                         Text("Departures").tag(HomeMode.departures)
@@ -185,10 +190,10 @@ struct TravelView: View {
 
     private var resultsHeader: some View {
         HStack {
-            Text("Journeys").font(.headline)
+            Text("Journeys").font(.largeTitle.bold())
             Spacer()
             Button { activeParams = nil; detent = .medium } label: {
-                Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+                Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
         }
