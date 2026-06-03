@@ -10,6 +10,9 @@ options:
 packages:
   NativCore:
     path: NativCore
+  FloatingPanel:
+    url: https://github.com/scenee/FloatingPanel
+    from: "2.8.0"
 
 settings:
   base:
@@ -27,6 +30,8 @@ targets:
     dependencies:
       - package: NativCore
         product: NativCore
+      - package: FloatingPanel
+        product: FloatingPanel
     info:
       path: Nativ/Info.plist
       properties:

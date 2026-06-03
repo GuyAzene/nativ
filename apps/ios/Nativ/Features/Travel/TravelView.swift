@@ -34,16 +34,13 @@ struct TravelView: View {
         location.coordinate.map { "\($0.latitude),\($0.longitude)" }
     }
     private var showingResults: Bool { activeParams != nil && selectedCard == nil && mode == .find }
-    /// Find-journey (the short hint state) has nothing to scroll; everything
-    /// else (departures list, results, trip timeline) does.
-    private var bodyScrolls: Bool { !(selectedCard == nil && !showingResults && mode == .find) }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
             Map(position: $camera) { mapContent }
                 .mapStyle(.standard(pointsOfInterest: .excludingAll))
                 .ignoresSafeArea()
-            BottomSheet(detent: $detent, scrolls: bodyScrolls) { sheetHeader } content: { sheetContent }
+            FloatingSheet(detent: $detent) { sheetView }
         }
         .sheet(isPresented: $searchSheetOpen) {
             PlaceSearchSheet(vm: searchVM, isPresented: $searchSheetOpen)
@@ -67,7 +64,7 @@ struct TravelView: View {
             mode = .find
             selectedCard = nil
             activeParams = params
-            withAnimation(sheetAnim) { detent = .large }    // results stay up
+            detent = .large    // results stay up
             fitTrip(params)
             Task { await resultsVM.load(params) }
         }
@@ -149,57 +146,48 @@ struct TravelView: View {
                 .init(latitude: leg.to.lat, longitude: leg.to.lon)]
     }
 
-    // ── Sheet: pinned header (drag handle) + scrollable body ──
+    // ── Sheet content (FloatingPanel hosts + drives it; one scroll view it
+    //    tracks for the drag/scroll handoff) ──
     @ViewBuilder
-    private var sheetHeader: some View {
-        if selectedCard != nil {
-            EmptyView()
-        } else if showingResults {
-            VStack(alignment: .leading, spacing: 12) {
-                resultsHeader
-                fromToCard
-                pills
-            }
-            .padding(.horizontal).padding(.bottom, 6)
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(greeting).font(.title.bold())
-                Picker("", selection: $mode) {
-                    Text("Find journey").tag(HomeMode.find)
-                    Text("Departures").tag(HomeMode.departures)
-                }
-                .pickerStyle(.segmented)
-                if mode == .find {
+    private var sheetView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let card = selectedCard {
+                    TripDetailSheet(card: card) { closeTrip() }
+                } else if showingResults {
+                    resultsHeader
                     fromToCard
                     pills
+                    Divider()
+                    resultsBody
+                } else {
+                    Text(greeting).font(.title.bold())
+                    Picker("", selection: $mode) {
+                        Text("Find journey").tag(HomeMode.find)
+                        Text("Departures").tag(HomeMode.departures)
+                    }
+                    .pickerStyle(.segmented)
+                    if mode == .find {
+                        fromToCard
+                        pills
+                        Divider()
+                        findHint
+                    } else {
+                        departuresBody
+                    }
                 }
             }
-            .padding(.horizontal).padding(.bottom, 10)
+            .padding()
+            .padding(.bottom, 40)
         }
-    }
-
-    @ViewBuilder
-    private var sheetContent: some View {
-        Group {
-            if let card = selectedCard {
-                TripDetailSheet(card: card) { closeTrip() }
-            } else if showingResults {
-                resultsBody
-            } else if mode == .find {
-                findHint
-            } else {
-                departuresBody
-            }
-        }
-        .padding(.horizontal)
-        .padding(.bottom, 96)
+        .scrollIndicators(.hidden)
     }
 
     private var resultsHeader: some View {
         HStack {
             Text("Journeys").font(.headline)
             Spacer()
-            Button { activeParams = nil; withAnimation(sheetAnim) { detent = .medium } } label: {
+            Button { activeParams = nil; detent = .medium } label: {
                 Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
@@ -329,17 +317,15 @@ struct TravelView: View {
         searchSheetOpen = true
     }
 
-    private let sheetAnim: Animation = .snappy(duration: 0.3, extraBounce: 0)
-
     private func select(_ card: TripCard) {
         selectedCard = card
-        withAnimation(sheetAnim) { detent = .small }   // drop down for the map overview
+        detent = .small   // drop down for the map overview
         fitRoute(card)
     }
 
     private func closeTrip() {
         selectedCard = nil
-        withAnimation(sheetAnim) { detent = .large }
+        detent = .large
         if let p = activeParams { fitTrip(p) }
     }
 
