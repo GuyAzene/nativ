@@ -411,10 +411,22 @@ app.post("/", async (c) => {
   // point surfacing a "X -> L" transfer bundle when L is itself a direct ride
   // (the OD3 noise: dozens of feeders bundling into "...-> 25" when 25 is direct).
   const directLines = new Set<string>();
-  for (const card of otpCards)
-    if (card.transfers === 0)
-      for (const l of card.transit_slots[0]?.lines ?? [])
-        if (l.route_short_name) directLines.add(l.route_short_name);
+  for (const card of otpCards) {
+    if (card.transfers !== 0) continue;
+    // Only count a direct line as "no transfer needed" when it's genuinely at
+    // the rider's doorstep (short access walk). If catching it directly needs a
+    // long walk, a feeder bundle to it is still a real, better option (the daily
+    // 24/25/125/126 -> 347 case: 347 IS reachable on foot, but far).
+    const it = candidates[card.representative_idx];
+    let lead = 0;
+    for (const lg of it?.legs ?? []) {
+      if (isWalk(lg.mode)) lead += lg.duration_seconds;
+      else break;
+    }
+    if (lead > 300) continue; // >5 min walk to the direct line — keep the bundle
+    for (const l of card.transit_slots[0]?.lines ?? [])
+      if (l.route_short_name) directLines.add(l.route_short_name);
+  }
 
   // ── Build bundle cards via the greedy Spiess-Florian attractive set ──────
   // Exact-duplicate guard: skip a bundle whose (line set | dest line) already
@@ -699,16 +711,26 @@ app.post("/", async (c) => {
     const serviceDate = computeServiceDateInIdt(queryIso);
     const winStart = queryTimeOffsetSeconds(queryDate, serviceDate);
     const winEnd = winStart + ENRICHMENT_WINDOW_MINUTES_DEFAULT * 60;
+    // Enrich ONLY the LAST transit slot (the destination leg). Enriching a
+    // first/intermediate (transfer-feeding) leg by shared parent_station wrongly
+    // folds in lines that stop at a different pole and don't actually make the
+    // same transfer (the 66-vs-90 bug). The destination leg is safe: every
+    // parallel line there drops the rider near the destination, where they walk.
+    const lastBusSlot = (card: OtpCard) => {
+      const s = card.transit_slots[card.transit_slots.length - 1];
+      return s && s.mode.toUpperCase() === "BUS" && s.from_parent && s.to_parent
+        ? s
+        : null;
+    };
     const pairs = new Map<string, { board: string; alight: string }>();
-    for (const card of cards)
-      for (const slot of card.transit_slots) {
-        if (slot.mode.toUpperCase() !== "BUS") continue;
-        if (!slot.from_parent || !slot.to_parent) continue;
-        pairs.set(`${slot.from_parent}|${slot.to_parent}`, {
-          board: slot.from_parent,
-          alight: slot.to_parent,
-        });
-      }
+    for (const card of cards) {
+      const slot = lastBusSlot(card);
+      if (!slot) continue;
+      pairs.set(`${slot.from_parent}|${slot.to_parent}`, {
+        board: slot.from_parent!,
+        alight: slot.to_parent!,
+      });
+    }
     if (pairs.size > 0) {
       const results = new Map<string, Awaited<ReturnType<typeof findEnrichmentLines>>["candidates"]>();
       await Promise.all(
@@ -721,9 +743,10 @@ app.post("/", async (c) => {
           }
         }),
       );
-      for (const card of cards)
-        for (const slot of card.transit_slots) {
-          if (!slot.from_parent || !slot.to_parent) continue;
+      for (const card of cards) {
+        const slot = lastBusSlot(card);
+        if (!slot) continue;
+        {
           const cands = results.get(`${slot.from_parent}|${slot.to_parent}`) ?? [];
           if (!cands.length) continue;
           const have = new Set(slot.lines.map((l) => l.route_short_name));
@@ -741,6 +764,7 @@ app.post("/", async (c) => {
             });
           }
         }
+      }
     }
   } catch (err) {
     console.error("[plan/otp2] parallel-line enrichment failed:", err);

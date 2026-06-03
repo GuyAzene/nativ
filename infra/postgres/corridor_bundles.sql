@@ -88,6 +88,7 @@ rseq AS (   -- route_id -> stop_id -> sequence (+geom, +board/alight permissions
   -- parse to seconds-since-midnight. The rep trip visits each stop ~once, so MIN
   -- just picks the single value.
   SELECT rep.route_id, st.stop_id, MIN(st.stop_sequence) AS seq, s.geom,
+         COALESCE(s.parent_station, st.stop_id) AS parent,
          MIN(COALESCE(st.pickup_type, 0))   AS pu,
          MIN(COALESCE(st.drop_off_type, 0)) AS du,
          MIN(split_part(st.departure_time, ':', 1)::int * 3600
@@ -98,7 +99,7 @@ rseq AS (   -- route_id -> stop_id -> sequence (+geom, +board/alight permissions
            + split_part(st.arrival_time, ':', 3)::int) AS arr_sec
   FROM rep JOIN stop_times st ON st.trip_id = rep.trip_id
            JOIN stops s ON s.stop_id = st.stop_id
-  GROUP BY rep.route_id, st.stop_id, s.geom
+  GROUP BY rep.route_id, st.stop_id, s.geom, COALESCE(s.parent_station, st.stop_id)
 ),
 -- Destination lines: routes that reach a stop near the destination.
 dest_lines AS (
@@ -120,15 +121,21 @@ orig_lines AS (
 xfer AS (
   SELECT al.a_route, al.a_name, al.board_parent,
          dl.b_route, dl.b_name, rb.stop_id AS transfer_stop,
-         ST_Distance(ra.geom, rb.geom) AS xwalk,           -- alight(A) -> board(B) walk, meters
-         (ra.arr_sec - al.board_dep_sec) AS ride_sec       -- A ride: board -> alight near transfer
+         ST_Distance(ra.geom, rb.geom) AS xwalk,           -- within-station walk, meters
+         (ra.arr_sec - al.board_dep_sec) AS ride_sec       -- A ride: board -> alight at transfer
   FROM orig_lines al
   JOIN rseq ra ON ra.route_id = al.a_route AND ra.seq > al.board_seq           -- A after boarding
              AND ra.du <> 1                                                    -- can ALIGHT A here
   JOIN dest_lines dl ON dl.b_name <> al.a_name
-  JOIN rseq rb ON rb.route_id = dl.b_route AND rb.seq < dl.d_seq               -- B before dest
+  -- SAME STATION transfer: A alights and B boards at the same parent_station,
+  -- or within 50m when the feed groups co-located poles without a parent. The
+  -- old 150m radius wrongly bundled lines stopping at genuinely DIFFERENT
+  -- nearby stations (the 66-vs-90 -> 347 bug + mislabeled get-off). A bundle is
+  -- "board any of these at the SAME place"; 50m is one stop, not a street away.
+  JOIN rseq rb ON rb.route_id = dl.b_route
+             AND (rb.parent = ra.parent OR ST_DWithin(ra.geom, rb.geom, 50))   -- same station
+             AND rb.seq < dl.d_seq                                             -- B before dest
              AND rb.pu <> 1                                                    -- can BOARD B here
-  WHERE ST_DWithin(ra.geom, rb.geom, p_xfer_m)                                 -- A meets B
 ),
 -- One row per (bundle, boarding line A): its best (shortest) transfer walk, its
 -- shortest positive ride to the transfer, and its real median headway at this

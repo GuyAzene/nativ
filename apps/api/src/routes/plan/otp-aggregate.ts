@@ -109,10 +109,17 @@ export function aggregateOtp(itineraries: EnrichedItinerary[]): OtpCard[] {
 
   const cards: OtpCard[] = [];
   for (const [key, idxs] of groups) {
-    // Representative = fastest in the group; rank = earliest OTP index.
-    const rep = idxs.reduce((a, b) =>
-      itineraries[b].duration_seconds < itineraries[a].duration_seconds ? b : a,
-    );
+    // Representative = SOONEST-departing in the group (a bus leaving in 16 min
+    // beats one in 44 min even if marginally slower), tie-broken by duration.
+    // Picking min-duration before made the card advertise a much later trip.
+    const rep = idxs.reduce((a, b) => {
+      const sa = new Date(itineraries[a].start_time).getTime();
+      const sb = new Date(itineraries[b].start_time).getTime();
+      if (sb !== sa) return sb < sa ? b : a;
+      return itineraries[b].duration_seconds < itineraries[a].duration_seconds
+        ? b
+        : a;
+    });
     const repIt = itineraries[rep];
     const repLegs = transitLegs(repIt);
 
