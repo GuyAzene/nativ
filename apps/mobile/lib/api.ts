@@ -549,20 +549,34 @@ export async function planV2(
   const onCallerAbort = () => controller.abort();
   signal?.addEventListener('abort', onCallerAbort);
 
-  try {
-    const res = await fetch(`${BASE_URL}/plan?pipeline=v2`, {
+  // OTP2 is the primary router (POST /plan/otp2 — Spiess-Florian bundle layer,
+  // emits the same PlanV2 shape via the server-side adapter). MOTIS
+  // (/plan?pipeline=v2) is the secondary fallback if OTP errors out.
+  const post = async (path: string): Promise<PlanV2Response> => {
+    const res = await fetch(`${BASE_URL}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
       signal: controller.signal,
     });
     if (!res.ok) {
-      throw new Error(`${res.status} ${res.statusText} for /plan?pipeline=v2`);
+      throw new Error(`${res.status} ${res.statusText} for ${path}`);
     }
     return (await res.json()) as PlanV2Response;
+  };
+
+  try {
+    try {
+      return await post('/plan/otp2');
+    } catch (otpErr) {
+      // Don't fall back on a caller/timeout abort — only on a real OTP failure.
+      if (controller.signal.aborted) throw otpErr;
+      console.warn('[api] /plan/otp2 failed, falling back to MOTIS v2:', otpErr);
+      return await post('/plan?pipeline=v2');
+    }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Request timed out: /plan?pipeline=v2');
+      throw new Error('Request timed out: /plan');
     }
     throw err;
   } finally {

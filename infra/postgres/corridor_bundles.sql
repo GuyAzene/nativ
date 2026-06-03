@@ -1,27 +1,35 @@
 -- Corridor-bundle recovery for the OTP routing path.
 --
 -- WHY: any Pareto/shortest-path router (OTP RAPTOR, MOTIS) prunes a frequent
--- parallel-line bundle when a single faster line reaches the same transfer
--- sooner — so a rider's real daily route (e.g. "24/25/125/126 -> 347", a
--- zero-walk transfer) never appears. Moovit surfaces it because the BUNDLE is
+-- parallel-line bundle when one faster line reaches the same transfer sooner --
+-- so a rider's real daily route (e.g. "24/25/125/126 -> 347", a zero-walk
+-- transfer) never appears. Moovit surfaces it because the BUNDLE is
 -- high-frequency (you board whichever of the four comes first). This function
 -- reconstructs those one-transfer bundles directly from the GTFS graph in
--- Postgres, independent of what the engine returned (Spiess-Florian
--- common-lines; combined frequency = the rider's true wait).
+-- Postgres, independent of what the engine returned.
+--
+-- THEORY (Spiess-Florian "optimal strategies" / Chriqui-Robillard common lines):
+-- a rider at a stop served by several lines going the right way boards the first
+-- to arrive; the attractive SET is chosen greedily, and its effective wait is set
+-- by the COMBINED frequency. This function does NOT pick the set or compute the
+-- wait itself -- it returns the raw per-line ingredients (headway h_i and
+-- ride-to-transfer r_i) and the caller (apps/api/src/routes/plan/bundle.ts) runs
+-- the greedy attractive-set + variance-corrected wait. Keeping the math in TS
+-- lets the SAME formula score OTP single-line cards (a size-1 bundle) and these
+-- recovered bundles in one cost space (unified non-dominated-bundle ranking).
 --
 -- WHAT: given an origin and destination, find one-transfer journeys
 --   A (board near origin) -> transfer stop S -> B (continue to near dest)
 -- with ORDER validated on each route's representative trip (A reaches S AFTER
 -- boarding; B reaches the destination AFTER S), then GROUP the boarding lines
 -- A that share (boarding parent_station, transfer stop, destination line B)
--- into one bundle = one "take any of {…} to B" card.
+-- into one candidate bundle.
 --
--- Returns one row per bundle. Combined headway (1/sum(1/h_i)) gives the
--- bundle's effective wait; min scheduled travel time gives a duration estimate.
--- The caller (plan-otp.ts) turns these into cards, merges/dedupes with OTP's
--- real itineraries, scores, and caps.
+-- Returns one row per candidate bundle, with PER-LINE aligned arrays
+-- (boarding_lines[i] has headway boarding_headways_sec[i] and ride
+-- boarding_ride_sec[i]). The caller builds the attractive set from these.
 --
--- Idempotent (CREATE OR REPLACE). Pure read. STABLE.
+-- Idempotent. Pure read. STABLE.
 
 -- Return-type changed over time; CREATE OR REPLACE can't alter it, so drop first.
 DROP FUNCTION IF EXISTS recover_corridor_bundles(
@@ -44,10 +52,10 @@ CREATE OR REPLACE FUNCTION recover_corridor_bundles(
   dest_short_name text,
   transfer_stop   text,
   board_parent    text,
-  boarding_lines  text[],
-  boarding_route_ids text[],
-  n_lines         int,
-  combined_headway_sec double precision,
+  boarding_lines      text[],             -- aligned arrays, one element per boarding line A
+  boarding_route_ids  text[],
+  boarding_headways_sec double precision[],-- median headway of A at p_dow/p_hour
+  boarding_ride_sec   double precision[],  -- scheduled ride A: board stop -> transfer stop
   transfer_walk_m double precision
 ) LANGUAGE sql STABLE AS $$
 WITH
@@ -56,7 +64,7 @@ dg AS (SELECT ST_SetSRID(ST_MakePoint(p_d_lon, p_d_lat), 4326)::geography g),
 o_stops AS (SELECT s.stop_id, s.geom, COALESCE(s.parent_station, s.stop_id) AS parent
             FROM stops s, og WHERE ST_DWithin(s.geom, og.g, p_walk_m)),
 d_stops AS (SELECT s.stop_id FROM stops s, dg WHERE ST_DWithin(s.geom, dg.g, p_walk_m)),
--- Only routes that actually touch the origin or destination area matter — scope
+-- Only routes that actually touch the origin or destination area matter -- scope
 -- everything to them so we never scan all 12M stop_times (perf).
 relevant_routes AS (
   SELECT DISTINCT t.route_id
@@ -72,13 +80,22 @@ rep AS (
   JOIN LATERAL (SELECT count(*) n FROM stop_times st WHERE st.trip_id = t.trip_id) c ON true
   ORDER BY t.route_id, c.n DESC, t.trip_id
 ),
-rseq AS (   -- route_id -> stop_id -> sequence (+geom, +board/alight permissions)
+rseq AS (   -- route_id -> stop_id -> sequence (+geom, +board/alight permissions, +times)
   -- pu/du: GTFS pickup_type / drop_off_type. 1 = NOT allowed (e.g. 608 is
   -- drop-off-only until Glilot, so you cannot board it there). MIN keeps the
   -- most-permissive value if a stop recurs.
+  -- dep_sec/arr_sec: HH:MM:SS stored as text (GTFS 28-hour day allows >24h);
+  -- parse to seconds-since-midnight. The rep trip visits each stop ~once, so MIN
+  -- just picks the single value.
   SELECT rep.route_id, st.stop_id, MIN(st.stop_sequence) AS seq, s.geom,
          MIN(COALESCE(st.pickup_type, 0))   AS pu,
-         MIN(COALESCE(st.drop_off_type, 0)) AS du
+         MIN(COALESCE(st.drop_off_type, 0)) AS du,
+         MIN(split_part(st.departure_time, ':', 1)::int * 3600
+           + split_part(st.departure_time, ':', 2)::int * 60
+           + split_part(st.departure_time, ':', 3)::int) AS dep_sec,
+         MIN(split_part(st.arrival_time, ':', 1)::int * 3600
+           + split_part(st.arrival_time, ':', 2)::int * 60
+           + split_part(st.arrival_time, ':', 3)::int) AS arr_sec
   FROM rep JOIN stop_times st ON st.trip_id = rep.trip_id
            JOIN stops s ON s.stop_id = st.stop_id
   GROUP BY rep.route_id, st.stop_id, s.geom
@@ -90,18 +107,21 @@ dest_lines AS (
   WHERE p_dest_routes IS NULL OR rq.route_id = ANY(string_to_array(p_dest_routes, ','))
 ),
 -- Origin lines: routes you can actually BOARD near the origin (pickup allowed).
+-- Carry the boarding stop's departure second so we can measure ride time.
 orig_lines AS (
   SELECT DISTINCT rq.route_id AS a_route, r.route_short_name AS a_name,
-         os.parent AS board_parent, rq.seq AS board_seq
+         os.parent AS board_parent, rq.seq AS board_seq, rq.dep_sec AS board_dep_sec
   FROM rseq rq JOIN o_stops os ON os.stop_id = rq.stop_id JOIN routes r ON r.route_id = rq.route_id
   WHERE rq.pu <> 1   -- boardable here (excludes drop-off-only stops, e.g. 608 near origin)
 ),
 -- Valid one-transfer corridors: A goes board -> SA (forward); B goes SB -> dest
 -- (forward); SA within p_xfer_m of SB. Transfer stop = B's boarding stop SB.
+-- ride_sec = A's scheduled time from its boarding stop to SA (the alight stop).
 xfer AS (
   SELECT al.a_route, al.a_name, al.board_parent,
          dl.b_route, dl.b_name, rb.stop_id AS transfer_stop,
-         ST_Distance(ra.geom, rb.geom) AS xwalk          -- alight(A) -> board(B) walk, meters
+         ST_Distance(ra.geom, rb.geom) AS xwalk,           -- alight(A) -> board(B) walk, meters
+         (ra.arr_sec - al.board_dep_sec) AS ride_sec       -- A ride: board -> alight near transfer
   FROM orig_lines al
   JOIN rseq ra ON ra.route_id = al.a_route AND ra.seq > al.board_seq           -- A after boarding
              AND ra.du <> 1                                                    -- can ALIGHT A here
@@ -110,15 +130,13 @@ xfer AS (
              AND rb.pu <> 1                                                    -- can BOARD B here
   WHERE ST_DWithin(ra.geom, rb.geom, p_xfer_m)                                 -- A meets B
 ),
--- Attach each boarding route's median headway at the query day/hour (default
--- 30 min when the matview has no sample), de-duplicated to one row per
--- (bundle, boarding route).
+-- One row per (bundle, boarding line A): its best (shortest) transfer walk, its
+-- shortest positive ride to the transfer, and its real median headway at this
+-- day/hour (NULL => A does NOT run then, e.g. 699/425 at 09:00 -> dropped below).
 per_route AS (
-  -- One row per (bundle, boarding line A): its best (shortest) transfer walk and
-  -- its real median headway at this day/hour (NULL => A does NOT run then, e.g.
-  -- 699/425 at 09:00 -> dropped below).
   SELECT x.b_route, x.b_name, x.transfer_stop, x.board_parent, x.a_route, x.a_name,
          MIN(x.xwalk) AS xwalk,
+         MIN(NULLIF(GREATEST(x.ride_sec, 0), 0)) AS ride_sec,
          (SELECT MIN(rh.median_headway_seconds) FROM route_headway rh
           WHERE rh.route_id = x.a_route AND rh.dow_bucket = p_dow
             AND rh.hour_of_day = p_hour AND rh.sample_count > 0) AS hw
@@ -126,13 +144,12 @@ per_route AS (
   GROUP BY x.b_route, x.b_name, x.transfer_stop, x.board_parent, x.a_route, x.a_name
 )
 SELECT
-  b_route, b_name, transfer_stop, board_parent,
-  array_agg(DISTINCT a_name ORDER BY a_name)   AS boarding_lines,
-  array_agg(DISTINCT a_route)                  AS boarding_route_ids,
-  count(DISTINCT a_name)::int                  AS n_lines,
-  -- bundle effective wait basis: combined frequency 1 / sum(1/h_i)
-  (1.0 / NULLIF(SUM(1.0 / hw), 0))             AS combined_headway_sec,
-  ROUND(MIN(xwalk))::double precision          AS transfer_walk_m
+  b_route AS dest_route_id, b_name AS dest_short_name, transfer_stop, board_parent,
+  array_agg(a_name              ORDER BY a_name)              AS boarding_lines,
+  array_agg(a_route             ORDER BY a_name)              AS boarding_route_ids,
+  array_agg(hw::double precision ORDER BY a_name)             AS boarding_headways_sec,
+  array_agg(COALESCE(ride_sec, 0)::double precision ORDER BY a_name) AS boarding_ride_sec,
+  ROUND(MIN(xwalk))::double precision                        AS transfer_walk_m
 FROM per_route
 WHERE hw IS NOT NULL          -- only lines that actually run at this day/hour
 GROUP BY b_route, b_name, transfer_stop, board_parent

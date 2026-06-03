@@ -1,12 +1,12 @@
 {
   "routingDefaults": {
-    "numItineraries": 20,
+    "numItineraries": 40,
     "searchWindow": "2h",
     "walk": { "speed": 1.33, "reluctance": 4.0, "boardCost": 120 },
     "waitReluctance": 1.0,
     "transferSlack": "2m",
     "boardSlack": "0s",
-    "transferPenalty": 0,
+    "transferPenalty": 300,
     "transitReluctanceForMode": { "RAIL": 0.8, "SUBWAY": 0.8, "TRAM": 0.9 },
     "accessEgress": { "maxDuration": "50m" },
     "maxDirectStreetDurationForMode": { "WALK": "2h" },

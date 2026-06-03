@@ -5,11 +5,12 @@
 //   1. asks OTP2 for itineraries (otpPlan),
 //   2. maps them into the same EnrichedItinerary the MOTIS pipeline produces,
 //   3. backfills parent_station + route metadata from Postgres (feed-enrichment,
-//      needed by both engines), and
-//   4. reuses aggregateItineraries + enrichCardsFromPostgres so the cards come
-//      out in the SAME shape as /plan?pipeline=v2 — apples-to-apples comparison.
-//
-// Cards are returned in OTP2's own ranked order (no re-sort here).
+//      needed by both engines),
+//   4. aggregates into cards (aggregateOtp), recovers the high-frequency
+//      parallel-line BUNDLES any Pareto router prunes (recover_corridor_bundles),
+//      and ranks OTP cards + bundles together in ONE Spiess-Florian expected-cost
+//      space (see ./plan/bundle.ts) so a frequent bundle competes fairly with the
+//      single time-fastest line instead of being dominated by it.
 
 import { Hono } from "hono";
 import { z } from "zod";
@@ -18,6 +19,12 @@ import { otpPlan, stripFeedId, type OtpItinerary } from "../otp";
 import { sql } from "../db";
 import type { EnrichedItinerary, EnrichedLeg } from "./plan/aggregate";
 import { aggregateOtp, OTP_MAX_CARDS, type OtpCard } from "./plan/otp-aggregate";
+import {
+  attractiveSet,
+  combinedWaitSec,
+  DEFAULT_CV,
+  type SetLine,
+} from "./plan/bundle";
 
 const app = new Hono();
 
@@ -30,6 +37,7 @@ const planRequest = z.object({
 
 const isWalk = (mode: string) => mode.toUpperCase() === "WALK";
 const msToIso = (ms: number) => new Date(ms).toISOString();
+const WALK_SPEED = 1.33; // m/s, matches router-config walk.speed
 
 // Map OTP2's GraphQL itineraries into EnrichedItinerary (still missing the
 // Postgres-resolved parent_station / route metadata — backfilled below).
@@ -147,6 +155,19 @@ async function backfill(itins: EnrichedItinerary[]): Promise<void> {
     }
 }
 
+// Raw row shape returned by recover_corridor_bundles (per-line aligned arrays).
+type BundleRow = {
+  dest_route_id: string;
+  dest_short_name: string;
+  transfer_stop: string;
+  board_parent: string;
+  boarding_lines: string[];
+  boarding_route_ids: string[];
+  boarding_headways_sec: number[];
+  boarding_ride_sec: number[];
+  transfer_walk_m: number;
+};
+
 app.post("/", async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = planRequest.safeParse(body);
@@ -186,166 +207,449 @@ app.post("/", async (c) => {
   const queryDate = new Date(queryIso);
   const otpCards = aggregateOtp(candidates);
 
-  // ── Corridor-bundle recovery ──────────────────────────────────────────
-  // Any Pareto router prunes a frequent parallel-line bundle when one faster
-  // line reaches the same transfer sooner — so a rider's real daily route
-  // (e.g. 24/25/125/126 -> 347) never appears. Recover those bundles directly
-  // from Postgres and merge them in, scored by COMBINED frequency so a
-  // "leave-now" bundle ranks like Moovit ranks it. (Spiess-Florian.)
-  let bundleCards: OtpCard[] = [];
-  try {
-    const jeru = new Intl.DateTimeFormat("en-US", {
-      timeZone: "Asia/Jerusalem", weekday: "short", hour: "2-digit", hour12: false,
-    }).formatToParts(queryDate);
-    const wd = jeru.find((p) => p.type === "weekday")?.value ?? "Wed";
-    const hour = Number(jeru.find((p) => p.type === "hour")?.value ?? "9");
-    const dow = wd === "Fri" ? "friday" : wd === "Sat" ? "saturday" : "weekday";
+  // ── Unified cost weights (one space for OTP cards AND recovered bundles) ──
+  const W_WALK = 1.75; // walking ~1.75x as onerous as in-vehicle (Wardman)
+  const W_WAIT = 1.0; // transfer/other wait at face value
+  const TRANSFER_PENALTY = 300; // per boarding, seconds (suppresses multi-transfer noise)
+  const DEFAULT_HEADWAY = 900; // fallback when route_headway has no sample
+  const DEFAULT_TAIL = 2700; // fallback tail cost if no OTP itin uses the dest line
 
-    // Restrict recovery to the destination lines OTP actually used to reach the
-    // destination (the last transit slot of each OTP card) — recover frequent
-    // boardings that FEED those lines, not bundles to every marginal nearby route.
-    const destRoutes = [
-      ...new Set(
-        otpCards.flatMap((c) => {
-          const last = c.transit_slots[c.transit_slots.length - 1];
-          return (last?.lines ?? []).map((l) => l.route_id).filter(Boolean) as string[];
-        }),
-      ),
-    ];
-    const rows = destRoutes.length === 0 ? [] : (await sql`
-      SELECT dest_route_id, dest_short_name, transfer_stop, board_parent,
-             boarding_lines, boarding_route_ids, n_lines, combined_headway_sec, transfer_walk_m
-      FROM recover_corridor_bundles(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon}, ${dow}, ${hour}, ${destRoutes.join(",")})
-    `) as Array<{
-      dest_route_id: string; dest_short_name: string; transfer_stop: string;
-      board_parent: string; boarding_lines: string[]; boarding_route_ids: string[];
-      n_lines: number; combined_headway_sec: number; transfer_walk_m: number;
-    }>;
+  // route_headway day/hour bucket from the query time (Jerusalem local).
+  const jeru = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jerusalem",
+    weekday: "short",
+    hour: "2-digit",
+    hour12: false,
+  }).formatToParts(queryDate);
+  const wd = jeru.find((p) => p.type === "weekday")?.value ?? "Wed";
+  const hour = Number(jeru.find((p) => p.type === "hour")?.value ?? "9");
+  const dow = wd === "Fri" ? "friday" : wd === "Sat" ? "saturday" : "weekday";
 
-    // Proxy travel time per destination line = the fastest OTP itinerary that
-    // uses that line (bundles share the dest line, so this approximates their
-    // ride). Falls back to 45 min.
-    const proxyByDest = new Map<string, number>();
-    for (const it of candidates) {
-      for (const leg of it.legs) {
-        if (isWalk(leg.mode) || !leg.route_short_name) continue;
-        const cur = proxyByDest.get(leg.route_short_name);
-        if (cur == null || it.duration_seconds < cur)
-          proxyByDest.set(leg.route_short_name, it.duration_seconds);
-      }
-    }
-    // Signatures of OTP cards (boarding-line-set | dest line) to skip dupes.
-    const otpSig = new Set(
-      otpCards.map((c) => {
-        const first = (c.transit_slots[0]?.lines ?? []).map((l) => l.route_short_name).sort().join(",");
-        const last = c.transit_slots[c.transit_slots.length - 1]?.lines?.[0]?.route_short_name ?? "";
-        return `${first}|${last}`;
+  // Restrict recovery to the destination lines OTP actually used (last transit
+  // slot of each card) — recover frequent boardings that FEED those lines, not
+  // bundles to every marginal nearby route.
+  const destRoutes = [
+    ...new Set(
+      otpCards.flatMap((card) => {
+        const last = card.transit_slots[card.transit_slots.length - 1];
+        return (last?.lines ?? [])
+          .map((l) => l.route_id)
+          .filter(Boolean) as string[];
       }),
-    );
+    ),
+  ];
 
-    // Dedupe bundles that resolved to the same (board_parent, transfer, dest)
-    // twice (parent variants), keeping the widest line set.
-    const byKey = new Map<string, (typeof rows)[number]>();
-    for (const r of rows) {
-      const k = `${r.board_parent}|${r.transfer_stop}|${r.dest_route_id}`;
-      const ex = byKey.get(k);
-      if (!ex || r.n_lines > ex.n_lines) byKey.set(k, r);
-    }
-
-    const bundleSeen = new Set<string>();
-    for (const r of byKey.values()) {
-      const sig = `${[...r.boarding_lines].sort().join(",")}|${r.dest_short_name}`;
-      if (otpSig.has(sig) || bundleSeen.has(sig)) continue; // dup of an OTP card or another bundle
-      bundleSeen.add(sig);
-      const proxy = proxyByDest.get(r.dest_short_name) ?? 2700;
-      const wait = (r.combined_headway_sec ?? 1800) / 2;
-      const xferWalkSec = (r.transfer_walk_m ?? 0) / 1.33; // walk speed ~1.33 m/s
-      bundleCards.push({
-        group_key: `BUNDLE:${r.board_parent}>${r.transfer_stop}>${r.dest_route_id}`,
-        mode_pattern: "BUS-BUS",
-        transfers: 1,
-        duration_seconds: Math.round(proxy),
-        start_time: "", end_time: "",
-        representative_idx: -1,
-        is_bundle: true,
-        transfer_stop: r.transfer_stop,
-        combined_headway_sec: r.combined_headway_sec,
-        // gc: proxy ride + combined-frequency wait + transfer walk + one
-        // transfer. The low bundle wait lets a frequent bundle rank near the
-        // fastest; the transfer-walk term makes a tighter transfer (e.g. the
-        // 0-walk daily bundle) beat a walk-requiring one for a shared line.
-        gc: proxy + 1.0 * wait + 1.75 * xferWalkSec + 300,
-        transit_slots: [
-          { mode: "BUS", from_name: "", to_name: "",
-            lines: r.boarding_lines.map((n, i) => ({
-              route_short_name: n, route_id: r.boarding_route_ids[i],
-            })) },
-          { mode: "BUS", from_name: "", to_name: "",
-            lines: [{ route_short_name: r.dest_short_name, route_id: r.dest_route_id }] },
-        ],
-        variant_idxs: [],
-      });
-    }
+  // ── Corridor-bundle recovery (per-line ingredients from Postgres) ────────
+  let bundleRows: BundleRow[] = [];
+  try {
+    bundleRows =
+      destRoutes.length === 0
+        ? []
+        : ((await sql`
+            SELECT dest_route_id, dest_short_name, transfer_stop, board_parent,
+                   boarding_lines, boarding_route_ids,
+                   boarding_headways_sec, boarding_ride_sec, transfer_walk_m
+            FROM recover_corridor_bundles(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon}, ${dow}, ${hour}, ${destRoutes.join(",")})
+          `) as BundleRow[]);
   } catch (err) {
     console.error("[plan/otp2] corridor-bundle recovery failed:", err);
   }
 
-  const firstLines = (c: OtpCard) => c.transit_slots[0]?.lines ?? [];
-  const destSig = (c: OtpCard) =>
-    (c.transit_slots[c.transit_slots.length - 1]?.lines ?? [])
-      .map((l) => l.route_short_name).sort().join(",");
-
-  // Per-line dedupe, scoped per destination. A boarding line shouldn't appear in
-  // two cards to the SAME destination — show it only on its best (lowest-gc)
-  // route and strip it from the rest. (Different destinations keep the line:
-  // 90->347 and 90->34/39 both stay.) Folding transfer-walk into bundle gc makes
-  // "best" prefer the tighter transfer, so e.g. 125 stays on 125/126/24/25->347
-  // and 125/9->347 collapses to 9->347.
-  let all = [...otpCards, ...bundleCards];
-  const byDest = new Map<string, OtpCard[]>();
-  for (const c of all) {
-    const k = destSig(c);
-    (byDest.get(k) ?? byDest.set(k, []).get(k)!).push(c);
+  // ── Headways for every transit route we score (OTP first legs, dest tails,
+  //    bundle members) — one batched query. ──
+  const allRouteIds = new Set<string>();
+  for (const it of candidates)
+    for (const leg of it.legs)
+      if (!isWalk(leg.mode) && leg.route_id) allRouteIds.add(leg.route_id);
+  for (const r of bundleRows) {
+    (r.boarding_route_ids ?? []).forEach((id) => id && allRouteIds.add(id));
+    if (r.dest_route_id) allRouteIds.add(r.dest_route_id);
   }
-  for (const group of byDest.values()) {
-    // best home for a line: a REAL OTP itinerary beats a reconstructed bundle
-    // (bundle proxy-gc isn't comparable to OTP's weighted gc); within the same
-    // kind, lower gc wins.
-    const best = new Map<string, OtpCard>();
-    for (const c of group)
-      for (const l of firstLines(c)) {
-        const b = best.get(l.route_short_name);
-        const cWins =
-          !b ||
-          (!c.is_bundle && b.is_bundle) ||
-          (!!c.is_bundle === !!b.is_bundle && (c.gc ?? 1e9) < (b.gc ?? 1e9));
-        if (cWins) best.set(l.route_short_name, c);
-      }
-    for (const c of group) {
-      const slot = c.transit_slots[0];
-      if (slot) slot.lines = slot.lines.filter((l) => best.get(l.route_short_name) === c);
+  const headwayMap = new Map<string, number>();
+  if (allRouteIds.size > 0) {
+    try {
+      const rows = (await sql`
+        SELECT route_id, MIN(median_headway_seconds)::double precision AS hw
+        FROM route_headway
+        WHERE dow_bucket = ${dow} AND hour_of_day = ${hour} AND sample_count > 0
+          AND route_id IN ${sql([...allRouteIds])}
+        GROUP BY route_id
+      `) as Array<{ route_id: string; hw: number }>;
+      for (const r of rows) headwayMap.set(r.route_id, Number(r.hw));
+    } catch (err) {
+      console.error("[plan/otp2] headway lookup failed:", err);
     }
   }
-  // Drop cards whose boarding slot emptied (all their lines moved elsewhere).
-  all = all.filter(
-    (c) => c.mode_pattern === "WALK" || (c.transit_slots[0]?.lines?.length ?? 0) > 0,
-  );
+  const hwOf = (id?: string) =>
+    (id && headwayMap.get(id)) || DEFAULT_HEADWAY;
 
-  // OTP's real cards first (by gc), then recovered bundles (by gc), capped.
-  const cards = [
-    ...all.filter((c) => !c.is_bundle).sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9)),
-    ...all.filter((c) => c.is_bundle).sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9)),
-  ].slice(0, OTP_MAX_CARDS);
+  // Tail cost D for a destination line: headway-based expected wait for that
+  // line + its ride + egress walk, from the fastest OTP itinerary that uses it.
+  // D is shared by every first leg feeding the same tail (it cancels from set
+  // construction; here we add it back for cross-card ranking).
+  type TailInfo = { cost: number; itinIdx: number; legIdx: number };
+  const tailCache = new Map<string, TailInfo>();
+  const tailOf = (destRouteId: string): TailInfo => {
+    const hit = tailCache.get(destRouteId);
+    if (hit != null) return hit;
+    let best: TailInfo = { cost: DEFAULT_TAIL, itinIdx: -1, legIdx: -1 };
+    candidates.forEach((it, itinIdx) => {
+      const di = it.legs.findIndex(
+        (l) => !isWalk(l.mode) && l.route_id === destRouteId,
+      );
+      if (di < 0) return;
+      let ride = 0;
+      let walk = 0;
+      for (let i = di; i < it.legs.length; i++) {
+        if (isWalk(it.legs[i].mode)) walk += it.legs[i].duration_seconds;
+        else ride += it.legs[i].duration_seconds;
+      }
+      const d =
+        combinedWaitSec([hwOf(destRouteId)], [DEFAULT_CV]) + ride + W_WALK * walk;
+      if (best.itinIdx < 0 || d < best.cost)
+        best = { cost: d, itinIdx, legIdx: di };
+    });
+    tailCache.set(destRouteId, best);
+    return best;
+  };
+
+  // Unified gc for an OTP card: headway-based expected wait on the first
+  // boarding (so it competes apples-to-apples with bundles), plus in-vehicle,
+  // weighted walk, observed transfer waits, and the transfer penalty.
+  const otpGc = (card: OtpCard): number => {
+    const it = candidates[card.representative_idx];
+    if (!it) return card.gc ?? 1e9;
+    let inVeh = 0;
+    let walk = 0;
+    for (const l of it.legs) {
+      if (isWalk(l.mode)) walk += l.duration_seconds;
+      else inVeh += l.duration_seconds;
+    }
+    const total =
+      (new Date(it.end_time).getTime() - new Date(it.start_time).getTime()) /
+      1000;
+    const otherWait = Math.max(0, total - inVeh - walk); // transfer waits (initial ~0 in OTP)
+    const firstLines = card.transit_slots[0]?.lines ?? [];
+    const hs = firstLines.map((l) => hwOf(l.route_id));
+    const firstWait = hs.length
+      ? combinedWaitSec(
+          hs,
+          hs.map(() => DEFAULT_CV),
+        )
+      : 0;
+    return (
+      firstWait +
+      inVeh +
+      W_WALK * walk +
+      W_WAIT * otherWait +
+      TRANSFER_PENALTY * card.transfers
+    );
+  };
+  for (const card of otpCards) card.gc = otpGc(card);
+
+  // Lines you can ride DIRECTLY from the origin (0-transfer cards). There's no
+  // point surfacing a "X -> L" transfer bundle when L is itself a direct ride
+  // (the OD3 noise: dozens of feeders bundling into "...-> 25" when 25 is direct).
+  const directLines = new Set<string>();
+  for (const card of otpCards)
+    if (card.transfers === 0)
+      for (const l of card.transit_slots[0]?.lines ?? [])
+        if (l.route_short_name) directLines.add(l.route_short_name);
+
+  // ── Build bundle cards via the greedy Spiess-Florian attractive set ──────
+  // Exact-duplicate guard: skip a bundle whose (line set | dest line) already
+  // exists as an OTP card.
+  const otpSig = new Set(
+    otpCards.map((card) => {
+      const first = (card.transit_slots[0]?.lines ?? [])
+        .map((l) => l.route_short_name)
+        .sort()
+        .join(",");
+      const last =
+        card.transit_slots[card.transit_slots.length - 1]?.lines?.[0]
+          ?.route_short_name ?? "";
+      return `${first}|${last}`;
+    }),
+  );
+  // Dedupe rows resolving to the same (board_parent, transfer, dest) (parent
+  // variants), keeping the widest candidate line set.
+  const byKey = new Map<string, BundleRow>();
+  for (const r of bundleRows) {
+    const k = `${r.board_parent}|${r.transfer_stop}|${r.dest_route_id}`;
+    const ex = byKey.get(k);
+    if (!ex || (r.boarding_lines?.length ?? 0) > (ex.boarding_lines?.length ?? 0))
+      byKey.set(k, r);
+  }
+
+  const bundleCards: OtpCard[] = [];
+  // Synthesized itineraries for bundle cards (which have no underlying OTP
+  // itinerary). Appended after `candidates`; a bundle card's representative_idx
+  // points here so the app's trip-detail screen renders real legs.
+  const bundleItins: EnrichedItinerary[] = [];
+  const bundleSeen = new Set<string>();
+  for (const r of byKey.values()) {
+    if (directLines.has(r.dest_short_name)) continue; // dest is a direct ride — no transfer needed
+    // Candidate first-leg lines for the greedy set (one per route_id; the
+    // route_id-vs-short_name "32 problem" means two ids can share a name —
+    // keep both frequencies in the math, dedupe names only for display).
+    const cand: SetLine[] = (r.boarding_route_ids ?? []).map((id, i) => ({
+      route_id: id,
+      route_short_name: r.boarding_lines?.[i] ?? "",
+      headwaySec: Number(r.boarding_headways_sec?.[i]) || DEFAULT_HEADWAY,
+      rideSec: Number(r.boarding_ride_sec?.[i]) || 0,
+      cv: DEFAULT_CV,
+    }));
+    const setR = attractiveSet(cand);
+
+    const nameSeen = new Set<string>();
+    const memberLines = setR.members.filter((m) => {
+      const n = m.route_short_name ?? "";
+      if (nameSeen.has(n)) return false;
+      nameSeen.add(n);
+      return true;
+    });
+    if (memberLines.length < 2) continue; // greedy trimmed it below a bundle
+
+    const sig = `${memberLines
+      .map((m) => m.route_short_name)
+      .sort()
+      .join(",")}|${r.dest_short_name}`;
+    if (otpSig.has(sig) || bundleSeen.has(sig)) continue;
+    bundleSeen.add(sig);
+
+    const tail = tailOf(r.dest_route_id);
+    const xferWalkSec = (r.transfer_walk_m ?? 0) / WALK_SPEED;
+    const F = memberLines.reduce((a, m) => a + 1 / m.headwaySec, 0);
+    const combinedHeadway = F > 0 ? 1 / F : null;
+
+    // Synthesize an itinerary: board the representative member line -> transfer
+    // -> reuse the REAL dest-line tail legs from the OTP itinerary we costed.
+    const board = memberLines[0];
+    let tailLegs: EnrichedLeg[] = [];
+    if (tail.itinIdx >= 0)
+      tailLegs = candidates[tail.itinIdx].legs
+        .slice(tail.legIdx)
+        .map((l) => ({ ...l }));
+    const transferMs =
+      tailLegs[0]?.start_time != null
+        ? new Date(tailLegs[0].start_time).getTime()
+        : queryDate.getTime() + Math.round(setR.waitSec * 1000);
+    const transferPoint = tailLegs[0]?.from ?? {
+      name: "",
+      lat: to.lat,
+      lon: to.lon,
+      stop_id: r.transfer_stop,
+    };
+    const boardLeg: EnrichedLeg = {
+      mode: "BUS",
+      from: { name: "", lat: from.lat, lon: from.lon },
+      to: transferPoint,
+      start_time: msToIso(
+        transferMs - Math.round((setR.rideSec + xferWalkSec) * 1000),
+      ),
+      end_time: msToIso(transferMs - Math.round(xferWalkSec * 1000)),
+      duration_seconds: Math.round(setR.rideSec),
+      route_short_name: board.route_short_name,
+      route_id: board.route_id,
+      headway_seconds: Math.round(board.headwaySec),
+    };
+    if (tailLegs.length === 0) {
+      const destEndMs = transferMs + Math.round(tail.cost * 1000);
+      tailLegs = [
+        {
+          mode: "BUS",
+          from: transferPoint,
+          to: { name: "", lat: to.lat, lon: to.lon },
+          start_time: msToIso(transferMs),
+          end_time: msToIso(destEndMs),
+          duration_seconds: Math.round(tail.cost),
+          route_short_name: r.dest_short_name,
+          route_id: r.dest_route_id,
+          headway_seconds: null,
+        },
+      ];
+    }
+    const legs = [boardLeg, ...tailLegs];
+    const startMs = new Date(boardLeg.start_time).getTime();
+    const endMs = new Date(legs[legs.length - 1].end_time).getTime();
+    const repIdx = candidates.length + bundleItins.length;
+    bundleItins.push({
+      duration_seconds: Math.round((endMs - startMs) / 1000),
+      start_time: boardLeg.start_time,
+      end_time: msToIso(endMs),
+      transfers: 1,
+      legs,
+    });
+
+    bundleCards.push({
+      group_key: `BUNDLE:${r.board_parent}>${r.transfer_stop}>${r.dest_route_id}`,
+      mode_pattern: "BUS-BUS",
+      transfers: 1,
+      duration_seconds: Math.round((endMs - startMs) / 1000),
+      start_time: boardLeg.start_time,
+      end_time: msToIso(endMs),
+      representative_idx: repIdx,
+      is_bundle: true,
+      transfer_stop: r.transfer_stop,
+      combined_headway_sec: combinedHeadway ?? undefined,
+      // Unified Spiess-Florian gc: first-leg expected cost (combined-frequency
+      // wait + frequency-weighted ride to the transfer) + transfer walk + one
+      // transfer + the shared destination-line tail. Same space as otpGc, so a
+      // frequent bundle ranks fairly against the single time-fastest line.
+      gc: setR.cost + W_WALK * xferWalkSec + TRANSFER_PENALTY + tail.cost,
+      transit_slots: [
+        {
+          mode: "BUS",
+          from_name: "",
+          to_name: "",
+          lines: memberLines.map((m) => ({
+            route_short_name: m.route_short_name ?? "",
+            route_id: m.route_id,
+          })),
+        },
+        {
+          mode: "BUS",
+          from_name: "",
+          to_name: "",
+          lines: [
+            { route_short_name: r.dest_short_name, route_id: r.dest_route_id },
+          ],
+        },
+      ],
+      variant_idxs: [],
+    });
+  }
+
+  // ── Per-line dedupe, scoped per destination ──────────────────────────────
+  // A boarding line shouldn't appear in two cards to the SAME destination —
+  // keep it on its lowest-gc card (now unified, so the comparison is fair: a
+  // bundle can legitimately own a line over a single-line card and vice versa)
+  // and strip it from the rest. Different destinations keep the line
+  // (90->347 and 90->34/39 both stay).
+  const firstLines = (card: OtpCard) => card.transit_slots[0]?.lines ?? [];
+  const destSig = (card: OtpCard) =>
+    (card.transit_slots[card.transit_slots.length - 1]?.lines ?? [])
+      .map((l) => l.route_short_name)
+      .sort()
+      .join(",");
+
+  let all = [...otpCards, ...bundleCards];
+  const byDest = new Map<string, OtpCard[]>();
+  for (const card of all) {
+    const k = destSig(card);
+    (byDest.get(k) ?? byDest.set(k, []).get(k)!).push(card);
+  }
+  for (const group of byDest.values()) {
+    const best = new Map<string, OtpCard>();
+    for (const card of group)
+      for (const l of firstLines(card)) {
+        const b = best.get(l.route_short_name);
+        if (!b || (card.gc ?? 1e9) < (b.gc ?? 1e9))
+          best.set(l.route_short_name, card);
+      }
+    for (const card of group) {
+      const slot = card.transit_slots[0];
+      if (slot)
+        slot.lines = slot.lines.filter(
+          (l) => best.get(l.route_short_name) === card,
+        );
+    }
+  }
+  // Drop cards whose boarding slot emptied (all their lines moved elsewhere) and
+  // degenerate cards where any transit slot has no named line (e.g. an OTP leg
+  // whose route didn't resolve -> "34 -> ").
+  all = all.filter((card) => {
+    if (card.mode_pattern === "WALK") return true;
+    return card.transit_slots.every(
+      (s) => (s.lines ?? []).some((l) => l.route_short_name),
+    );
+  });
+
+  // Single unified ranking by expected cost (OTP cards and bundles compete in
+  // the same space), capped to a Moovit-sized handful.
+  const cards = [...all]
+    .sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9))
+    .slice(0, OTP_MAX_CARDS);
+
   console.log(
     `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length}`,
   );
 
+  // ── Adapt to the PlanV2Response shape the mobile app consumes ────────────
+  // The app reads transit_slots[].lines, representative_idx -> itineraries[],
+  // and score (for the "best" sort). Everything else (tier/buffer/score_breakdown
+  // /variants/displayed_time) is stubbed: the app is defensive and ignores them.
+  // is_bundle/gc/combined_headway_sec are kept as extra fields for debugging;
+  // the mobile types ignore unknown keys.
+  const allItins = [...candidates, ...bundleItins];
+  const toLineInfo = (l: { route_short_name?: string; route_id?: string; route_type?: number; agency_id?: string; headsign?: string }) => ({
+    route_short_name: l.route_short_name ?? "",
+    route_ids: l.route_id ? [l.route_id] : [],
+    headway_seconds: l.route_id ? headwayMap.get(l.route_id) ?? null : null,
+    agency_id: l.agency_id ?? "",
+    route_type: l.route_type ?? 3,
+    headsign: l.headsign ?? null,
+  });
+  const planCards = cards.map((card) => {
+    const firstId = card.transit_slots[0]?.lines?.[0]?.route_id;
+    return {
+      group_key: card.group_key,
+      boarding_parent: "",
+      alighting_parent: "",
+      mode_pattern: card.mode_pattern,
+      representative_idx: card.representative_idx,
+      transit_slots: card.transit_slots.map((s) => ({
+        mode: s.mode,
+        lines: s.lines.map(toLineInfo),
+        truncated_count: 0,
+      })),
+      effective_headway_seconds:
+        card.combined_headway_sec ?? (firstId ? headwayMap.get(firstId) ?? null : null),
+      displayed_time: "",
+      variants: [],
+      score: card.gc ?? 0,
+      score_breakdown: {
+        initial_wait: 0,
+        walk: 0,
+        in_vehicle: 0,
+        wait_at_stop: 0,
+        transfer_wait: 0,
+        transfer_penalty: 0,
+        transit_leg_count: card.transit_slots.length,
+        transfer_count: card.transfers,
+      },
+      tier: 1,
+      tier_reason: "default",
+      buffer_adjustment: 0,
+      buffer_seconds: null,
+      effective_savings_seconds: null,
+      best_simpler_alt_group_key: null,
+      // debug-only extras (ignored by the mobile types):
+      is_bundle: card.is_bundle ?? false,
+      gc: card.gc,
+      combined_headway_sec: card.combined_headway_sec,
+    };
+  });
+
   return c.json({
     realtime: false,
-    pipeline: "otp",
-    count: cards.length,
-    cards,
-    itineraries: candidates,
+    pipeline: "v2",
+    count: planCards.length,
+    cards: planCards,
+    itineraries: allItins,
+    diagnostics: {
+      input_itineraries_count: candidates.length,
+      walk_only_card_count: cards.filter((c) => c.mode_pattern === "WALK").length,
+      transit_groups_count: otpCards.length,
+      cards_after_grouping: otpCards.length + bundleCards.length,
+      cards_after_collapse: planCards.length,
+      cards_emitted: planCards.length,
+      merged_in_collapse: 0,
+      tier_counts: { tier_1: planCards.length, tier_2: 0, tier_3: 0 },
+      fallback_active: false,
+      buffer_adjusted_count: 0,
+      proximity_violations: [],
+    },
   });
 });
 
