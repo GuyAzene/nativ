@@ -15,7 +15,7 @@
 const otpUrl = process.env.OTP2_URL ?? "http://localhost:8082";
 const OTP_GRAPHQL = `${otpUrl}/otp/routers/default/index/graphql`;
 const OTP_TIMEOUT_MS = 30_000;
-const OTP_NUM_ITINERARIES = 12;
+const OTP_NUM_ITINERARIES = 24;
 
 export type OtpPlanRequest = {
   fromLat: number;

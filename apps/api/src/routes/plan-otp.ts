@@ -42,6 +42,18 @@ const planRequest = z.object({
 
 const isWalk = (mode: string) => mode.toUpperCase() === "WALK";
 const msToIso = (ms: number) => new Date(ms).toISOString();
+
+// Two consecutive transit legs sharing a route_short_name (e.g. 910 -> 910) is
+// almost always the number-collision artifact or a pointless transfer, not a
+// real journey. Drop such itineraries (callers keep them only if nothing else
+// survives, e.g. dead-of-night service).
+function hasRedundantSameLineTransfer(it: EnrichedItinerary): boolean {
+  const lines = it.legs.filter((l) => !isWalk(l.mode)).map((l) => l.route_short_name ?? "");
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i] !== "" && lines[i] === lines[i - 1]) return true;
+  }
+  return false;
+}
 const WALK_SPEED = 1.25; // m/s, matches router-config walk.speed
 const WALK_CIRCUITY = 1.4; // Boscoe network-to-Euclidean mean
 
@@ -237,7 +249,10 @@ app.post("/", async (c) => {
   }
 
   const queryDate = new Date(queryIso);
-  const otpCards = aggregateOtp(candidates);
+  // Drop pointless same-line-to-same-line itineraries; keep them only if that
+  // would leave nothing (sparse late-night service).
+  const sane = candidates.filter((c) => !hasRedundantSameLineTransfer(c));
+  const otpCards = aggregateOtp(sane.length > 0 ? sane : candidates);
 
   // ── Unified cost weights (one space for OTP cards AND recovered bundles) ──
   const W_WALK = 1.75; // walking ~1.75x as onerous as in-vehicle (Wardman)
