@@ -616,21 +616,41 @@ app.post("/", async (c) => {
         );
     }
   }
-  // Drop cards whose boarding slot emptied (all their lines moved elsewhere) and
-  // degenerate cards where any transit slot has no named line (e.g. an OTP leg
-  // whose route didn't resolve -> "34 -> ").
+  const allItins = [...candidates, ...bundleItins];
+  const walkOf = (c: OtpCard) => {
+    const it = allItins[c.representative_idx];
+    let total = 0;
+    let max = 0;
+    for (const l of it?.legs ?? [])
+      if (isWalk(l.mode)) {
+        total += l.duration_seconds;
+        max = Math.max(max, l.duration_seconds);
+      }
+    return { total, max };
+  };
   all = all.filter((card) => {
     if (card.mode_pattern === "WALK") return true;
-    return card.transit_slots.every(
-      (s) => (s.lines ?? []).some((l) => l.route_short_name),
-    );
+    // Degenerate: a transit slot with no named line (unresolved OTP leg).
+    if (
+      !card.transit_slots.every((s) =>
+        (s.lines ?? []).some((l) => l.route_short_name),
+      )
+    )
+      return false;
+    // Long-walk "direct": a 0-transfer single-leg card reachable only via an
+    // absurd walk (e.g. 347 with 34 min on foot) is not a real trip when
+    // transfer options exist.
+    if (card.transfers === 0) {
+      const w = walkOf(card);
+      if (w.max > 720 || w.total > 1200) return false; // >12 min one leg, or >20 min total
+    }
+    return true;
   });
 
   // Far-future cutoff: when near-term options exist, drop cards that don't leave
-  // for >45 min after the soonest option (kills the "347 at 13:41 / 39->48 at
-  // 14:01 when it's 12:55" ghosts). Anchor is relative, so genuinely sparse ODs
-  // (everything far) keep their cards.
-  const allItins = [...candidates, ...bundleItins];
+  // for >60 min after the soonest option (kills 2h-out ghosts but keeps a good
+  // ~45-50 min option like a later 90->347). Anchor is relative, so genuinely
+  // sparse ODs (everything far) keep their cards.
   const depMsOf = (c: OtpCard) => {
     const it = allItins[c.representative_idx];
     return it ? new Date(it.start_time).getTime() : Infinity;
@@ -640,7 +660,7 @@ app.post("/", async (c) => {
     .map(depMsOf)
     .filter((n) => Number.isFinite(n));
   if (transitDeps.length > 0) {
-    const cutoff = Math.min(...transitDeps) + 45 * 60 * 1000;
+    const cutoff = Math.min(...transitDeps) + 60 * 60 * 1000;
     all = all.filter((c) => c.mode_pattern === "WALK" || depMsOf(c) <= cutoff);
   }
 
