@@ -26,7 +26,6 @@ import {
   type SetLine,
 } from "./plan/bundle";
 import {
-  findEnrichmentLines,
   computeServiceDateInIdt,
   queryTimeOffsetSeconds,
   ENRICHMENT_WINDOW_MINUTES_DEFAULT,
@@ -680,59 +679,58 @@ app.post("/", async (c) => {
   try {
     const serviceDate = computeServiceDateInIdt(queryIso);
     const winStart = queryTimeOffsetSeconds(queryDate, serviceDate);
-    const winEnd = winStart + ENRICHMENT_WINDOW_MINUTES_DEFAULT * 60;
-    // Enrich ONLY the LAST transit slot (the destination leg). Enriching a
-    // first/intermediate (transfer-feeding) leg by shared parent_station wrongly
-    // folds in lines that stop at a different pole and don't actually make the
-    // same transfer (the 66-vs-90 bug). The destination leg is safe: every
-    // parallel line there drops the rider near the destination, where they walk.
+    const winSec = ENRICHMENT_WINDOW_MINUTES_DEFAULT * 60;
+    // Enrich ONLY the LAST transit slot (the destination leg), by lines that LAND
+    // NEAR THE DESTINATION (find_dest_lines), not by exact alighting pole. That
+    // groups parallel dest lines like 34/39 even when they use sibling poles,
+    // while never touching a first/transfer leg (where the 66-vs-90 fold lived).
+    type DestRow = {
+      route_id: string; route_short_name: string; headsign: string | null;
+      agency_id: string | null; route_type: number;
+    };
     const lastBusSlot = (card: OtpCard) => {
       const s = card.transit_slots[card.transit_slots.length - 1];
-      return s && s.mode.toUpperCase() === "BUS" && s.from_parent && s.to_parent
-        ? s
-        : null;
+      return s && s.mode.toUpperCase() === "BUS" && s.from_parent ? s : null;
     };
-    const pairs = new Map<string, { board: string; alight: string }>();
+    const parents = new Set<string>();
     for (const card of cards) {
       const slot = lastBusSlot(card);
-      if (!slot) continue;
-      pairs.set(`${slot.from_parent}|${slot.to_parent}`, {
-        board: slot.from_parent!,
-        alight: slot.to_parent!,
-      });
+      if (slot) parents.add(slot.from_parent!);
     }
-    if (pairs.size > 0) {
-      const results = new Map<string, Awaited<ReturnType<typeof findEnrichmentLines>>["candidates"]>();
+    if (parents.size > 0) {
+      const results = new Map<string, DestRow[]>();
       await Promise.all(
-        [...pairs.entries()].map(async ([key, p]) => {
+        [...parents].map(async (parent) => {
           try {
-            const r = await findEnrichmentLines(sql, p.board, p.alight, serviceDate, winStart, winEnd);
-            results.set(key, r.candidates);
+            const rows = (await sql`
+              SELECT route_id, route_short_name, headsign, agency_id, route_type
+              FROM find_dest_lines(${parent}, ${to.lat}, ${to.lon}, ${serviceDate}::date, ${winStart}, ${winSec})
+            `) as DestRow[];
+            results.set(parent, rows);
           } catch {
-            results.set(key, []);
+            results.set(parent, []);
           }
         }),
       );
       for (const card of cards) {
         const slot = lastBusSlot(card);
         if (!slot) continue;
-        {
-          const cands = results.get(`${slot.from_parent}|${slot.to_parent}`) ?? [];
-          if (!cands.length) continue;
-          const have = new Set(slot.lines.map((l) => l.route_short_name));
-          const added = new Set<string>();
-          for (const c of cands) {
-            if (have.has(c.route_short_name) || added.has(c.route_short_name)) continue;
-            added.add(c.route_short_name);
-            slot.lines.push({
-              route_short_name: c.route_short_name,
-              route_id: c.route_id,
-              route_type: c.route_type,
-              agency_id: c.agency_id,
-              headsign: c.headsign ?? undefined,
-              source: "enriched",
-            });
-          }
+        const cands = results.get(slot.from_parent!) ?? [];
+        if (!cands.length) continue;
+        const have = new Set(slot.lines.map((l) => l.route_short_name));
+        const added = new Set<string>();
+        for (const c of cands) {
+          if (slot.lines.length >= 5) break; // keep the glyph readable
+          if (have.has(c.route_short_name) || added.has(c.route_short_name)) continue;
+          added.add(c.route_short_name);
+          slot.lines.push({
+            route_short_name: c.route_short_name,
+            route_id: c.route_id,
+            route_type: c.route_type,
+            agency_id: c.agency_id ?? undefined,
+            headsign: c.headsign ?? undefined,
+            source: "enriched",
+          });
         }
       }
     }

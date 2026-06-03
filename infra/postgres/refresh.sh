@@ -124,6 +124,15 @@ else
   log "WARNING: bundle_trip.sql failed (bundle cards fall back to synth timing)"
 fi
 
+# Destination-leg parallel-line enrichment (OTP path): groups parallel dest lines
+# (e.g. 34/39) that land near the destination even via sibling poles.
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < dest_lines.sql > /dev/null 2>&1; then
+  log "find_dest_lines function ready"
+else
+  log "WARNING: dest_lines.sql failed (dest-leg line enrichment unavailable)"
+fi
+
 # Sanity check: today's date should be within the calendar window
 ACTIVE=$(docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
   "SELECT CURRENT_DATE BETWEEN MIN(start_date) AND MAX(end_date) FROM calendar;")
