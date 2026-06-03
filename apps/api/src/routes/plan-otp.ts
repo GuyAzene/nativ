@@ -709,9 +709,11 @@ app.post("/", async (c) => {
           if (bn) return 1;
           return a.route_short_name.localeCompare(b.route_short_name);
         });
-        // All lines stay in the array (trip detail shows the full set); the glyph
-        // uses truncated_count to render the first few + "+N more".
-        return { mode: s.mode, lines, truncated_count: Math.max(0, lines.length - 3) };
+        // The mobile renders every line in the array, then appends
+        // truncated_count as ADDITIONAL hidden lines. We keep the full set in
+        // the array (trip detail needs it), so truncated_count is 0 — otherwise
+        // a complete 4-line bundle shows a phantom "+1".
+        return { mode: s.mode, lines, truncated_count: 0 };
       }),
       effective_headway_seconds:
         card.combined_headway_sec ?? (firstId ? headwayMap.get(firstId) ?? null : null),
