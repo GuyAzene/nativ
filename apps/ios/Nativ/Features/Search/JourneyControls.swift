@@ -29,17 +29,16 @@ struct DeparturePill: View {
     @State private var show = false
 
     var body: some View {
-        Button { show = true } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "clock")
-                Text(label)
-            }
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Theme.accent.opacity(0.18), in: .capsule)
-            .foregroundStyle(Theme.accent)
+        HStack(spacing: 6) {
+            Image(systemName: "clock")
+            Text(label)
         }
-        .buttonStyle(.plain)
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(Theme.accent.opacity(0.18), in: .capsule)
+        .foregroundStyle(Theme.accent)
+        .contentShape(.capsule)
+        .onTapGesture { show = true }   // tap only; a swipe drags the sheet
         .sheet(isPresented: $show) { ChangeTimeSheet(time: $time, arriveBy: $arriveBy) }
     }
 
@@ -56,17 +55,16 @@ struct FilterPill: View {
     @State private var show = false
 
     var body: some View {
-        Button { show = true } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "slider.horizontal.3")
-                Text("Filter")
-            }
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Color(.secondarySystemBackground), in: .capsule)
-            .foregroundStyle(.primary)
+        HStack(spacing: 6) {
+            Image(systemName: "slider.horizontal.3")
+            Text("Filter")
         }
-        .buttonStyle(.plain)
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(Color(.secondarySystemBackground), in: .capsule)
+        .foregroundStyle(.primary)
+        .contentShape(.capsule)
+        .onTapGesture { show = true }   // tap only; a swipe drags the sheet
         .sheet(isPresented: $show) { FilterSheet(modes: $modes) }
     }
 }

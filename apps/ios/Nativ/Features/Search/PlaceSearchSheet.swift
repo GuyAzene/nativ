@@ -93,18 +93,10 @@ struct PlaceSearchSheet: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
-    /// After a pick: close if it produced a full trip, advance to the other
-    /// field if one side is still missing, else close.
+    /// After a pick: always close this window. No auto-advance to the other
+    /// field — From and To are separate, deliberate selections.
     private func afterPick() {
-        if vm.navigate != nil {
-            isPresented = false
-        } else if let rf = vm.requestFocus {
-            vm.requestFocus = nil
-            vm.activeField = rf
-            vm.setQuery(vm.activeText)
-            focused = true
-        } else {
-            isPresented = false
-        }
+        vm.requestFocus = nil
+        isPresented = false
     }
 }

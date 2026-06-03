@@ -67,22 +67,26 @@ struct TravelView: View {
             mode = .find
             selectedCard = nil
             activeParams = params
-            detent = .large                 // results stay up
+            withAnimation(sheetAnim) { detent = .large }    // results stay up
             fitTrip(params)
             Task { await resultsVM.load(params) }
         }
         // Changing depart time / arrive-by while results are up re-runs the plan.
         .onChange(of: searchVM.departTime) { _, _ in reloadForTimeChange() }
         .onChange(of: searchVM.arriveBy) { _, _ in reloadForTimeChange() }
-        .task(id: homeVM.expandedStopId) {
-            guard let id = homeVM.expandedStopId else { return }
+        // Tick ETAs (and silently refetch the expanded stop) every 15s while on
+        // the Departures tab. Recompute is cached, not per-render.
+        .task(id: mode) {
+            guard mode == .departures else { return }
             var ticks = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
                 if Task.isCancelled { break }
-                homeVM.clockTick &+= 1
+                homeVM.tick()
                 ticks += 1
-                if ticks % 2 == 0 { await homeVM.loadUpcoming(id, silent: true) }
+                if ticks % 2 == 0, let id = homeVM.expandedStopId {
+                    await homeVM.loadUpcoming(id, silent: true)
+                }
             }
         }
     }
@@ -195,7 +199,7 @@ struct TravelView: View {
         HStack {
             Text("Journeys").font(.headline)
             Spacer()
-            Button { activeParams = nil; detent = .medium } label: {
+            Button { activeParams = nil; withAnimation(sheetAnim) { detent = .medium } } label: {
                 Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
@@ -210,14 +214,13 @@ struct TravelView: View {
                 Divider().padding(.leading, 16)
                 cardRow(.to)
             }
-            Button { searchVM.onSwap() } label: {
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Color(.tertiarySystemBackground), in: .circle)
-            }
-            .buttonStyle(.plain)
-            .padding(.trailing, 10)
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 34, height: 34)
+                .background(Color(.tertiarySystemBackground), in: .circle)
+                .contentShape(.circle)
+                .onTapGesture { searchVM.onSwap() }
+                .padding(.trailing, 10)
         }
         .background(Color(.tertiarySystemBackground).opacity(0.6), in: .rect(cornerRadius: 14))
     }
@@ -227,24 +230,23 @@ struct TravelView: View {
         let isFrom = field == .from
         let useMyLoc = isFrom ? searchVM.fromUseMyLocation : searchVM.toUseMyLocation
         let text = isFrom ? searchVM.fromText : searchVM.toText
-        Button { openSearch(field) } label: {
-            HStack(spacing: 10) {
-                Text(isFrom ? "From" : "To")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    .frame(width: 40, alignment: .leading)
-                if useMyLoc {
-                    Text("My location").foregroundStyle(Theme.accent).fontWeight(.medium)
-                } else if text.isEmpty {
-                    Text(isFrom ? "Starting point" : "Destination").foregroundStyle(.secondary)
-                } else {
-                    Text(text).foregroundStyle(.primary).lineLimit(1)
-                }
-                Spacer()
+        HStack(spacing: 10) {
+            Text(isFrom ? "From" : "To")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .frame(width: 40, alignment: .leading)
+            if useMyLoc {
+                Text("My location").foregroundStyle(Theme.accent).fontWeight(.medium)
+            } else if text.isEmpty {
+                Text(isFrom ? "Starting point" : "Destination").foregroundStyle(.secondary)
+            } else {
+                Text(text).foregroundStyle(.primary).lineLimit(1)
             }
-            .padding(.horizontal, 16).padding(.vertical, 15).padding(.trailing, 44)
-            .contentShape(.rect)
+            Spacer()
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 16).padding(.vertical, 15).padding(.trailing, 44)
+        .contentShape(.rect)
+        // onTapGesture (not Button) so a swipe drags the sheet instead of opening.
+        .onTapGesture { openSearch(field) }
     }
 
     private var pills: some View {
@@ -275,11 +277,9 @@ struct TravelView: View {
         case .empty:
             sheetMessage("tram", "No routes found", "No transit options near that time.")
         case .loaded:
-            let cards = resultsVM.visibleCards
-            let labels = TripPresentation.computeLabels(cards)
             SortBar(mode: $resultsVM.sortMode)
-            ForEach(cards) { card in
-                TripCardView(card: card, label: labels[card.id])
+            ForEach(resultsVM.visibleCards) { card in
+                TripCardView(card: card, label: resultsVM.labels[card.id])
                     .contentShape(.rect)
                     .onTapGesture { select(card) }
             }
@@ -299,7 +299,6 @@ struct TravelView: View {
             if stops.isEmpty {
                 sheetMessage("bus", "No stops nearby", "Nothing within \(AppConfig.nearbyRadiusMeters)m.")
             } else {
-                let _ = homeVM.clockTick
                 ForEach(stops) { stop in
                     NearbyStopCard(
                         stop: NearbyStopVM(id: stop.stopId, name: stop.stopName, code: stop.stopCode),
@@ -330,15 +329,17 @@ struct TravelView: View {
         searchSheetOpen = true
     }
 
+    private let sheetAnim: Animation = .snappy(duration: 0.3, extraBounce: 0)
+
     private func select(_ card: TripCard) {
         selectedCard = card
-        detent = .small          // drop down for the map overview
+        withAnimation(sheetAnim) { detent = .small }   // drop down for the map overview
         fitRoute(card)
     }
 
     private func closeTrip() {
         selectedCard = nil
-        detent = .large
+        withAnimation(sheetAnim) { detent = .large }
         if let p = activeParams { fitTrip(p) }
     }
 

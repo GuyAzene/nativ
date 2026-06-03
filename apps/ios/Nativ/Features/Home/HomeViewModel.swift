@@ -31,7 +31,9 @@ final class HomeViewModel {
     var loadingStops = false
     var expandedStopId: String?
     var departures: [String: DepState] = [:]
-    var clockTick = 0   // bumped by the ticker to recompute ETAs each render
+    /// Cached grouped departures per stop. Recomputed only on load and on the
+    /// ~15s tick — NOT on every render (avoids re-sorting during sheet drags).
+    private(set) var groupsByStop: [String: [DepartureGroup]] = [:]
 
     private let api = AppConfig.api
 
@@ -71,6 +73,7 @@ final class HomeViewModel {
         do {
             let deps = try await api.upcoming(stopId: stopId)
             departures[stopId] = .loaded(deps)
+            groupsByStop[stopId] = computeGroups(deps, now: Date())
         } catch is CancellationError {
             // ignore
         } catch {
@@ -78,10 +81,19 @@ final class HomeViewModel {
         }
     }
 
-    /// Departures grouped by line (≤3 arrivals each), soonest first. Recomputed
-    /// every render (clockTick) so ETAs count down.
-    func groups(for stopId: String, now: Date = Date()) -> [DepartureGroup] {
-        guard case let .loaded(deps)? = departures[stopId] else { return [] }
+    /// Cached grouped departures for a stop (recomputed on load + tick).
+    func groups(for stopId: String) -> [DepartureGroup] { groupsByStop[stopId] ?? [] }
+
+    /// Recompute all loaded stops' ETAs against the current time. Call ~every 15s.
+    func tick() {
+        let now = Date()
+        for (stopId, state) in departures {
+            if case let .loaded(deps) = state { groupsByStop[stopId] = computeGroups(deps, now: now) }
+        }
+    }
+
+    /// Group departures by line (≤3 arrivals each), soonest first.
+    private func computeGroups(_ deps: [UpcomingDeparture], now: Date) -> [DepartureGroup] {
         var order: [String] = []
         var meta: [String: UpcomingDeparture] = [:]
         var arrivalsByLine: [String: [DepartureGroup.Arrival]] = [:]
