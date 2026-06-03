@@ -13,13 +13,8 @@ final class ResultsViewModel {
     }
 
     var state: LoadState = .loading
-    /// Sorting re-derives the cached arrays (cheap), not the whole plan.
-    var sortMode: SortMode = .best { didSet { if sortMode != oldValue { resort() } } }
-
-    // Cached so the view never sorts / computes labels during a drag render.
+    /// Server-ranked top-N, ordered by best (score). No client sort modes.
     private(set) var visibleCards: [TripCard] = []
-    private(set) var labels: [String: CardLabel] = [:]
-    private var rawCards: [TripCard] = []
 
     private let api = AppConfig.api
 
@@ -33,24 +28,15 @@ final class ResultsViewModel {
                 arriveBy: p.arriveBy ? true : nil
             )
             let resp = try await api.planV2(req)
-            rawCards = resp.cards.prefix(TripPresentation.maxVisibleCards)
+            let cards = resp.cards.prefix(TripPresentation.maxVisibleCards)
                 .map { TripPresentation.cardToTripCard($0, itineraries: resp.itineraries) }
-            if rawCards.isEmpty {
-                visibleCards = []; labels = [:]; state = .empty
-            } else {
-                resort()
-                state = .loaded
-            }
+            visibleCards = TripPresentation.sortByMode(Array(cards), .best)
+            state = visibleCards.isEmpty ? .empty : .loaded
         } catch is CancellationError {
             // superseded
         } catch {
-            rawCards = []; visibleCards = []; labels = [:]
+            visibleCards = []
             state = .error("\(error)")
         }
-    }
-
-    private func resort() {
-        visibleCards = TripPresentation.sortByMode(rawCards, sortMode)
-        labels = TripPresentation.computeLabels(visibleCards)
     }
 }

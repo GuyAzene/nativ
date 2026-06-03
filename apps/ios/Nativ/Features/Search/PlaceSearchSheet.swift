@@ -3,9 +3,8 @@ import MapKit
 import NativCore
 
 /// Dedicated search window for one endpoint (Ruter's "Starting point" /
-/// "Destination" sub-sheet). Opens over the map when a From/To row is tapped:
-/// a focused search field, "From current location", and Apple Maps suggestions.
-/// Picking resolves the place and closes (or advances to the other field).
+/// "Destination"). Focused field, "From current location", Apple Maps
+/// suggestions. Picking resolves the place and closes (no auto-advance).
 struct PlaceSearchSheet: View {
     let vm: SearchViewModel
     @Binding var isPresented: Bool
@@ -29,28 +28,23 @@ struct PlaceSearchSheet: View {
             }
         }
         .presentationDetents([.large])
-        // Focus after the sheet finishes presenting so the keyboard comes up
-        // promptly and reliably (setting it during .onAppear can stall).
         .task {
-            vm.setQuery(vm.activeText)
             try? await Task.sleep(for: .milliseconds(60))
             focused = true
         }
-        .onChange(of: vm.activeText) { _, t in vm.setQuery(t) }
+        .onChange(of: vm.query) { _, t in vm.setQuery(t) }
+        .onChange(of: vm.navigate) { _, n in if n != nil { isPresented = false } }
     }
 
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search", text: Binding(
-                get: { vm.activeText },
-                set: { vm.onChangeText(vm.activeField, $0) }
-            ))
-            .focused($focused)
-            .autocorrectionDisabled()
-            .submitLabel(.search)
-            if !vm.activeText.isEmpty {
-                Button { vm.clear(vm.activeField) } label: {
+            TextField("Search", text: Binding(get: { vm.query }, set: { vm.setQuery($0) }))
+                .focused($focused)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !vm.query.isEmpty {
+                Button { vm.clearActive() } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
@@ -61,7 +55,7 @@ struct PlaceSearchSheet: View {
     }
 
     private var currentLocationCard: some View {
-        Button { vm.onUseMyLocation(); afterPick() } label: {
+        Button { vm.useMyLocation(); isPresented = false } label: {
             HStack(spacing: 12) {
                 Image(systemName: "location.fill")
                     .font(.title3).foregroundStyle(Theme.accent)
@@ -86,23 +80,16 @@ struct PlaceSearchSheet: View {
             LazyVStack(spacing: 0) {
                 if vm.searching && vm.completions.isEmpty {
                     ProgressView().frame(maxWidth: .infinity).padding()
-                } else if vm.hasSearched && vm.completions.isEmpty && !vm.activeText.isEmpty {
+                } else if vm.hasSearched && vm.completions.isEmpty && !vm.query.isEmpty {
                     Text("No matches").foregroundStyle(.secondary).padding()
                 }
                 ForEach(Array(vm.completions.enumerated()), id: \.offset) { _, c in
-                    Button { vm.onPick(c); afterPick() } label: { SuggestionRow(completion: c) }
+                    Button { vm.onPick(c) } label: { SuggestionRow(completion: c) }
                         .buttonStyle(.plain)
                     Divider()
                 }
             }
         }
         .scrollDismissesKeyboard(.interactively)
-    }
-
-    /// After a pick: always close this window. No auto-advance to the other
-    /// field — From and To are separate, deliberate selections.
-    private func afterPick() {
-        vm.requestFocus = nil
-        isPresented = false
     }
 }

@@ -107,6 +107,42 @@ do {
     check(Polyline.decode("").isEmpty, "polyline: empty → []")
 }
 
+// ── JourneyForm (From/To state machine) ──
+do {
+    let me = JourneyPlace(lat: 32.0, lon: 34.0, label: "My location")
+    let runi = JourneyPlace(lat: 32.1, lon: 34.8, label: "Reichman University")
+    let dest = JourneyPlace(lat: 31.7, lon: 35.2, label: "Jerusalem")
+
+    // Default: From = My location, To = empty → not resolvable.
+    var f = JourneyForm()
+    check(f.isMyLocation(.from) && f.label(.to) == "", "form: default From=mylocation, To empty")
+    check(f.resolved(myLoc: me) == nil, "form: not resolved until To set")
+
+    // Pick To → resolves (re-search trigger).
+    f.pick(.to, dest)
+    check(f.resolved(myLoc: me)?.to == dest, "form: resolves after To picked")
+
+    // BUG REPRO: From=place, then set From=My location → must show My location.
+    f.pick(.from, runi)
+    check(f.label(.from) == "Reichman University", "form: From shows picked place")
+    f.useMyLocation(.from)
+    check(f.isMyLocation(.from), "form: From switches back to My location")
+    check(f.label(.from) == "My location", "form: From label is My location")
+
+    // Invariant: setting one side to My location clears the other's My location.
+    var g = JourneyForm(from: .place(runi), to: .myLocation)
+    g.useMyLocation(.from)
+    check(g.isMyLocation(.from) && !g.isMyLocation(.to), "form: only one My location at a time")
+    check(g.label(.to) == "", "form: other side cleared when both would be My location")
+
+    // Swap preserves the invariant and swaps values.
+    var h = JourneyForm(from: .myLocation, to: .place(dest))
+    h.swap()
+    check(h.isMyLocation(.to) && h.label(.from) == "Jerusalem", "form: swap moves endpoints")
+    check(h.resolved(myLoc: me)?.from == dest, "form: swapped From resolves to the place")
+    check(h.resolved(myLoc: me)?.to == me, "form: swapped To resolves to My location")
+}
+
 // ── APIClient constructs (compile/link check; no network in harness) ──
 check(APIClient(baseURL: URL(string: "https://nativ.azene.co")!).baseURL.absoluteString == "https://nativ.azene.co", "APIClient init")
 

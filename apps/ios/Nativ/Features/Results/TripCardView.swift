@@ -1,11 +1,10 @@
 import SwiftUI
 import NativCore
 
-/// One result card: optional label + Train badge, duration / time-range /
-/// transfers / live status, and the leg strip. Solid content surface.
+/// One result card: optional Train badge, duration / time-range / transfers /
+/// live status, and the leg strip. Solid content surface.
 struct TripCardView: View {
     let card: TripCard
-    let label: CardLabel?
 
     private var it: Itinerary { card.representative }
     private var includesRail: Bool { TripPresentation.itineraryHasRail(it) }
@@ -13,7 +12,7 @@ struct TripCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if label != nil || includesRail { badgeRow }
+            if includesRail { trainBadge }
 
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -45,28 +44,14 @@ struct TripCardView: View {
         }
     }
 
-    private var badgeRow: some View {
-        HStack(spacing: 8) {
-            if let label {
-                Text(Self.labelText(label))
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(
-                        label == .recommended ? Theme.accent : Color(.tertiarySystemFill),
-                        in: .capsule
-                    )
-                    .foregroundStyle(label == .recommended ? .white : .primary)
-            }
-            if includesRail {
-                HStack(spacing: 4) {
-                    Image(systemName: "train.side.front.car").font(.caption2.weight(.bold))
-                    Text("Train").font(.caption.weight(.semibold))
-                }
-                .padding(.horizontal, 9).padding(.vertical, 4)
-                .background(BrandColors.background(agencyId: "2"), in: .capsule)
-                .foregroundStyle(.white)
-            }
+    private var trainBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "train.side.front.car").font(.caption2.weight(.bold))
+            Text("Train").font(.caption.weight(.semibold))
         }
+        .padding(.horizontal, 9).padding(.vertical, 4)
+        .background(BrandColors.background(agencyId: "2"), in: .capsule)
+        .foregroundStyle(.white)
     }
 
     private func liveRow(_ leg: PlanLeg) -> some View {
@@ -76,16 +61,6 @@ struct TripCardView: View {
         return HStack(spacing: 5) {
             LiveDot(size: 7)
             Text(text).font(.caption).foregroundStyle(late ? Theme.lateOrange : Theme.liveGreen)
-        }
-    }
-
-    static func labelText(_ l: CardLabel) -> String {
-        switch l {
-        case .recommended: return "Recommended"
-        case .fastest: return "Fastest"
-        case .fewestTransfers: return "Fewest changes"
-        case .leastWalk: return "Less walking"
-        case .earliest: return "Earliest arrival"
         }
     }
 }

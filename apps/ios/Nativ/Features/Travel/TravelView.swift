@@ -42,9 +42,7 @@ struct TravelView: View {
                 .ignoresSafeArea()
                 // Float the Apple Maps logo / Legal link above the collapsed
                 // panel (Apple requires them visible; the panel covered them).
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Color.clear.frame(height: 258).allowsHitTesting(false)
-                }
+                .safeAreaPadding(.bottom, 258)
             FloatingSheet(detent: $detent) { sheetView }
         }
         .sheet(isPresented: $searchSheetOpen) {
@@ -212,7 +210,7 @@ struct TravelView: View {
                 .frame(width: 34, height: 34)
                 .background(Color(.tertiarySystemBackground), in: .circle)
                 .contentShape(.circle)
-                .onTapGesture { searchVM.onSwap() }
+                .onTapGesture { searchVM.swap() }
                 .padding(.trailing, 10)
         }
         .background(Color(.tertiarySystemBackground).opacity(0.6), in: .rect(cornerRadius: 14))
@@ -221,8 +219,8 @@ struct TravelView: View {
     @ViewBuilder
     private func cardRow(_ field: SearchViewModel.Field) -> some View {
         let isFrom = field == .from
-        let useMyLoc = isFrom ? searchVM.fromUseMyLocation : searchVM.toUseMyLocation
-        let text = isFrom ? searchVM.fromText : searchVM.toText
+        let useMyLoc = searchVM.form.isMyLocation(field)
+        let text = searchVM.form.label(field)
         HStack(spacing: 10) {
             Text(isFrom ? "From" : "To")
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -270,9 +268,8 @@ struct TravelView: View {
         case .empty:
             sheetMessage("tram", "No routes found", "No transit options near that time.")
         case .loaded:
-            SortBar(mode: $resultsVM.sortMode)
             ForEach(resultsVM.visibleCards) { card in
-                TripCardView(card: card, label: resultsVM.labels[card.id])
+                TripCardView(card: card)
                     .contentShape(.rect)
                     .onTapGesture { select(card) }
             }
@@ -318,7 +315,7 @@ struct TravelView: View {
 
     // ── Actions ──
     private func openSearch(_ field: SearchViewModel.Field) {
-        searchVM.activeField = field
+        searchVM.beginEditing(field)
         searchSheetOpen = true
     }
 
@@ -385,19 +382,17 @@ struct TravelView: View {
         let env = ProcessInfo.processInfo.environment["NATIV_DEBUG_RESULTS"]
         if env == "search" {
             mode = .find
-            searchVM.activeField = .to
+            searchVM.beginEditing(.to)
             searchSheetOpen = true
             return
         }
         if activeParams == nil, let od = env, od != "search" {
             mode = .find
             let p = ResultsParams.debug(od)
-            searchVM.fromUseMyLocation = false
-            searchVM.fromText = p.fromLabel
-            searchVM.fromCoords = .init(lat: p.fromLat, lon: p.fromLon, label: p.fromLabel)
-            searchVM.toUseMyLocation = false
-            searchVM.toText = p.toLabel
-            searchVM.toCoords = .init(lat: p.toLat, lon: p.toLon, label: p.toLabel)
+            searchVM.form = JourneyForm(
+                from: .place(JourneyPlace(lat: p.fromLat, lon: p.fromLon, label: p.fromLabel)),
+                to: .place(JourneyPlace(lat: p.toLat, lon: p.toLon, label: p.toLabel))
+            )
             activeParams = p
             detent = .large
             fitTrip(p)
