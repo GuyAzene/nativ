@@ -16,6 +16,11 @@ services:
     container_name: nativ-otp2
     hostname: otp2
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     working_dir: /var/opentripplanner
     # Serve a pre-built graph. Heap is bounded; G1GC for steady serve latency.
     command: >

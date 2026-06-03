@@ -1,4 +1,4 @@
-.PHONY: status logs up down restart api-deploy db-refresh tlv-refresh motis-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs shell-pg shell-api help
+.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh motis-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs shell-pg shell-api help
 
 # Optional secret injection wrapper. By default it is a no-op
 # pass-through and the postgres + api containers read POSTGRES_PASSWORD
@@ -11,6 +11,7 @@ help:
 	@echo "Nativ — common operations"
 	@echo ""
 	@echo "  make status         Show all running containers"
+	@echo "  make doctor         Host health: uptime, memory+swap, disk, containers, API"
 	@echo "  make logs           Tail logs from all services"
 	@echo "  make up             Start everything"
 	@echo "  make down           Stop everything"
@@ -26,6 +27,16 @@ help:
 
 status:
 	@docker ps --filter "name=nativ-" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+
+# Host health snapshot for incident triage (Linux deploy host). The 2026-06-03
+# freeze was a memory livelock on a swapless box — watch Swap and `available`.
+doctor:
+	@echo "== uptime / load =="; uptime || true
+	@echo; echo "== memory (watch Swap + available) =="; free -h 2>/dev/null || vm_stat
+	@echo; echo "== disk / =="; df -h / 2>/dev/null || df -h
+	@echo; echo "== docker disk =="; docker system df 2>/dev/null || true
+	@echo; echo "== containers =="; docker ps --filter "name=nativ-" --format "table {{.Names}}\t{{.Status}}" 2>/dev/null || true
+	@echo; echo "== api health =="; curl -s -m 5 http://localhost:3000/health || echo "(api unreachable)"; echo
 
 logs:
 	@docker logs -f --tail 50 nativ-pg & \

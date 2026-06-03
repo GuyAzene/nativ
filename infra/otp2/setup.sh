@@ -112,18 +112,39 @@ PY
 # 4. configs into the build dir
 cp -f "${SCRIPT_DIR}/config/"*.json "${DATA}/"
 
-# 5. build the graph with MOTIS stopped (free RAM); ALWAYS restart MOTIS after.
-restart_motis() { ( cd "$MOTIS_DIR" && docker compose up -d ) >/dev/null 2>&1 || true; }
-log "stopping MOTIS for the OTP2 graph build"
+# 5. build the graph with MOTIS + the OTP2 serve container stopped to free RAM;
+#    ALWAYS restart them after. The 2026-06-03 host freeze was an OOM livelock
+#    on a swapless box, with the build heap overlapping the serve heap. Guard
+#    against a repeat: skip the build (non-fatal) when RAM+swap can't hold it.
+restart_engines() {
+  ( cd "$MOTIS_DIR" && docker compose up -d ) >/dev/null 2>&1 || true
+  ( cd "$SCRIPT_DIR" && docker compose up -d ) >/dev/null 2>&1 || true
+}
+
+# Memory precheck (Linux). Need ~build heap + 2g overhead. If RAM+swap is below
+# that, leave the existing graph serving rather than risk wedging the whole host.
+build_mb=$(printf '%s' "${OTP2_BUILD_XMX:-12g}" | awk 'BEGIN{IGNORECASE=1} /g$/{print int($0)*1024; next} /m$/{print int($0); next} {print int($0/1048576)}')
+need_mb=$(( build_mb + 2048 ))
+if [ -r /proc/meminfo ]; then
+  avail_mb=$(awk '/^MemAvailable:/{a=$2} /^SwapFree:/{s=$2} END{print int((a+s)/1024)}' /proc/meminfo)
+  if [ "${avail_mb:-0}" -lt "$need_mb" ]; then
+    log "WARNING: only ${avail_mb}MB RAM+swap free; OTP2 build needs ~${need_mb}MB — SKIPPING build (existing graph keeps serving). Add swap or free memory."
+    exit 0
+  fi
+  log "memory ok: ${avail_mb}MB RAM+swap free, build needs ~${need_mb}MB"
+fi
+
+log "stopping MOTIS + OTP2 serve for the OTP2 graph build"
 ( cd "$MOTIS_DIR" && docker compose stop ) >/dev/null 2>&1 || true
-trap restart_motis EXIT
+( cd "$SCRIPT_DIR" && docker compose stop ) >/dev/null 2>&1 || true
+trap restart_engines EXIT
 log "building OTP2 graph (heap ${OTP2_BUILD_XMX:-12g})"
 ( cd "$SCRIPT_DIR" && docker compose run --rm \
     -e JAVA_TOOL_OPTIONS="-Xmx${OTP2_BUILD_XMX:-12g} -XX:+UseG1GC" \
     otp2 java -jar /opt/otp/otp.jar --build --save /var/opentripplanner )
 trap - EXIT
-restart_motis
-log "MOTIS restarted"
+restart_engines
+log "MOTIS + OTP2 restarted"
 
 # 6. serve
 log "starting OTP2 server"
