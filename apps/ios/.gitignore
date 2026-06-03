@@ -1,0 +1,23 @@
+# Swift / SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Xcode
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+xcuserdata/
+*.xcuserstate
+
+# xcodegen output (regenerate from project.yml)
+Nativ.xcodeproj/
+
+# Third-party design-inspiration screenshots (not ours to commit)
+design-references/
+
+# macOS
+.DS_Store
+
+# xcodegen-generated Info.plist
+Nativ/Info.plist

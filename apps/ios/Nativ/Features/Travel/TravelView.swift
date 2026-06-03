@@ -1,0 +1,426 @@
+import SwiftUI
+import MapKit
+import NativCore
+
+enum HomeMode: Hashable { case find, departures }
+
+/// The Travel tab: ONE persistent Apple Map with a draggable bottom sheet whose
+/// contents change with the flow (Ruter model). Nothing pushes a separate
+/// screen. Tapping From/To opens a dedicated search window over the map.
+/// Picking both endpoints shows the journey list (sheet stays up). Selecting a
+/// route drops the sheet for a map overview; dragging it back up reveals the
+/// step-by-step directions.
+struct TravelView: View {
+    @Environment(LocationService.self) private var location
+
+    @State private var homeVM = HomeViewModel()
+    @State private var searchVM = SearchViewModel()
+    @State private var resultsVM = ResultsViewModel()
+
+    @State private var mode: HomeMode = .departures
+    @State private var activeParams: ResultsParams?
+    @State private var selectedCard: TripCard?
+    @State private var searchSheetOpen = false
+    @State private var detent: SheetDetent = .medium
+
+    @State private var camera: MapCameraPosition = .region(
+        MKCoordinateRegion(
+            center: .init(latitude: AppConfig.telAviv.lat, longitude: AppConfig.telAviv.lon),
+            span: .init(latitudeDelta: 0.05, longitudeDelta: 0.05)
+        )
+    )
+
+    private var coordKey: String? {
+        location.coordinate.map { "\($0.latitude),\($0.longitude)" }
+    }
+    private var showingResults: Bool { activeParams != nil && selectedCard == nil && mode == .find }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Map(position: $camera) { mapContent }
+                .mapStyle(.standard(pointsOfInterest: .excludingAll))
+                .ignoresSafeArea()
+            BottomSheet(detent: $detent) { sheet }
+        }
+        .sheet(isPresented: $searchSheetOpen) {
+            PlaceSearchSheet(vm: searchVM, isPresented: $searchSheetOpen)
+        }
+        .onAppear {
+            location.requestIfNeeded()
+            syncMyLoc()
+            seedDebug()
+        }
+        .onChange(of: coordKey) {
+            syncMyLoc()
+            guard let c = location.coordinate else { return }
+            if activeParams == nil {
+                camera = .region(MKCoordinateRegion(center: c, span: .init(latitudeDelta: 0.014, longitudeDelta: 0.014)))
+            }
+            Task { await homeVM.loadNearby(lat: c.latitude, lon: c.longitude) }
+        }
+        .onChange(of: searchVM.navigate) { _, params in
+            guard let params else { return }
+            searchVM.navigate = nil
+            mode = .find
+            selectedCard = nil
+            activeParams = params
+            detent = .large                 // results stay up
+            fitTrip(params)
+            Task { await resultsVM.load(params) }
+        }
+        .task(id: homeVM.expandedStopId) {
+            guard let id = homeVM.expandedStopId else { return }
+            var ticks = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                if Task.isCancelled { break }
+                homeVM.clockTick &+= 1
+                ticks += 1
+                if ticks % 2 == 0 { await homeVM.loadUpcoming(id, silent: true) }
+            }
+        }
+    }
+
+    // ── Map ──
+    @MapContentBuilder
+    private var mapContent: some MapContent {
+        UserAnnotation()
+        if let card = selectedCard {
+            routeContent(card)
+        } else if let p = activeParams {
+            Marker("From", systemImage: "circle.fill", coordinate: .init(latitude: p.fromLat, longitude: p.fromLon))
+                .tint(Theme.accent)
+            Marker("To", systemImage: "mappin", coordinate: .init(latitude: p.toLat, longitude: p.toLon))
+                .tint(.red)
+        } else if mode == .departures {
+            ForEach(homeVM.stops ?? []) { stop in
+                Annotation(stop.stopName, coordinate: .init(latitude: stop.stopLat, longitude: stop.stopLon)) {
+                    StopPin()
+                }
+            }
+        }
+    }
+
+    @MapContentBuilder
+    private func routeContent(_ card: TripCard) -> some MapContent {
+        let legs = card.representative.legs
+        ForEach(Array(legs.enumerated()), id: \.offset) { _, leg in
+            let coords = legCoordinates(leg)
+            if leg.isWalk {
+                // Follows the OSM street path; dashed.
+                MapPolyline(coordinates: coords)
+                    .stroke(.gray, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round, dash: [2, 8]))
+            } else {
+                // Follows the GTFS route shape; solid, operator-colored.
+                MapPolyline(coordinates: coords)
+                    .stroke(BrandColors.background(agencyId: leg.agencyId),
+                            style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+            }
+        }
+        if let first = legs.first {
+            Marker("Start", systemImage: "circle.fill",
+                   coordinate: .init(latitude: first.from.lat, longitude: first.from.lon)).tint(Theme.accent)
+        }
+        if let last = legs.last {
+            Marker("End", systemImage: "mappin",
+                   coordinate: .init(latitude: last.to.lat, longitude: last.to.lon)).tint(.red)
+        }
+    }
+
+    /// Decoded leg path (engine geometry when present), else a straight segment.
+    private func legCoordinates(_ leg: PlanLeg) -> [CLLocationCoordinate2D] {
+        if let g = leg.geometry, !g.isEmpty {
+            let pts = Polyline.decode(g)
+            if pts.count >= 2 {
+                return pts.map { .init(latitude: $0.lat, longitude: $0.lon) }
+            }
+        }
+        return [.init(latitude: leg.from.lat, longitude: leg.from.lon),
+                .init(latitude: leg.to.lat, longitude: leg.to.lon)]
+    }
+
+    // ── Sheet body ──
+    @ViewBuilder
+    private var sheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let card = selectedCard {
+                    TripDetailSheet(card: card) { closeTrip() }
+                } else if showingResults {
+                    resultsHeader
+                    fromToCard
+                    pills
+                    Divider()
+                    resultsBody
+                } else {
+                    Text(greeting).font(.title.bold())
+                    Picker("", selection: $mode) {
+                        Text("Find journey").tag(HomeMode.find)
+                        Text("Departures").tag(HomeMode.departures)
+                    }
+                    .pickerStyle(.segmented)
+                    if mode == .find {
+                        fromToCard
+                        pills
+                        Divider()
+                        findHint
+                    } else {
+                        departuresBody
+                    }
+                }
+            }
+            .padding()
+            .padding(.bottom, 96)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var resultsHeader: some View {
+        HStack {
+            Text("Journeys").font(.headline)
+            Spacer()
+            Button { activeParams = nil; detent = .medium } label: {
+                Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // ── From/To card (display-only; tap opens the search window) ──
+    private var fromToCard: some View {
+        ZStack(alignment: .trailing) {
+            VStack(spacing: 0) {
+                cardRow(.from)
+                Divider().padding(.leading, 16)
+                cardRow(.to)
+            }
+            Button { searchVM.onSwap() } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .background(Color(.tertiarySystemBackground), in: .circle)
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 10)
+        }
+        .background(Color(.tertiarySystemBackground).opacity(0.6), in: .rect(cornerRadius: 14))
+    }
+
+    @ViewBuilder
+    private func cardRow(_ field: SearchViewModel.Field) -> some View {
+        let isFrom = field == .from
+        let useMyLoc = isFrom ? searchVM.fromUseMyLocation : searchVM.toUseMyLocation
+        let text = isFrom ? searchVM.fromText : searchVM.toText
+        Button { openSearch(field) } label: {
+            HStack(spacing: 10) {
+                Text(isFrom ? "From" : "To")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .frame(width: 40, alignment: .leading)
+                if useMyLoc {
+                    Text("My location").foregroundStyle(Theme.accent).fontWeight(.medium)
+                } else if text.isEmpty {
+                    Text(isFrom ? "Starting point" : "Destination").foregroundStyle(.secondary)
+                } else {
+                    Text(text).foregroundStyle(.primary).lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 16).padding(.vertical, 15).padding(.trailing, 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var pills: some View {
+        HStack(spacing: 10) {
+            DeparturePill(time: $searchVM.departTime, arriveBy: $searchVM.arriveBy)
+            FilterPill(modes: $searchVM.enabledModes)
+            Spacer()
+        }
+    }
+
+    private var findHint: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").font(.largeTitle).foregroundStyle(.tertiary)
+            Text("You can search for stops, addresses, areas and more")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 32)
+    }
+
+    // ── Results body ──
+    @ViewBuilder
+    private var resultsBody: some View {
+        switch resultsVM.state {
+        case .loading:
+            ProgressView("Finding routes").frame(maxWidth: .infinity).padding(.vertical, 28)
+        case .error(let msg):
+            sheetMessage("exclamationmark.triangle", "Couldn't plan this trip", msg)
+        case .empty:
+            sheetMessage("tram", "No routes found", "No transit options near that time.")
+        case .loaded:
+            let cards = resultsVM.visibleCards
+            let labels = TripPresentation.computeLabels(cards)
+            SortBar(mode: $resultsVM.sortMode)
+            ForEach(cards) { card in
+                TripCardView(card: card, label: labels[card.id])
+                    .contentShape(.rect)
+                    .onTapGesture { select(card) }
+            }
+        }
+    }
+
+    // ── Departures body (nearby stops) ──
+    @ViewBuilder
+    private var departuresBody: some View {
+        if location.permanentlyDenied {
+            sheetMessage("location.slash", "Location off", "Enable location access to see nearby stops.")
+        } else if location.coordinate == nil && homeVM.stops == nil {
+            ProgressView("Finding stops near you").frame(maxWidth: .infinity).padding(.vertical, 24)
+        } else if let err = homeVM.stopsError, homeVM.stops == nil {
+            sheetMessage("exclamationmark.triangle", "Couldn't load stops", err)
+        } else if let stops = homeVM.stops {
+            if stops.isEmpty {
+                sheetMessage("bus", "No stops nearby", "Nothing within \(AppConfig.nearbyRadiusMeters)m.")
+            } else {
+                let _ = homeVM.clockTick
+                ForEach(stops) { stop in
+                    NearbyStopCard(
+                        stop: NearbyStopVM(id: stop.stopId, name: stop.stopName, code: stop.stopCode),
+                        expanded: homeVM.expandedStopId == stop.stopId,
+                        groups: homeVM.groups(for: stop.stopId),
+                        depState: homeVM.departures[stop.stopId],
+                        onTap: { homeVM.toggle(stop.stopId) }
+                    )
+                }
+            }
+        } else {
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
+        }
+    }
+
+    private func sheetMessage(_ icon: String, _ title: String, _ subtitle: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon).font(.title2).foregroundStyle(.secondary)
+            Text(title).font(.headline)
+            Text(subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 24)
+    }
+
+    // ── Actions ──
+    private func openSearch(_ field: SearchViewModel.Field) {
+        searchVM.activeField = field
+        searchSheetOpen = true
+    }
+
+    private func select(_ card: TripCard) {
+        selectedCard = card
+        detent = .small          // drop down for the map overview
+        fitRoute(card)
+    }
+
+    private func closeTrip() {
+        selectedCard = nil
+        detent = .large
+        if let p = activeParams { fitTrip(p) }
+    }
+
+    // ── Helpers ──
+    private var greeting: String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<12: return "Good morning"
+        case 12..<18: return "Good afternoon"
+        default: return "Good evening"
+        }
+    }
+
+    private func syncMyLoc() {
+        searchVM.myLoc = location.coordinate.map { ($0.latitude, $0.longitude) }
+    }
+
+    private func fitTrip(_ p: ResultsParams) {
+        fitRegion([.init(latitude: p.fromLat, longitude: p.fromLon),
+                   .init(latitude: p.toLat, longitude: p.toLon)])
+    }
+
+    private func fitRoute(_ card: TripCard) {
+        let coords = card.representative.legs.flatMap { legCoordinates($0) }
+        fitRegion(coords)
+    }
+
+    private func fitRegion(_ coords: [CLLocationCoordinate2D]) {
+        guard !coords.isEmpty else { return }
+        let lats = coords.map(\.latitude), lons = coords.map(\.longitude)
+        let center = CLLocationCoordinate2D(
+            latitude: (lats.min()! + lats.max()!) / 2, longitude: (lons.min()! + lons.max()!) / 2)
+        let span = MKCoordinateSpan(
+            latitudeDelta: (lats.max()! - lats.min()!) * 1.6 + 0.02,
+            longitudeDelta: (lons.max()! - lons.min()!) * 1.6 + 0.02)
+        withAnimation { camera = .region(MKCoordinateRegion(center: center, span: span)) }
+    }
+
+    private func seedDebug() {
+        let env = ProcessInfo.processInfo.environment["NATIV_DEBUG_RESULTS"]
+        if env == "search" {
+            mode = .find
+            searchVM.activeField = .to
+            searchSheetOpen = true
+            return
+        }
+        if activeParams == nil, let od = env, od != "search" {
+            mode = .find
+            let p = ResultsParams.debug(od)
+            searchVM.fromUseMyLocation = false
+            searchVM.fromText = p.fromLabel
+            searchVM.fromCoords = .init(lat: p.fromLat, lon: p.fromLon, label: p.fromLabel)
+            searchVM.toUseMyLocation = false
+            searchVM.toText = p.toLabel
+            searchVM.toCoords = .init(lat: p.toLat, lon: p.toLon, label: p.toLabel)
+            activeParams = p
+            detent = .large
+            fitTrip(p)
+            Task {
+                await resultsVM.load(p)
+                if let sel = ProcessInfo.processInfo.environment["NATIV_DEBUG_SELECT"],
+                   let first = resultsVM.visibleCards.first {
+                    select(first)
+                    if sel == "trip" { detent = .large }   // show the timeline
+                }
+            }
+        }
+    }
+}
+
+/// Small map marker for a transit stop.
+struct StopPin: View {
+    var body: some View {
+        Image(systemName: "bus.fill")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.white)
+            .padding(6)
+            .background(Theme.accent, in: .circle)
+            .overlay(Circle().stroke(.white, lineWidth: 1.5))
+            .shadow(radius: 2)
+    }
+}
+
+/// Apple Maps autocomplete row.
+struct SuggestionRow: View {
+    let completion: MKLocalSearchCompletion
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "mappin").foregroundStyle(.secondary).frame(width: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(completion.title).lineLimit(1)
+                if !completion.subtitle.isEmpty {
+                    Text(completion.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+    }
+}

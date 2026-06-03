@@ -1,0 +1,114 @@
+import Foundation
+
+public enum APIError: Error, Sendable, CustomStringConvertible {
+    case badURL
+    case http(status: Int, path: String)
+    case decoding(String)
+    case transport(String)
+    public var description: String {
+        switch self {
+        case .badURL: return "bad URL"
+        case let .http(s, p): return "HTTP \(s) for \(p)"
+        case let .decoding(m): return "decoding: \(m)"
+        case let .transport(m): return "transport: \(m)"
+        }
+    }
+}
+
+/// Async client for the Nativ server. Consumes the unchanged API; mirrors the
+/// RN `lib/api.ts` (10s timeout, planV2 = /plan/otp2 with /plan?pipeline=v2
+/// fallback). Cancellation is structured (URLSession throws on task cancel);
+/// planV2 never falls back on cancellation, only on a real failure.
+public struct APIClient: Sendable {
+    public let baseURL: URL
+    private let session: URLSession
+
+    public init(baseURL: URL, timeout: TimeInterval = 10) {
+        self.baseURL = baseURL
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.waitsForConnectivity = false
+        self.session = URLSession(configuration: cfg)
+    }
+
+    private static let decoder = JSONDecoder()
+
+    private func makeURL(_ path: String, _ query: [URLQueryItem]) throws -> URL {
+        guard var comps = URLComponents(
+            url: baseURL.appending(path: path), resolvingAgainstBaseURL: false
+        ) else { throw APIError.badURL }
+        if !query.isEmpty { comps.queryItems = query }
+        guard let url = comps.url else { throw APIError.badURL }
+        return url
+    }
+
+    private func send<T: Decodable>(_ req: URLRequest, _ type: T.Type, path: String) async throws -> T {
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await session.data(for: req)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let e as URLError where e.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            throw APIError.transport(error.localizedDescription)
+        }
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw APIError.http(status: http.statusCode, path: path)
+        }
+        do { return try Self.decoder.decode(T.self, from: data) }
+        catch { throw APIError.decoding("\(path): \(error)") }
+    }
+
+    private func get<T: Decodable>(_ path: String, _ query: [URLQueryItem] = [], as type: T.Type) async throws -> T {
+        var req = URLRequest(url: try makeURL(path, query))
+        req.httpMethod = "GET"
+        return try await send(req, type, path: path)
+    }
+
+    private func post<T: Decodable>(_ path: String, _ query: [URLQueryItem] = [], body: some Encodable, as type: T.Type) async throws -> T {
+        var req = URLRequest(url: try makeURL(path, query))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(body)
+        return try await send(req, type, path: path)
+    }
+
+    // ── Endpoints ──
+    public func nearbyStops(lat: Double, lon: Double, radius: Int) async throws -> [NearbyStop] {
+        try await get("/stops", [
+            .init(name: "lat", value: String(lat)),
+            .init(name: "lon", value: String(lon)),
+            .init(name: "radius", value: String(radius)),
+        ], as: NearbyStopsResponse.self).stops
+    }
+
+    public func upcoming(stopId: String, minutes: Int = 60, limit: Int = 50) async throws -> [UpcomingDeparture] {
+        let encoded = stopId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? stopId
+        return try await get("/stops/\(encoded)/upcoming", [
+            .init(name: "minutes", value: String(minutes)),
+            .init(name: "limit", value: String(limit)),
+        ], as: UpcomingResponse.self).departures
+    }
+
+    public func geocode(text: String, bias: (lat: Double, lon: Double)? = nil) async throws -> [GeocodeResult] {
+        var q: [URLQueryItem] = [.init(name: "text", value: text)]
+        if let b = bias {
+            q.append(.init(name: "lat", value: String(b.lat)))
+            q.append(.init(name: "lon", value: String(b.lon)))
+        }
+        return try await get("/geocode", q, as: GeocodeResponse.self).results
+    }
+
+    /// OTP2 primary, MOTIS v2 fallback (never on cancellation).
+    public func planV2(_ request: PlanRequest) async throws -> PlanV2Response {
+        do {
+            return try await post("/plan/otp2", body: request, as: PlanV2Response.self)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return try await post("/plan", [.init(name: "pipeline", value: "v2")], body: request, as: PlanV2Response.self)
+        }
+    }
+}

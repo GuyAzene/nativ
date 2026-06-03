@@ -1,0 +1,46 @@
+name: Nativ
+options:
+  bundleIdPrefix: co.azene
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+  groupSortPosition: top
+
+packages:
+  NativCore:
+    path: NativCore
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.0.1"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  Nativ:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - Nativ
+    dependencies:
+      - package: NativCore
+        product: NativCore
+    info:
+      path: Nativ/Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSLocationWhenInUseUsageDescription: "Nativ uses your location to find nearby stops and plan trips."
+        # Allow plain-HTTP only to local hosts (dev stack at http://localhost:3000).
+        # Production uses https://nativ.azene.co; this exception does not weaken it.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: co.azene.nativ
+        PRODUCT_NAME: Nativ
+        TARGETED_DEVICE_FAMILY: "1"   # iPhone only
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        ENABLE_USER_SCRIPT_SANDBOXING: YES

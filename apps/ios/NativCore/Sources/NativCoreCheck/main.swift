@@ -1,0 +1,161 @@
+import Foundation
+import NativCore
+
+// Minimal assert harness so NativCore's pure logic can be verified with the
+// command-line toolchain (no XCTest/Testing). Mirrors the Swift Testing suites
+// under Tests/ (which run in Xcode). `swift run NativCoreCheck`.
+
+nonisolated(unsafe) var failures = 0
+func check(_ cond: Bool, _ msg: String) {
+    if cond { print("ok    \(msg)") } else { print("FAIL  \(msg)"); failures += 1 }
+}
+
+// ── JerusalemTime ──
+check(JerusalemTime.formatDuration(30) == "<1 min", "formatDuration 30s")
+check(JerusalemTime.formatDuration(45 * 60) == "45 min", "formatDuration 45m")
+check(JerusalemTime.formatDuration(3600) == "1h", "formatDuration 1h")
+check(JerusalemTime.formatDuration(105 * 60) == "1h 45m", "formatDuration 1h45m")
+check(JerusalemTime.gtfsSeconds("25:30:00") == 25 * 3600 + 30 * 60, "gtfsSeconds 25:30")
+check(JerusalemTime.formatGtfsHms("25:30:00") == "01:30", "formatGtfsHms overflow")
+check(JerusalemTime.formatGtfsHms("08:05:00") == "08:05", "formatGtfsHms normal")
+check(JerusalemTime.formatDelay(0) == "On time", "delay on time")
+check(JerusalemTime.formatDelay(5) == "5 min late", "delay late")
+check(JerusalemTime.formatDelay(-2) == "2 min early", "delay early")
+check(JerusalemTime.formatDelay(200) == nil, "delay stale >180")
+check(JerusalemTime.formatTime("2026-06-04T06:00:00Z") == "09:00", "formatTime Z→IDT")
+check(JerusalemTime.formatTime("2026-06-04T09:04:06.000+03:00") == "09:04", "formatTime frac+offset")
+
+do {
+    var c = DateComponents()
+    c.year = 2026; c.month = 6; c.day = 4; c.hour = 8; c.minute = 0; c.second = 0
+    c.timeZone = JerusalemTime.zone
+    let now = Calendar(identifier: .gregorian).date(from: c)!
+    check(JerusalemTime.minutesUntil("08:10:00", now: now) == 10, "minutesUntil +10")
+    check(JerusalemTime.minutesUntil("07:50:00", now: now) == 0, "minutesUntil clamp 0")
+}
+
+// ── OperatorBrand (WCAG contrast borderlines from the source comments) ──
+check(Operators.brand("16")?.textColor == "#FFFFFF", "Superbus #1A4A8C → white text")
+check(Operators.brand("20")?.textColor == "#0A0A0A", "Carmelit #F7B500 → near-black text")
+check(Operators.brand("3")?.color == "#008C3F", "Egged color")
+check(Operators.brand("3")?.textColor == "#0A0A0A", "Egged green → near-black text (matches RN algo)")
+check(Operators.brand("999") == nil, "unknown agency → nil (grey fallback)")
+check(Operators.brand(nil) == nil, "nil agency → nil")
+
+// ── PlanV2 decoding + scoring (one JSON exercises both) ──
+let planJSON = """
+{"realtime":false,"pipeline":"v2","count":1,
+ "cards":[{"group_key":"g","mode_pattern":"WALK-BUS","representative_idx":0,"score":1425.0,
+   "transit_slots":[{"mode":"BUS","truncated_count":0,
+     "lines":[{"route_short_name":"25","route_ids":["2379"],"headway_seconds":600,
+               "agency_id":"5","route_type":3,"headsign":"תל אביב יפו_אזורי חן","source":"enriched"}]}]}],
+ "itineraries":[{"duration_seconds":1200,"start_time":"2026-06-04T06:00:00Z",
+   "end_time":"2026-06-04T06:20:00Z","transfers":1,"legs":[
+   {"mode":"WALK","from":{"name":"O","lat":1,"lon":2},
+    "to":{"name":"S","lat":3,"lon":4,"stop_id":"13067","parent_station":"13067","stop_code":"43690"},
+    "start_time":"2026-06-04T06:00:00Z","end_time":"2026-06-04T06:05:00Z","duration_seconds":300},
+   {"mode":"BUS","from":{"name":"S","lat":3,"lon":4},"to":{"name":"D","lat":5,"lon":6},
+    "start_time":"2026-06-04T06:05:00Z","end_time":"2026-06-04T06:20:00Z","duration_seconds":900,
+    "route_short_name":"25","agency_id":"5","route_type":3,"headsign":"x",
+    "intermediate_stops":[{"stop_id":"a","stop_name":"A","arrival_time":"06:10:00","departure_time":"06:10:00"}]}
+ ]}]}
+"""
+do {
+    let resp = try JSONDecoder().decode(PlanV2Response.self, from: Data(planJSON.utf8))
+    check(resp.cards.count == 1, "decode: 1 card")
+    check(resp.cards[0].score == 1425.0, "decode: card score")
+    check(resp.cards[0].transitSlots[0].lines[0].isEnriched, "decode: enriched flag")
+    check(resp.cards[0].transitSlots[0].lines[0].routeShortName == "25", "decode: line 25")
+    let it = resp.itineraries[0]
+    check(it.legs.count == 2, "decode: 2 legs")
+    check(it.legs[0].isWalk, "decode: leg0 walk")
+    check(it.legs[1].intermediateStops?.count == 1, "decode: 1 intermediate stop")
+    check(it.legs[1].to.stopCode == nil && it.legs[0].to.stopCode == "43690", "decode: stop_code mapping")
+    // scoring: now == start → initialWait 0; walk 300*1.75=525; bus 900*1.0=900; gap 0; penalty 0 → 1425
+    let now = JerusalemTime.parseISO("2026-06-04T06:00:00Z")!
+    check(ItineraryScoring.score(it, now: now) == 1425.0, "scoreItinerary == 1425")
+} catch {
+    check(false, "PlanV2 decode threw: \(error)")
+}
+
+// ── Headsign ──
+do {
+    let p = Headsign.parse("תל אביב יפו_רכבת מרכז")
+    check(p.city == "תל אביב יפו", "headsign city")
+    check(p.station == "רכבת מרכז", "headsign station")
+}
+check(Headsign.busDestination("חולון_מוזיאון אגד") == "חולון", "busDestination city")
+check(Headsign.clean("foo,bar baz") == "foo", "clean truncates at comma")
+check(Headsign.parse(nil).station == "", "headsign nil → empty")
+
+// ── Geo ──
+check(Geo.haversineMeters(32.0853, 34.7818, 32.0853, 34.7818) == 0, "haversine zero")
+do {
+    // ~0.009° lat ≈ ~1000m
+    let d = Geo.haversineMeters(32.0853, 34.7818, 32.0943, 34.7818)
+    check(abs(d - 1001) < 30, "haversine ~1km (got \(Int(d))m)")
+}
+
+// ── Polyline decode (Google reference example, precision 5) ──
+do {
+    let pts = Polyline.decode("_p~iF~ps|U_ulLnnqC_mqNvxq`@")
+    check(pts.count == 3, "polyline: 3 points (got \(pts.count))")
+    if pts.count == 3 {
+        check(abs(pts[0].lat - 38.5) < 1e-4 && abs(pts[0].lon - (-120.2)) < 1e-4, "polyline pt0 (38.5,-120.2)")
+        check(abs(pts[2].lat - 43.252) < 1e-4 && abs(pts[2].lon - (-126.453)) < 1e-4, "polyline pt2 (43.252,-126.453)")
+    }
+    check(Polyline.decode("").isEmpty, "polyline: empty → []")
+}
+
+// ── APIClient constructs (compile/link check; no network in harness) ──
+check(APIClient(baseURL: URL(string: "https://nativ.azene.co")!).baseURL.absoluteString == "https://nativ.azene.co", "APIClient init")
+
+// ── TripPresentation: adapter + sort + labels (golden, real /plan/otp2) ──
+do {
+    // Fixtures/ sits two dirs up from Sources/NativCoreCheck/main.swift.
+    let fixture = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/plan_otp2.json")
+    let data = try Data(contentsOf: fixture)
+    let resp = try JSONDecoder().decode(PlanV2Response.self, from: data)
+    check(resp.cards.count == 5, "fixture: 5 cards (got \(resp.cards.count))")
+    check(resp.itineraries.count == 12, "fixture: 12 itineraries (got \(resp.itineraries.count))")
+
+    let cards = resp.cards.map { TripPresentation.cardToTripCard($0, itineraries: resp.itineraries) }
+    check(cards.count == 5, "adapter: 5 trip cards")
+
+    // First card: rep idx 1, 2 transit slots (lines 65 + 400), one leg per slot.
+    let c0 = cards[0]
+    let transitSlots = c0.linesByLeg.filter { !$0.isEmpty }
+    check(transitSlots.count == 2, "adapter c0: 2 transit slots (got \(transitSlots.count))")
+    check(c0.linesByLeg.flatMap { $0 }.contains("65"), "adapter c0: line 65 present")
+    check(c0.linesByLeg.flatMap { $0 }.contains("400"), "adapter c0: line 400 present")
+    check(c0.score == 5521.5, "adapter c0: score 5521.5 (got \(c0.score ?? -1))")
+
+    // Each non-walk leg got its slot lines injected as alternateLines.
+    let transitLegs = c0.representative.legs.filter { !$0.isWalk }
+    check(transitLegs.allSatisfy { ($0.alternateLines ?? []).isEmpty == false }, "adapter c0: alternateLines injected on transit legs")
+
+    // linesByLeg index aligns 1:1 with representative legs.
+    check(c0.linesByLeg.count == c0.representative.legs.count, "adapter c0: per-leg arrays aligned to legs")
+    check(c0.lineHeadsignByLeg.count == c0.representative.legs.count, "adapter c0: headsign map aligned")
+
+    // Sort: 'best' orders by ascending score; card[0] should be the min score.
+    let best = TripPresentation.sortByMode(cards, .best)
+    let minScore = cards.compactMap { $0.score }.min()!
+    check(best.first?.score == minScore, "sort best: first = min score")
+    let fastest = TripPresentation.sortByMode(cards, .fastest)
+    check(fastest.first!.representative.durationSeconds <= fastest.last!.representative.durationSeconds, "sort fastest: ascending duration")
+
+    // Labels: recommended exists, ≤ one label per card, all keys are real card ids.
+    let labels = TripPresentation.computeLabels(best)
+    check(labels.values.contains(.recommended), "labels: a RECOMMENDED exists")
+    let ids = Set(best.map(\.id))
+    check(labels.keys.allSatisfy { ids.contains($0) }, "labels: keys map to visible cards")
+    check(labels[best.first!.id] == .recommended, "labels: best-sorted first card is RECOMMENDED")
+} catch {
+    check(false, "TripPresentation golden threw: \(error)")
+}
+
+print(failures == 0 ? "\nALL PASS" : "\n\(failures) FAILURE(S)")
+if failures > 0 { exit(1) }
