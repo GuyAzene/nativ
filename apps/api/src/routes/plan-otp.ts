@@ -553,7 +553,12 @@ app.post("/", async (c) => {
           from_name: "",
           to_name: "",
           lines: [
-            { route_short_name: r.dest_short_name, route_id: r.dest_route_id },
+            {
+              route_short_name: r.dest_short_name,
+              route_id: r.dest_route_id,
+              // real headsign from the reused dest leg (avoids "In service")
+              headsign: tailLegs[0]?.headsign,
+            },
           ],
         },
       ],

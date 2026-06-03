@@ -2,14 +2,21 @@
   "routingDefaults": {
     "numItineraries": 40,
     "searchWindow": "2h",
-    "walk": { "speed": 1.33, "reluctance": 4.0, "boardCost": 120 },
-    "waitReluctance": 1.0,
+    "walk": { "speed": 1.25, "reluctance": 4.0, "boardCost": 120 },
+    "waitReluctance": 0.95,
     "transferSlack": "2m",
-    "boardSlack": "0s",
+    "boardSlackForMode": { "BUS": "30s", "RAIL": "60s", "SUBWAY": "45s" },
+    "alightSlackForMode": { "RAIL": "60s" },
     "transferPenalty": 300,
     "transitReluctanceForMode": { "RAIL": 0.8, "SUBWAY": 0.8, "TRAM": 0.9 },
     "accessEgress": { "maxDuration": "50m" },
     "maxDirectStreetDurationForMode": { "WALK": "2h" },
+    "transferOptimization": {
+      "optimizeTransferWaitTime": true,
+      "minSafeWaitTimeFactor": 5.0,
+      "backTravelWaitTimeFactor": 1.0,
+      "extraStopBoardAlightCostsFactor": 2.5
+    },
     "itineraryFilters": {
       "transitGeneralizedCostLimit": { "costLimitFunction": "600 + 1.4 x", "intervalRelaxFactor": 0.4 },
       "nonTransitGeneralizedCostLimit": "3600 + 2.0 x",
