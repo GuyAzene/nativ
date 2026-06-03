@@ -313,6 +313,26 @@ app.post("/", async (c) => {
   const hwOf = (id?: string) =>
     (id && headwayMap.get(id)) || DEFAULT_HEADWAY;
 
+  // Per-line headway CV (the human-factor reliability term). Measured from the
+  // Open Bus Stride archive / our veh_obs into line_reliability; keyed by the
+  // rider-facing route_short_name for this day-type. Falls back to DEFAULT_CV
+  // (an empty/unbackfilled table => current constant behavior, no regression).
+  const cvMap = new Map<string, number>();
+  try {
+    const rows = (await sql`
+      SELECT route_short_name, headway_cv
+      FROM line_reliability
+      WHERE dow_bucket = ${dow} AND headway_cv IS NOT NULL AND sample_count >= 20
+    `) as Array<{ route_short_name: string; headway_cv: number }>;
+    for (const r of rows) cvMap.set(r.route_short_name, Number(r.headway_cv));
+  } catch (err) {
+    console.error("[plan/otp2] line_reliability lookup failed:", err);
+  }
+  const cvOf = (shortName?: string): number => {
+    const v = shortName ? cvMap.get(shortName) : undefined;
+    return v ?? DEFAULT_CV;
+  };
+
   // Unified gc for an OTP card: headway-based expected wait on the first
   // boarding (so it competes apples-to-apples with bundles), plus in-vehicle,
   // weighted walk, observed transfer waits, and the transfer penalty.
@@ -334,7 +354,7 @@ app.post("/", async (c) => {
     const firstWait = hs.length
       ? combinedWaitSec(
           hs,
-          hs.map(() => DEFAULT_CV),
+          firstLines.map((l) => cvOf(l.route_short_name)),
         )
       : 0;
     // Time relevance: a card whose SOONEST real departure is far beyond what the
@@ -436,7 +456,7 @@ app.post("/", async (c) => {
       route_short_name: r.boarding_lines?.[i] ?? "",
       headwaySec: Number(r.boarding_headways_sec?.[i]) || DEFAULT_HEADWAY,
       rideSec: Number(r.boarding_ride_sec?.[i]) || 0,
-      cv: DEFAULT_CV,
+      cv: cvOf(r.boarding_lines?.[i]),
     }));
     const setR = attractiveSet(cand);
 

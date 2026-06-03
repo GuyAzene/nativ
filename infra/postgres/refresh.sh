@@ -133,6 +133,16 @@ else
   log "WARNING: dest_lines.sql failed (dest-leg line enrichment unavailable)"
 fi
 
+# Per-line reliability (headway CV) table. Schema only here; rows are populated
+# by infra/reliability/stride-cv.ts (Open Bus Stride backfill) and later by our
+# own veh_obs rollup. Empty table is safe — the API falls back to a constant CV.
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < line_reliability.sql > /dev/null 2>&1; then
+  log "line_reliability table ready"
+else
+  log "WARNING: line_reliability.sql failed (reliability CV falls back to constant)"
+fi
+
 # Sanity check: today's date should be within the calendar window
 ACTIVE=$(docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
   "SELECT CURRENT_DATE BETWEEN MIN(start_date) AND MAX(end_date) FROM calendar;")
