@@ -26,12 +26,20 @@ export type OtpLineInfo = {
   route_type?: number;
   agency_id?: string;
   headsign?: string;
+  // "enriched" = added by the Postgres parallel-line pass (a line OTP's Pareto
+  // search pruned on this segment), not returned by OTP itself.
+  source?: "enriched";
 };
 
 export type OtpCardSlot = {
   mode: string;
   from_stop_id?: string;
   to_stop_id?: string;
+  // parent_station of the slot's board / alight stop (COALESCE'd to stop_id
+  // upstream). Needed for Postgres parallel-line enrichment (findEnrichmentLines
+  // keys on the boarding/alighting parent of the segment).
+  from_parent?: string;
+  to_parent?: string;
   from_name: string;
   to_name: string;
   lines: OtpLineInfo[];
@@ -123,6 +131,8 @@ export function aggregateOtp(itineraries: EnrichedItinerary[]): OtpCard[] {
         mode: legRep.mode.toUpperCase(),
         from_stop_id: legRep.from.stop_id,
         to_stop_id: legRep.to.stop_id,
+        from_parent: legRep.from.parent_station ?? legRep.from.stop_id,
+        to_parent: legRep.to.parent_station ?? legRep.to.stop_id,
         from_name: legRep.from.name,
         to_name: legRep.to.name,
         lines: [...seen.values()],

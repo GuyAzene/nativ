@@ -25,6 +25,12 @@ import {
   DEFAULT_CV,
   type SetLine,
 } from "./plan/bundle";
+import {
+  findEnrichmentLines,
+  computeServiceDateInIdt,
+  queryTimeOffsetSeconds,
+  ENRICHMENT_WINDOW_MINUTES_DEFAULT,
+} from "./plan/enrich";
 
 const app = new Hono();
 
@@ -606,6 +612,64 @@ app.post("/", async (c) => {
     .sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9))
     .slice(0, OTP_MAX_CARDS);
 
+  // ── Parallel-line enrichment (destination-side bundle) ───────────────────
+  // OTP/Pareto returns only the FASTEST line per leg and prunes its parallels —
+  // so the return trip shows "347 -> 25" instead of "347 -> 24/25/125/126". For
+  // each shown slot, query Postgres for every line serving that
+  // (boarding_parent -> alighting_parent) segment with service in the next hour
+  // and union the missing ones in (source: "enriched"). Reuses the MOTIS-path
+  // findEnrichmentLines (same pickup/drop-off + in-window service rules).
+  try {
+    const serviceDate = computeServiceDateInIdt(queryIso);
+    const winStart = queryTimeOffsetSeconds(queryDate, serviceDate);
+    const winEnd = winStart + ENRICHMENT_WINDOW_MINUTES_DEFAULT * 60;
+    const pairs = new Map<string, { board: string; alight: string }>();
+    for (const card of cards)
+      for (const slot of card.transit_slots) {
+        if (slot.mode.toUpperCase() !== "BUS") continue;
+        if (!slot.from_parent || !slot.to_parent) continue;
+        pairs.set(`${slot.from_parent}|${slot.to_parent}`, {
+          board: slot.from_parent,
+          alight: slot.to_parent,
+        });
+      }
+    if (pairs.size > 0) {
+      const results = new Map<string, Awaited<ReturnType<typeof findEnrichmentLines>>["candidates"]>();
+      await Promise.all(
+        [...pairs.entries()].map(async ([key, p]) => {
+          try {
+            const r = await findEnrichmentLines(sql, p.board, p.alight, serviceDate, winStart, winEnd);
+            results.set(key, r.candidates);
+          } catch {
+            results.set(key, []);
+          }
+        }),
+      );
+      for (const card of cards)
+        for (const slot of card.transit_slots) {
+          if (!slot.from_parent || !slot.to_parent) continue;
+          const cands = results.get(`${slot.from_parent}|${slot.to_parent}`) ?? [];
+          if (!cands.length) continue;
+          const have = new Set(slot.lines.map((l) => l.route_short_name));
+          const added = new Set<string>();
+          for (const c of cands) {
+            if (have.has(c.route_short_name) || added.has(c.route_short_name)) continue;
+            added.add(c.route_short_name);
+            slot.lines.push({
+              route_short_name: c.route_short_name,
+              route_id: c.route_id,
+              route_type: c.route_type,
+              agency_id: c.agency_id,
+              headsign: c.headsign ?? undefined,
+              source: "enriched",
+            });
+          }
+        }
+    }
+  } catch (err) {
+    console.error("[plan/otp2] parallel-line enrichment failed:", err);
+  }
+
   console.log(
     `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length}`,
   );
@@ -617,13 +681,14 @@ app.post("/", async (c) => {
   // is_bundle/gc/combined_headway_sec are kept as extra fields for debugging;
   // the mobile types ignore unknown keys.
   const allItins = [...candidates, ...bundleItins];
-  const toLineInfo = (l: { route_short_name?: string; route_id?: string; route_type?: number; agency_id?: string; headsign?: string }) => ({
+  const toLineInfo = (l: { route_short_name?: string; route_id?: string; route_type?: number; agency_id?: string; headsign?: string; source?: "enriched" }) => ({
     route_short_name: l.route_short_name ?? "",
     route_ids: l.route_id ? [l.route_id] : [],
     headway_seconds: l.route_id ? headwayMap.get(l.route_id) ?? null : null,
     agency_id: l.agency_id ?? "",
     route_type: l.route_type ?? 3,
     headsign: l.headsign ?? null,
+    ...(l.source ? { source: l.source } : {}),
   });
   const planCards = cards.map((card) => {
     const firstId = card.transit_slots[0]?.lines?.[0]?.route_id;
@@ -633,11 +698,21 @@ app.post("/", async (c) => {
       alighting_parent: "",
       mode_pattern: card.mode_pattern,
       representative_idx: card.representative_idx,
-      transit_slots: card.transit_slots.map((s) => ({
-        mode: s.mode,
-        lines: s.lines.map(toLineInfo),
-        truncated_count: 0,
-      })),
+      transit_slots: card.transit_slots.map((s) => {
+        const lines = s.lines.map(toLineInfo).sort((a, b) => {
+          const na = Number(a.route_short_name);
+          const nb = Number(b.route_short_name);
+          const an = !Number.isNaN(na);
+          const bn = !Number.isNaN(nb);
+          if (an && bn) return na - nb;
+          if (an) return -1;
+          if (bn) return 1;
+          return a.route_short_name.localeCompare(b.route_short_name);
+        });
+        // All lines stay in the array (trip detail shows the full set); the glyph
+        // uses truncated_count to render the first few + "+N more".
+        return { mode: s.mode, lines, truncated_count: Math.max(0, lines.length - 3) };
+      }),
       effective_headway_seconds:
         card.combined_headway_sec ?? (firstId ? headwayMap.get(firstId) ?? null : null),
       displayed_time: "",
