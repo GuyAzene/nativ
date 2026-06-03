@@ -17,7 +17,7 @@ struct TravelView: View {
     @State private var searchVM = SearchViewModel()
     @State private var resultsVM = ResultsViewModel()
 
-    @State private var mode: HomeMode = .departures
+    @State private var mode: HomeMode = .find
     @State private var activeParams: ResultsParams?
     @State private var selectedCard: TripCard?
     @State private var searchSheetOpen = false
@@ -34,13 +34,16 @@ struct TravelView: View {
         location.coordinate.map { "\($0.latitude),\($0.longitude)" }
     }
     private var showingResults: Bool { activeParams != nil && selectedCard == nil && mode == .find }
+    /// Find-journey (the short hint state) has nothing to scroll; everything
+    /// else (departures list, results, trip timeline) does.
+    private var bodyScrolls: Bool { !(selectedCard == nil && !showingResults && mode == .find) }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Map(position: $camera) { mapContent }
                 .mapStyle(.standard(pointsOfInterest: .excludingAll))
                 .ignoresSafeArea()
-            BottomSheet(detent: $detent) { sheet }
+            BottomSheet(detent: $detent, scrolls: bodyScrolls) { sheetHeader } content: { sheetContent }
         }
         .sheet(isPresented: $searchSheetOpen) {
             PlaceSearchSheet(vm: searchVM, isPresented: $searchSheetOpen)
@@ -68,6 +71,9 @@ struct TravelView: View {
             fitTrip(params)
             Task { await resultsVM.load(params) }
         }
+        // Changing depart time / arrive-by while results are up re-runs the plan.
+        .onChange(of: searchVM.departTime) { _, _ in reloadForTimeChange() }
+        .onChange(of: searchVM.arriveBy) { _, _ in reloadForTimeChange() }
         .task(id: homeVM.expandedStopId) {
             guard let id = homeVM.expandedStopId else { return }
             var ticks = 0
@@ -139,40 +145,50 @@ struct TravelView: View {
                 .init(latitude: leg.to.lat, longitude: leg.to.lon)]
     }
 
-    // ── Sheet body ──
+    // ── Sheet: pinned header (drag handle) + scrollable body ──
     @ViewBuilder
-    private var sheet: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if let card = selectedCard {
-                    TripDetailSheet(card: card) { closeTrip() }
-                } else if showingResults {
-                    resultsHeader
+    private var sheetHeader: some View {
+        if selectedCard != nil {
+            EmptyView()
+        } else if showingResults {
+            VStack(alignment: .leading, spacing: 12) {
+                resultsHeader
+                fromToCard
+                pills
+            }
+            .padding(.horizontal).padding(.bottom, 6)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(greeting).font(.title.bold())
+                Picker("", selection: $mode) {
+                    Text("Find journey").tag(HomeMode.find)
+                    Text("Departures").tag(HomeMode.departures)
+                }
+                .pickerStyle(.segmented)
+                if mode == .find {
                     fromToCard
                     pills
-                    Divider()
-                    resultsBody
-                } else {
-                    Text(greeting).font(.title.bold())
-                    Picker("", selection: $mode) {
-                        Text("Find journey").tag(HomeMode.find)
-                        Text("Departures").tag(HomeMode.departures)
-                    }
-                    .pickerStyle(.segmented)
-                    if mode == .find {
-                        fromToCard
-                        pills
-                        Divider()
-                        findHint
-                    } else {
-                        departuresBody
-                    }
                 }
             }
-            .padding()
-            .padding(.bottom, 96)
+            .padding(.horizontal).padding(.bottom, 10)
         }
-        .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
+        Group {
+            if let card = selectedCard {
+                TripDetailSheet(card: card) { closeTrip() }
+            } else if showingResults {
+                resultsBody
+            } else if mode == .find {
+                findHint
+            } else {
+                departuresBody
+            }
+        }
+        .padding(.horizontal)
+        .padding(.bottom, 96)
     }
 
     private var resultsHeader: some View {
@@ -324,6 +340,19 @@ struct TravelView: View {
         selectedCard = nil
         detent = .large
         if let p = activeParams { fitTrip(p) }
+    }
+
+    /// Re-query the plan with the current depart time when results are showing.
+    private func reloadForTimeChange() {
+        guard let p = activeParams else { return }
+        let np = ResultsParams(
+            fromLat: p.fromLat, fromLon: p.fromLon, fromLabel: p.fromLabel,
+            toLat: p.toLat, toLon: p.toLon, toLabel: p.toLabel,
+            timeISO: searchVM.timeISO, arriveBy: searchVM.arriveBy
+        )
+        selectedCard = nil
+        activeParams = np
+        Task { await resultsVM.load(np) }
     }
 
     // ── Helpers ──
