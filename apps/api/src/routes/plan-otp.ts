@@ -101,6 +101,7 @@ function shapeOtp(itineraries: OtpItinerary[]): EnrichedItinerary[] {
       headsign: leg.trip?.tripHeadsign ?? undefined,
       trip_id: stripFeedId(leg.trip?.gtfsId),
       route_id: stripFeedId(leg.route?.gtfsId),
+      geometry: leg.legGeometry?.points ?? undefined,
       // headway is omitted for the OTP path (the MOTIS-side scoring that
       // consumed it is skipped); enrichCardsFromPostgres still adds headway
       // to lines it appends. null is tolerated by aggregate/LineInfo.

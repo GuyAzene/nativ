@@ -85,6 +85,10 @@ export type EnrichedLeg = {
   realtime?: boolean;
   scheduled_start_time?: string;
   scheduled_end_time?: string;
+  // Encoded polyline (precision 5) of the leg's true path: GTFS shape for
+  // transit legs, OSM street route for walk legs. From the routing engine's
+  // legGeometry; drawn on the client map. Absent when the engine omits it.
+  geometry?: string;
 };
 
 export type EnrichedItinerary = {

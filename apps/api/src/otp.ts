@@ -37,6 +37,9 @@ export type OtpLeg = {
   trip?: { gtfsId?: string; tripHeadsign?: string } | null;
   from: { name?: string; lat: number; lon: number; stop?: OtpStop };
   to: { name?: string; lat: number; lon: number; stop?: OtpStop };
+  // Encoded polyline (precision 5) of the leg's true path: GTFS shape for
+  // transit, OSM street route for walk. Drawn on the client map.
+  legGeometry?: { points?: string; length?: number } | null;
 };
 export type OtpItinerary = {
   duration: number; // seconds
@@ -97,6 +100,7 @@ export async function otpPlan(req: OtpPlanRequest): Promise<OtpItinerary[]> {
           trip { gtfsId tripHeadsign }
           from { name lat lon stop { gtfsId } }
           to { name lat lon stop { gtfsId } }
+          legGeometry { points length }
         }
       }
     }
