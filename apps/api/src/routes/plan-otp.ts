@@ -283,34 +283,44 @@ app.post("/", async (c) => {
   const hwOf = (id?: string) =>
     (id && headwayMap.get(id)) || DEFAULT_HEADWAY;
 
-  // Tail cost D for a destination line: headway-based expected wait for that
-  // line + its ride + egress walk, from the fastest OTP itinerary that uses it.
-  // D is shared by every first leg feeding the same tail (it cancels from set
-  // construction; here we add it back for cross-card ranking).
+  // Tail D for a destination line: the EARLIEST REACHABLE OTP itinerary that uses
+  // it (dest-leg start >= query + minLead so the rider can actually make it),
+  // returning that leg's cost (headway-based wait + ride + egress) and position.
+  // Anchoring the synthesized bundle itinerary to the earliest reachable dest leg
+  // (not the cheapest) keeps the bundle's departure realistic, so the
+  // time-relevance gap penalty judges it fairly (a min-cost-but-late tail used to
+  // make a near-term bundle look like it left an hour later).
   type TailInfo = { cost: number; itinIdx: number; legIdx: number };
-  const tailCache = new Map<string, TailInfo>();
-  const tailOf = (destRouteId: string): TailInfo => {
-    const hit = tailCache.get(destRouteId);
-    if (hit != null) return hit;
-    let best: TailInfo = { cost: DEFAULT_TAIL, itinIdx: -1, legIdx: -1 };
-    candidates.forEach((it, itinIdx) => {
+  type TailCand = TailInfo & { startMs: number; feasible: boolean };
+  const bestTail = (destRouteId: string, minLeadSec: number): TailInfo => {
+    const floorMs = queryDate.getTime() + minLeadSec * 1000;
+    let best: TailCand | null = null;
+    for (let itinIdx = 0; itinIdx < candidates.length; itinIdx++) {
+      const it = candidates[itinIdx];
       const di = it.legs.findIndex(
         (l) => !isWalk(l.mode) && l.route_id === destRouteId,
       );
-      if (di < 0) return;
+      if (di < 0) continue;
+      const startMs = new Date(it.legs[di].start_time).getTime();
       let ride = 0;
       let walk = 0;
       for (let i = di; i < it.legs.length; i++) {
         if (isWalk(it.legs[i].mode)) walk += it.legs[i].duration_seconds;
         else ride += it.legs[i].duration_seconds;
       }
-      const d =
+      const cost =
         combinedWaitSec([hwOf(destRouteId)], [DEFAULT_CV]) + ride + W_WALK * walk;
-      if (best.itinIdx < 0 || d < best.cost)
-        best = { cost: d, itinIdx, legIdx: di };
-    });
-    tailCache.set(destRouteId, best);
-    return best;
+      const feasible = startMs >= floorMs;
+      const cand: TailCand = { cost, itinIdx, legIdx: di, startMs, feasible };
+      // Prefer feasible (reachable) tails; among the same feasibility, earliest.
+      if (!best) best = cand;
+      else if (feasible !== best.feasible) {
+        if (feasible) best = cand;
+      } else if (startMs < best.startMs) best = cand;
+    }
+    return best
+      ? { cost: best.cost, itinIdx: best.itinIdx, legIdx: best.legIdx }
+      : { cost: DEFAULT_TAIL, itinIdx: -1, legIdx: -1 };
   };
 
   // Unified gc for an OTP card: headway-based expected wait on the first
@@ -337,8 +347,26 @@ app.post("/", async (c) => {
           hs.map(() => DEFAULT_CV),
         )
       : 0;
+    // Time relevance: a card whose SOONEST real departure is far beyond what the
+    // headway implies (a service gap / not-running-yet) must be penalized — else
+    // a frequent-on-paper line that doesn't run for 2h ranks like it leaves now.
+    const idxs = card.variant_idxs.length
+      ? card.variant_idxs
+      : [card.representative_idx];
+    const soonest = Math.min(
+      ...idxs.map((i) =>
+        candidates[i]?.start_time
+          ? new Date(candidates[i].start_time).getTime()
+          : Infinity,
+      ),
+    );
+    const realWait = Number.isFinite(soonest)
+      ? Math.max(0, (soonest - queryDate.getTime()) / 1000)
+      : firstWait;
+    const gapPenalty = W_WAIT * Math.max(0, realWait - firstWait);
     return (
       firstWait +
+      gapPenalty +
       inVeh +
       W_WALK * walk +
       W_WAIT * otherWait +
@@ -417,8 +445,10 @@ app.post("/", async (c) => {
     if (otpSig.has(sig) || bundleSeen.has(sig)) continue;
     bundleSeen.add(sig);
 
-    const tail = tailOf(r.dest_route_id);
     const xferWalkSec = (r.transfer_walk_m ?? 0) / WALK_SPEED;
+    // Anchor to the earliest dest leg the rider can actually reach (ride to the
+    // transfer + the transfer walk + a 1-min buffer).
+    const tail = bestTail(r.dest_route_id, setR.rideSec + xferWalkSec + 60);
     const F = memberLines.reduce((a, m) => a + 1 / m.headwaySec, 0);
     const combinedHeadway = F > 0 ? 1 / F : null;
 
@@ -472,6 +502,11 @@ app.post("/", async (c) => {
     const legs = [boardLeg, ...tailLegs];
     const startMs = new Date(boardLeg.start_time).getTime();
     const endMs = new Date(legs[legs.length - 1].end_time).getTime();
+    // Time relevance: penalize the gap between the bundle's real soonest
+    // departure and its combined-frequency expected wait (a dest line not
+    // running for ~2h must not rank like it leaves now).
+    const realWaitB = Math.max(0, (startMs - queryDate.getTime()) / 1000);
+    const gapPenaltyB = W_WAIT * Math.max(0, realWaitB - setR.waitSec);
     const repIdx = candidates.length + bundleItins.length;
     bundleItins.push({
       duration_seconds: Math.round((endMs - startMs) / 1000),
@@ -496,7 +531,7 @@ app.post("/", async (c) => {
       // wait + frequency-weighted ride to the transfer) + transfer walk + one
       // transfer + the shared destination-line tail. Same space as otpGc, so a
       // frequent bundle ranks fairly against the single time-fastest line.
-      gc: setR.cost + W_WALK * xferWalkSec + TRANSFER_PENALTY + tail.cost,
+      gc: setR.cost + W_WALK * xferWalkSec + TRANSFER_PENALTY + tail.cost + gapPenaltyB,
       transit_slots: [
         {
           mode: "BUS",
