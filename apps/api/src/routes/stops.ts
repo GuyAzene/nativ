@@ -217,12 +217,16 @@ app.get("/:id/upcoming", async (c) => {
   };
   let realtime = false;
   let siriArrivals: TripArrival[] = [];
+  let stopLat: number | null = null;
+  let stopLon: number | null = null;
   if (SIRI_BRIDGE_URL && departures.length > 0) {
     try {
       const codeRows = await sql`
-        SELECT stop_code FROM stops WHERE stop_id = ${id} LIMIT 1
+        SELECT stop_code, stop_lat, stop_lon FROM stops WHERE stop_id = ${id} LIMIT 1
       `;
       const stopCode = codeRows[0]?.stop_code as string | undefined;
+      stopLat = codeRows[0]?.stop_lat != null ? Number(codeRows[0].stop_lat) : null;
+      stopLon = codeRows[0]?.stop_lon != null ? Number(codeRows[0].stop_lon) : null;
       if (stopCode) {
         const res = await fetch(
           `${SIRI_BRIDGE_URL}/departures?stop_code=${encodeURIComponent(stopCode)}`,
@@ -398,10 +402,31 @@ app.get("/:id/upcoming", async (c) => {
     }
   }
 
+  // Straight-line metres between two lat/lon (good enough at city scale).
+  const metersBetween = (la1: number, lo1: number, la2: number, lo2: number): number => {
+    const R = 6371000, toRad = (d: number) => (d * Math.PI) / 180;
+    const dLat = toRad(la2 - la1), dLon = toRad(lo2 - lo1);
+    const x =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(x));
+  };
+  const NEAR_M = 1500; // a live bus this close is a real arrival, never drop it
+  const BUS_MPS = 5; // ~18 km/h incl. stops, for a coarse near-bus ETA fallback
+
   const extraRows: Array<{ row: Record<string, unknown>; eff: number }> = [];
   orphanCandidates.forEach((a, i) => {
-    const eta = orphanEta.get(i);
-    if (eta == null) return; // couldn't place on the route -> drop, don't invent
+    let eta = orphanEta.get(i);
+    if (eta == null) {
+      // Couldn't snap to the route. Only drop it if the bus is genuinely far
+      // (the "15 km away shown as 3 min" phantom). A live, GPS-bearing bus that
+      // is physically NEAR the stop is a real arrival the rider can see — keep
+      // it with a coarse straight-line ETA rather than throwing it away.
+      if (stopLat == null || stopLon == null) return;
+      const dist = metersBetween(stopLat, stopLon, a.lat!, a.lon!);
+      if (dist > NEAR_M) return; // far -> drop (phantom)
+      eta = nowEpoch + Math.round(dist / BUS_MPS);
+    }
     const tmpl = routeTemplate[a.lineRef]!;
     realtime = true;
     extraRows.push({
