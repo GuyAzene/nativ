@@ -7,11 +7,20 @@ import NativCore
 struct DepartureRow: View {
     let group: DepartureGroup
     /// Tapping the row opens the live-line screen (nil = not tappable, e.g. no
-    /// representative trip). Uses a gesture, not a Button, so a vertical swipe
-    /// still drags the bottom sheet.
+    /// representative trip). nil = not tappable.
     var onSelect: (() -> Void)?
 
     var body: some View {
+        // Button, not onTapGesture: a stray onTapGesture anywhere in the sheet's
+        // view tree breaks the native segmented Picker's first tap (SwiftUI bug).
+        if let onSelect {
+            Button(action: onSelect) { rowContent }.buttonStyle(.plain)
+        } else {
+            rowContent
+        }
+    }
+
+    private var rowContent: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .center, spacing: 10) {
                 LineBadge(routeShortName: group.line, agencyId: group.agencyId, routeType: group.routeType, size: 24)
@@ -46,7 +55,6 @@ struct DepartureRow: View {
         }
         .padding(.vertical, 5)
         .contentShape(.rect)
-        .onTapGesture { onSelect?() }
     }
 
     private func etaText(_ m: Int) -> String { m == 0 ? "Now" : "\(m) min" }

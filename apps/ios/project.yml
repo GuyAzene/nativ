@@ -26,7 +26,13 @@ targets:
     platform: iOS
     deploymentTarget: "26.0"
     sources:
-      - Nativ
+      - path: Nativ
+        excludes:
+          - "AppIcon.icon/**"
+      # The Icon Composer .icon is a bundle; add it as one opaque file, don't
+      # let xcodegen descend into icon.json / Assets and add them individually.
+      - path: Nativ/AppIcon.icon
+        type: file
     dependencies:
       - package: NativCore
         product: NativCore
@@ -45,6 +51,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: co.azene.nativ
         PRODUCT_NAME: Nativ
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon   # Icon Composer AppIcon.icon
         TARGETED_DEVICE_FAMILY: "1"   # iPhone only
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete

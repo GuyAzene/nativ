@@ -24,6 +24,8 @@ struct TravelView: View {
     @State private var searchSheetOpen = false
     @State private var selectedLine: SelectedLine?
     @State private var detent: SheetDetent = .medium
+    // Live Y of the sheet's top edge (window coords), for the map logo inset.
+    @State private var sheetTopY: CGFloat = 100_000
 
     @State private var camera: MapCameraPosition = .region(
         MKCoordinateRegion(
@@ -42,15 +44,17 @@ struct TravelView: View {
             Map(position: $camera) { mapContent }
                 .mapStyle(.standard(pointsOfInterest: .excludingAll))
                 .ignoresSafeArea()
-                // Float the Apple Maps logo / Legal link above the collapsed
-                // panel (Apple requires them visible; the panel covered them).
-                .safeAreaPadding(.bottom, 258)
-            FloatingSheet(detent: $detent) { sheetView }
-            // Recenter on the user, framed into the visible area above the sheet.
-            // Hidden while a trip/route map owns the framing.
-            if selectedCard == nil {
-                recenterButton
-            }
+                // Keep the Apple Maps logo / Legal link just above the sheet's top
+                // edge (mirrors the recenter button on the right), tracking the live
+                // edge so it rides the sheet up and down.
+                .safeAreaPadding(.bottom, mapBottomInset)
+            // The recenter button is hosted by FloatingSheet, pinned just above the
+            // sheet's top edge so it rides the edge with zero lag and fades at full.
+            FloatingSheet(detent: $detent, edgeAccessory: edgeAccessory, topY: $sheetTopY) { sheetView }
+                // Extend the panel container under the floating tab bar to the
+                // physical screen bottom, else the map shows through in the band
+                // between the sheet's bottom edge and the screen bottom.
+                .ignoresSafeArea(.container, edges: .bottom)
         }
         .sheet(isPresented: $searchSheetOpen) {
             PlaceSearchSheet(vm: searchVM, isPresented: $searchSheetOpen)
@@ -88,6 +92,13 @@ struct TravelView: View {
         // Changing depart time / arrive-by while results are up re-runs the plan.
         .onChange(of: searchVM.departTime) { _, _ in reloadForTimeChange() }
         .onChange(of: searchVM.arriveBy) { _, _ in reloadForTimeChange() }
+        // Map follows the checkpoint: as the sheet resizes, re-frame so the user's
+        // location stays at the center of the *visible* map. Then the same point is
+        // under the recenter button at every checkpoint (pressing it changes nothing).
+        .onChange(of: detent) { _, _ in
+            guard selectedCard == nil, activeParams == nil, let c = location.coordinate else { return }
+            withAnimation { camera = .region(regionCentering(on: c)) }
+        }
         // Tick ETAs (and silently refetch the expanded stop) every 15s while on
         // the Departures tab. Recompute is cached, not per-render.
         .task(id: mode) {
@@ -179,10 +190,18 @@ struct TravelView: View {
                     resultsBody
                 } else {
                     Text(greeting).font(.largeTitle.bold())
-                    modeToggle
+                    // Native Liquid Glass segmented control (the best-feeling
+                    // option). Known issue: needs two taps on the very first
+                    // interaction after a cold launch when layered over the Map.
+                    Picker("", selection: $mode) {
+                        Text("Find journey").tag(HomeMode.find)
+                        Text("Departures").tag(HomeMode.departures)
+                    }
+                    .pickerStyle(.segmented)
                     if mode == .find {
+                        // No Departure/Filter pills here — like Ruter, they appear
+                        // only once a destination is chosen (the results view).
                         fromToCard
-                        pills
                         Divider()
                         findHint
                     } else {
@@ -194,49 +213,24 @@ struct TravelView: View {
             .padding(.bottom, 40)
         }
         .scrollIndicators(.hidden)
+        // Always allow the inner scroll to bounce. At the full position the sheet
+        // edge is held firm (see FloatingSheet), so this bounce is what lets the
+        // From/To content rubber-band up a little without the sheet itself moving.
+        .scrollBounceBehavior(.always)
+        // Translucent sheet (the "clear look"): the map shows faintly behind, and
+        // the glass toggle has real content to refract. Fills the rounded surface
+        // (FloatingPanel clips to its corner radius).
+        .background(.regularMaterial)
     }
 
-    // Segmented toggle, button-based. We can't use SwiftUI Picker(.segmented):
-    // its bridged UISegmentedControl swallows the FIRST tap after launch in this
-    // hosted-sheet context (verified — Buttons/taps in the same sheet work on the
-    // first tap, the picker needs two). Buttons + a Liquid Glass selected thumb
-    // give the native look with reliable single-tap switching.
-    private var modeToggle: some View {
-        let modes: [HomeMode] = [.find, .departures]
-        let inset: CGFloat = 3
-        return GeometryReader { geo in
-            let thumbW = (geo.size.width - inset * 2) / 2
-            ZStack(alignment: .topLeading) {
-                // ONE persistent glass thumb whose OFFSET animates across the
-                // segments — a smooth glide like the native segmented control /
-                // tab bar. (matchedGeometryEffect on the glass background only
-                // cross-faded; an animated offset reliably interpolates.)
-                Capsule()
-                    .fill(Color.clear)
-                    .glassEffect(
-                        .regular.tint(.white.opacity(0.18)).interactive(),
-                        in: .capsule)
-                    .frame(width: thumbW, height: geo.size.height - inset * 2)
-                    .offset(x: inset + (mode == .departures ? thumbW : 0), y: inset)
-                    .animation(.spring(response: 0.3, dampingFraction: 0.82), value: mode)
-
-                HStack(spacing: 0) {
-                    ForEach(modes, id: \.self) { m in
-                        Text(m == .find ? "Find journey" : "Departures")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(mode == m ? Color.primary : Color.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .contentShape(.rect)
-                            .onTapGesture { mode = m }
-                    }
-                }
-            }
-            .background(Color(.secondarySystemFill), in: .capsule)
-        }
-        .frame(height: 40)
+    /// The control FloatingSheet pins above the sheet edge. Empty while a route
+    /// owns the map framing (the button has nothing to recenter onto then).
+    private var edgeAccessory: AnyView {
+        selectedCard == nil ? AnyView(recenterButton) : AnyView(EmptyView())
     }
 
-    // Floating recenter control, bottom-trailing, riding just above the sheet.
+    // Floating recenter control. Position + fade are handled by FloatingSheet,
+    // which pins it to the sheet's top edge.
     private var recenterButton: some View {
         Button(action: recenterOnUser) {
             Image(systemName: "location.fill")
@@ -249,9 +243,6 @@ struct TravelView: View {
         }
         .buttonStyle(.plain)
         .disabled(location.coordinate == nil)
-        .padding(.trailing, 16)
-        .padding(.bottom, sheetCoveredHeight + 16)
-        .animation(.snappy, value: detent)
     }
 
     private var resultsHeader: some View {
@@ -449,25 +440,31 @@ struct TravelView: View {
             span: .init(latitudeDelta: latΔ, longitudeDelta: lonΔ))
     }
 
+    /// Active screen height via the window scene. `UIScreen.main` is deprecated
+    /// in iOS 26; read the screen through the connected window scene instead.
+    private var screenHeight: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.screen.bounds.height ?? 844
+    }
+
     /// Fraction of the screen height the sheet covers at the current detent.
+    /// Matches the FloatingPanel anchors (tip = 168pt, half = 0.55).
     private var coveredFraction: Double {
-        let h = max(UIScreen.main.bounds.height, 1)
+        let h = max(screenHeight, 1)
         switch detent {
-        case .small:  return min(0.6, 260 / h)   // tip: header only
-        case .medium: return 0.5                 // half
-        case .large:  return 0.5                 // map mostly hidden; cap the shift
+        case .small:  return min(0.6, 168 / h)   // tip: header only
+        case .medium: return 0.55                // half
+        case .large:  return 0.55                // map mostly hidden; cap the shift
         }
     }
 
-    /// Points of screen height covered by the sheet — positions the recenter
-    /// button just above it.
-    private var sheetCoveredHeight: CGFloat {
-        let h = UIScreen.main.bounds.height
-        switch detent {
-        case .small:  return 260
-        case .medium: return h * 0.5
-        case .large:  return h * 0.5
-        }
+    /// Bottom inset for the map's ornaments (Apple logo / Legal), so they ride just
+    /// above the live sheet edge. Capped so the full position (edge near the top,
+    /// map hidden) doesn't apply an extreme inset that distorts the map layout.
+    private var mapBottomInset: CGFloat {
+        let raw = screenHeight - sheetTopY + 28
+        return min(max(raw, 0), screenHeight * 0.6)
     }
 
     private func fitTrip(_ p: ResultsParams) {

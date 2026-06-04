@@ -38,7 +38,11 @@ struct DeparturePill: View {
         .background(Theme.accent.opacity(0.18), in: .capsule)
         .foregroundStyle(Theme.accent)
         .contentShape(.capsule)
-        .onTapGesture { show = true }   // tap only; a swipe drags the sheet
+        // simultaneousGesture(TapGesture()), NOT onTapGesture: a plain
+        // onTapGesture anywhere in a view tree that contains a segmented Picker
+        // breaks the picker's tap (documented SwiftUI bug). This keeps tap-only
+        // behavior (a swipe still drags the sheet) without poisoning the toggle.
+        .simultaneousGesture(TapGesture().onEnded { show = true })
         .sheet(isPresented: $show) { ChangeTimeSheet(time: $time, arriveBy: $arriveBy) }
     }
 
@@ -64,7 +68,9 @@ struct FilterPill: View {
         .background(Color(.secondarySystemBackground), in: .capsule)
         .foregroundStyle(.primary)
         .contentShape(.capsule)
-        .onTapGesture { show = true }   // tap only; a swipe drags the sheet
+        // See DeparturePill: onTapGesture would break the segmented Picker in
+        // the same view tree; simultaneousGesture(TapGesture()) avoids that.
+        .simultaneousGesture(TapGesture().onEnded { show = true })
         .sheet(isPresented: $show) { FilterSheet(modes: $modes) }
     }
 }

@@ -13,6 +13,10 @@ xcuserdata/
 # xcodegen output (regenerate from project.yml)
 Nativ.xcodeproj/
 
+# xcodebuild -derivedDataPath outputs from CLI builds
+build/
+build-sim/
+
 # Third-party design-inspiration screenshots (not ours to commit)
 design-references/
 
