@@ -23,13 +23,20 @@ services:
       # Injected at launch from Infisical (see Makefile: infisical-run.sh
       # wraps the compose command). Not sourced from any .env file.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # MOTIS now serves only /plan/motis (comparison route); OTP2 is /plan.
       MOTIS_URL: http://motis:8080
-      # OTP2 parallel routing engine (POST /plan/otp2). Reachable by service
-      # name on nativ-network; unset elsewhere falls back to localhost:8082.
+      # OTP2 is THE router (POST /plan). Reachable by service name on
+      # nativ-network; unset elsewhere falls back to localhost:8082.
       OTP2_URL: ${OTP2_URL:-http://otp2:8080}
-      # Optional realtime departures overlay. Set (e.g.
-      # http://siri-bridge:8090) only on a host running the SIRI bridge;
-      # unset elsewhere keeps /stops/:id/upcoming on the static schedule.
+      # Realtime: the API queries MoT SIRI DIRECTLY (live departures + live
+      # vehicle positions), no bridge poller. Injected at launch from the
+      # secret manager the same way POSTGRES_PASSWORD is (see secrets-run.sh /
+      # Makefile). IP-locked + key-gated, so present only on the allowlisted
+      # host; unset elsewhere keeps realtime off (static schedule only).
+      MOT_SIRI_BASE_URL: ${MOT_SIRI_BASE_URL:-}
+      MOT_SIRI_KEY: ${MOT_SIRI_KEY:-}
+      # Transitional: legacy SIRI->GTFS-RT bridge proxy. Only used when the
+      # direct MOT_SIRI_* creds above are NOT set. Safe to leave unset.
       SIRI_BRIDGE_URL: ${SIRI_BRIDGE_URL:-}
     networks:
       - nativ

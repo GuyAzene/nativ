@@ -49,9 +49,11 @@ app.use("*", async (c, next) => {
 
 app.route("/health", healthRoutes);
 app.route("/stops", stopsRoutes);
-// More-specific OTP2 path registered before /plan so it can't be shadowed.
-app.route("/plan/otp2", planOtpRoutes);
-app.route("/plan", planRoutes);
+// OTP2 is THE router. POST /plan is OTP2; MOTIS is demoted to /plan/motis
+// (kept for comparison, no longer the default). The more-specific /plan/motis
+// is registered before /plan so it can't be shadowed by the prefix.
+app.route("/plan/motis", planRoutes);
+app.route("/plan", planOtpRoutes);
 app.route("/geocode", geocodeRoutes);
 app.route("/lines", linesRoutes);
 
@@ -61,5 +63,8 @@ console.log(`API listening on http://localhost:${port}`);
 
 export default {
   port,
+  // Headroom over the in-handler SIRI fetch timeouts (max 8s) so a legitimate
+  // first-fetch of the multi-MB SIRI snapshot isn't cut off at Bun's 10s default.
+  idleTimeout: 30,
   fetch: app.fetch,
 };

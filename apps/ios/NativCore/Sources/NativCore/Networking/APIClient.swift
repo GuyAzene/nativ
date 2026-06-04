@@ -119,14 +119,15 @@ public struct APIClient: Sendable {
         ], as: LineVehiclesResponse.self)
     }
 
-    /// OTP2 primary, MOTIS v2 fallback (never on cancellation).
+    /// OTP2 is the router: POST /plan. MOTIS (/plan/motis) is the fallback,
+    /// used only on a real failure, never on cancellation.
     public func planV2(_ request: PlanRequest) async throws -> PlanV2Response {
         do {
-            return try await post("/plan/otp2", body: request, as: PlanV2Response.self)
+            return try await post("/plan", body: request, as: PlanV2Response.self)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            return try await post("/plan", [.init(name: "pipeline", value: "v2")], body: request, as: PlanV2Response.self)
+            return try await post("/plan/motis", [.init(name: "pipeline", value: "v2")], body: request, as: PlanV2Response.self)
         }
     }
 }

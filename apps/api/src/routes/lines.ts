@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { sql } from "../db";
+import { siriEnabled, getLineVehicles } from "../siri";
 
 // Line-detail endpoints backing the mobile "live line" screen:
 //   GET /lines/path?trip_id=X    -> the line's geographic path (encoded
@@ -116,48 +117,65 @@ app.get("/vehicles", async (c) => {
     return c.json({ error: "invalid_query", issues: parsed.error.issues }, 400);
   }
   const { route_id } = parsed.data;
-
-  // No bridge here (anywhere but the SIRI host) => honest empty result.
-  if (!SIRI_BRIDGE_URL) {
-    return c.json({ realtime: false, route_id, vehicles: [] });
-  }
+  const routeIds = route_id
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   try {
-    const res = await fetch(
-      `${SIRI_BRIDGE_URL}/vehicles?line_ref=${encodeURIComponent(route_id)}`,
-      { signal: AbortSignal.timeout(5000) },
-    );
-    if (!res.ok) {
-      return c.json({ realtime: false, route_id, vehicles: [] });
+    if (siriEnabled()) {
+      // Preferred: filter live vehicles straight out of the SIRI snapshot the
+      // API fetches on demand (cached ~10s, shared across all viewers).
+      const { vehicles, ageSeconds } = await getLineVehicles(routeIds);
+      return c.json({
+        realtime: vehicles.length > 0,
+        route_id,
+        age_seconds: ageSeconds,
+        vehicles: vehicles.map((v) => ({
+          vehicle_ref: v.vehicleRef,
+          lat: v.lat,
+          lon: v.lon,
+          bearing: v.bearing ?? null,
+          origin_departure: v.originDeparture ?? null,
+        })),
+      });
     }
-    const body = (await res.json()) as {
-      vehicles?: Array<{
-        vehicle_ref: string;
-        lat: number;
-        lon: number;
-        bearing?: number;
-        origin_departure?: string;
-        recorded_at_ms?: number;
-      }>;
-      age_seconds?: number | null;
-    };
-    const vehicles = (body.vehicles ?? []).map((v) => ({
-      vehicle_ref: v.vehicle_ref,
-      lat: v.lat,
-      lon: v.lon,
-      bearing: v.bearing ?? null,
-      origin_departure: v.origin_departure ?? null,
-    }));
-    return c.json({
-      realtime: vehicles.length > 0,
-      route_id,
-      age_seconds: body.age_seconds ?? null,
-      vehicles,
-    });
+    if (SIRI_BRIDGE_URL) {
+      // Transitional: external bridge proxy.
+      const res = await fetch(
+        `${SIRI_BRIDGE_URL}/vehicles?line_ref=${encodeURIComponent(route_id)}`,
+        { signal: AbortSignal.timeout(5000) },
+      );
+      if (res.ok) {
+        const body = (await res.json()) as {
+          vehicles?: Array<{
+            vehicle_ref: string;
+            lat: number;
+            lon: number;
+            bearing?: number;
+            origin_departure?: string;
+          }>;
+          age_seconds?: number | null;
+        };
+        const vehicles = (body.vehicles ?? []).map((v) => ({
+          vehicle_ref: v.vehicle_ref,
+          lat: v.lat,
+          lon: v.lon,
+          bearing: v.bearing ?? null,
+          origin_departure: v.origin_departure ?? null,
+        }));
+        return c.json({
+          realtime: vehicles.length > 0,
+          route_id,
+          age_seconds: body.age_seconds ?? null,
+          vehicles,
+        });
+      }
+    }
   } catch {
-    // Bridge unreachable / slow: degrade to empty, never fail the screen.
-    return c.json({ realtime: false, route_id, vehicles: [] });
+    // SIRI/bridge unreachable or slow: degrade to empty, never fail the screen.
   }
+  return c.json({ realtime: false, route_id, vehicles: [] });
 });
 
 export default app;

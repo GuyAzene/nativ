@@ -1,13 +1,14 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { sql } from "../db";
+import { siriEnabled, getStopArrivals, type TripArrival as SiriTripArrival } from "../siri";
 
 const app = new Hono();
 
-// Optional realtime overlay for departures. When set (only where the
-// SIRI->GTFS-RT bridge runs, e.g. http://siri-bridge:8090), the upcoming
-// endpoint asks the bridge for live predicted arrivals at the stop and
-// merges them by trip_id. Unset elsewhere => static schedule only.
+// Realtime overlay for departures. Preferred path: the API queries MoT SIRI
+// directly (siriEnabled() — MOT_SIRI_* present, on the allowlisted host).
+// Transitional fallback: an external SIRI->GTFS-RT bridge at SIRI_BRIDGE_URL.
+// Neither available (e.g. local dev) => static schedule only.
 const SIRI_BRIDGE_URL = process.env.SIRI_BRIDGE_URL;
 
 const stopsNearbyQuery = z.object({
@@ -219,7 +220,7 @@ app.get("/:id/upcoming", async (c) => {
   let siriArrivals: TripArrival[] = [];
   let stopLat: number | null = null;
   let stopLon: number | null = null;
-  if (SIRI_BRIDGE_URL && departures.length > 0) {
+  if ((siriEnabled() || SIRI_BRIDGE_URL) && departures.length > 0) {
     try {
       const codeRows = await sql`
         SELECT stop_code, stop_lat, stop_lon FROM stops WHERE stop_id = ${id} LIMIT 1
@@ -228,13 +229,19 @@ app.get("/:id/upcoming", async (c) => {
       stopLat = codeRows[0]?.stop_lat != null ? Number(codeRows[0].stop_lat) : null;
       stopLon = codeRows[0]?.stop_lon != null ? Number(codeRows[0].stop_lon) : null;
       if (stopCode) {
-        const res = await fetch(
-          `${SIRI_BRIDGE_URL}/departures?stop_code=${encodeURIComponent(stopCode)}`,
-          { signal: AbortSignal.timeout(3000) },
-        );
-        if (res.ok) {
-          const body = (await res.json()) as { arrivals?: TripArrival[] };
-          siriArrivals = body.arrivals ?? [];
+        if (siriEnabled()) {
+          // Direct on-demand SIRI query (cached ~10s, shared across viewers).
+          siriArrivals = (await getStopArrivals(stopCode)) as SiriTripArrival[];
+        } else if (SIRI_BRIDGE_URL) {
+          // Transitional: external bridge proxy.
+          const res = await fetch(
+            `${SIRI_BRIDGE_URL}/departures?stop_code=${encodeURIComponent(stopCode)}`,
+            { signal: AbortSignal.timeout(3000) },
+          );
+          if (res.ok) {
+            const body = (await res.json()) as { arrivals?: TripArrival[] };
+            siriArrivals = body.arrivals ?? [];
+          }
         }
       }
     } catch (err) {
