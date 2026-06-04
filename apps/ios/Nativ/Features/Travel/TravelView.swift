@@ -190,14 +190,14 @@ struct TravelView: View {
                     resultsBody
                 } else {
                     Text(greeting).font(.largeTitle.bold())
-                    // Native Liquid Glass segmented control (the best-feeling
-                    // option). Known issue: needs two taps on the very first
-                    // interaction after a cold launch when layered over the Map.
-                    Picker("", selection: $mode) {
-                        Text("Find journey").tag(HomeMode.find)
-                        Text("Departures").tag(HomeMode.departures)
-                    }
-                    .pickerStyle(.segmented)
+                    // Native segmented control via UIKit bridge, NOT SwiftUI's
+                    // Picker(.segmented): the SwiftUI bridge loses its first tap
+                    // when layered over the Map (see NativeSegmentedControl docs).
+                    NativeSegmentedControl(segments: [
+                        .init(title: "Find journey", value: HomeMode.find),
+                        .init(title: "Departures", value: HomeMode.departures),
+                    ], selection: $mode)
+                    .frame(height: 32)
                     if mode == .find {
                         // No Departure/Filter pills here — like Ruter, they appear
                         // only once a destination is chosen (the results view).
