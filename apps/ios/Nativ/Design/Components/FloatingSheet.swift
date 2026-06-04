@@ -37,6 +37,14 @@ struct FloatingSheet<Content: View>: UIViewControllerRepresentable {
         fpc.isRemovalInteractionEnabled = false
         fpc.contentMode = .static
 
+        // Don't let the panel's pan recognizer eat the first touch to controls
+        // inside the sheet. Without this, a UIControl (e.g. the segmented
+        // Picker) needed TWO taps on first interaction: the panel's pan gesture
+        // cancelled the initial touch while it evaluated for a drag. These let
+        // the touch reach the control on the first tap; dragging still works.
+        fpc.panGestureRecognizer.cancelsTouchesInView = false
+        fpc.panGestureRecognizer.delaysTouchesBegan = false
+
         let appearance = SurfaceAppearance()
         appearance.cornerRadius = 22
         appearance.backgroundColor = UIColor.secondarySystemBackground

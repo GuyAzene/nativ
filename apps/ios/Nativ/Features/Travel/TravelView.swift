@@ -19,7 +19,6 @@ struct TravelView: View {
     @State private var resultsVM = ResultsViewModel()
 
     @State private var mode: HomeMode = .find
-    @Namespace private var modeNS
     @State private var activeParams: ResultsParams?
     @State private var selectedCard: TripCard?
     @State private var searchSheetOpen = false
@@ -180,7 +179,11 @@ struct TravelView: View {
                     resultsBody
                 } else {
                     Text(greeting).font(.largeTitle.bold())
-                    modeToggle
+                    Picker("", selection: $mode) {
+                        Text("Find journey").tag(HomeMode.find)
+                        Text("Departures").tag(HomeMode.departures)
+                    }
+                    .pickerStyle(.segmented)
                     if mode == .find {
                         fromToCard
                         pills
@@ -195,40 +198,6 @@ struct TravelView: View {
             .padding(.bottom, 40)
         }
         .scrollIndicators(.hidden)
-    }
-
-    // Liquid Glass segmented toggle. We avoid SwiftUI Picker(.segmented) (the
-    // bridged UISegmentedControl inside the tracked FloatingPanel scroll view
-    // swallowed the first tap — the "two taps to switch to Departures" bug), but
-    // keep the native iOS 26 glass look: a glass track with a brighter
-    // interactive glass thumb that morphs to the selected segment. onTapGesture
-    // is hit reliably here (same as the From/To rows).
-    private var modeToggle: some View {
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 0) {
-                ForEach([HomeMode.find, HomeMode.departures], id: \.self) { m in
-                    let selected = mode == m
-                    Text(m == .find ? "Find journey" : "Departures")
-                        .font(.subheadline.weight(selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? Color.primary : Color.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background {
-                            if selected {
-                                Color.clear
-                                    .glassEffect(.regular.interactive(), in: .capsule)
-                                    .matchedGeometryEffect(id: "modeThumb", in: modeNS)
-                            }
-                        }
-                        .contentShape(.rect)
-                        .onTapGesture {
-                            if mode != m { withAnimation(.smooth(duration: 0.3)) { mode = m } }
-                        }
-                }
-            }
-            .padding(4)
-            .glassEffect(.regular, in: .capsule)
-        }
     }
 
     // Floating recenter control, bottom-trailing, riding just above the sheet.
