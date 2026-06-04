@@ -101,6 +101,24 @@ public struct APIClient: Sendable {
         return try await get("/geocode", q, as: GeocodeResponse.self).results
     }
 
+    /// A line's path + ordered stops for the line-detail screen, anchored to
+    /// the tapped trip's direction.
+    public func linePath(tripId: String) async throws -> LinePath {
+        try await get("/lines/path", [
+            .init(name: "trip_id", value: tripId),
+        ], as: LinePath.self)
+    }
+
+    /// Live vehicles currently running a line (route_id). One or more
+    /// route_ids (comma-separated) when both directions are wanted. Returns
+    /// an empty list off the SIRI host (realtime:false), never throws on a
+    /// bridge outage.
+    public func lineVehicles(routeIds: [String]) async throws -> LineVehiclesResponse {
+        try await get("/lines/vehicles", [
+            .init(name: "route_id", value: routeIds.joined(separator: ",")),
+        ], as: LineVehiclesResponse.self)
+    }
+
     /// OTP2 primary, MOTIS v2 fallback (never on cancellation).
     public func planV2(_ request: PlanRequest) async throws -> PlanV2Response {
         do {

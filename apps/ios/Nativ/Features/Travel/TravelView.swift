@@ -21,6 +21,7 @@ struct TravelView: View {
     @State private var activeParams: ResultsParams?
     @State private var selectedCard: TripCard?
     @State private var searchSheetOpen = false
+    @State private var selectedLine: SelectedLine?
     @State private var detent: SheetDetent = .medium
 
     @State private var camera: MapCameraPosition = .region(
@@ -47,6 +48,13 @@ struct TravelView: View {
         }
         .sheet(isPresented: $searchSheetOpen) {
             PlaceSearchSheet(vm: searchVM, isPresented: $searchSheetOpen)
+        }
+        .fullScreenCover(item: $selectedLine) { sel in
+            LineDetailView(
+                tripId: sel.tripId, lineShortName: sel.line,
+                agencyId: sel.agencyId, routeType: sel.routeType,
+                onClose: { selectedLine = nil }
+            )
         }
         .onAppear {
             location.requestIfNeeded()
@@ -295,7 +303,13 @@ struct TravelView: View {
                         expanded: homeVM.expandedStopId == stop.stopId,
                         groups: homeVM.groups(for: stop.stopId),
                         depState: homeVM.departures[stop.stopId],
-                        onTap: { homeVM.toggle(stop.stopId) }
+                        onTap: { homeVM.toggle(stop.stopId) },
+                        onSelectLine: { g in
+                            guard let tripId = g.tripId else { return }
+                            selectedLine = SelectedLine(
+                                tripId: tripId, line: g.line,
+                                agencyId: g.agencyId, routeType: g.routeType)
+                        }
                     )
                 }
             }

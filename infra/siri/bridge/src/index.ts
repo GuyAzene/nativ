@@ -9,7 +9,7 @@
 //   bun run src/index.ts --once     # fetch once, print stats, exit (validation)
 
 import GtfsRt from "gtfs-realtime-bindings";
-import { fetchSnapshot, fetchStopDepartures } from "./siri.ts";
+import { fetchSnapshot, fetchStopDepartures, type SiriJourney } from "./siri.ts";
 import { buildFeed, type ConvertStats } from "./convert.ts";
 import { archivePositions } from "./archive.ts";
 
@@ -25,6 +25,21 @@ if (!BASE_URL || !KEY) {
   process.exit(1);
 }
 
+// One live vehicle currently running a line (route_id), from the full-system
+// snapshot. Only journeys that carry a VehicleLocation are vehicles; the rest
+// are schedule-only and never appear here. Served by GET /vehicles?line_ref=X
+// so the client can plot moving buses along a selected line's path.
+interface LineVehicle {
+  vehicle_ref: string;
+  lat: number;
+  lon: number;
+  bearing?: number;
+  /** OriginAimedDepartureTime "HH:MM" — pairs the vehicle to a specific run. */
+  origin_departure?: string;
+  /** Snapshot recording time, epoch ms (== last successful poll). */
+  recorded_at_ms: number;
+}
+
 interface State {
   buffer: Uint8Array;
   stats: ConvertStats | null;
@@ -32,6 +47,8 @@ interface State {
   fetchedAt: number; // epoch ms of last fetch attempt
   lastError: string | null;
   responseTimestamp?: string;
+  // route_id (SIRI LineRef) -> live vehicles on it, rebuilt every poll.
+  vehiclesByLine: Map<string, LineVehicle[]>;
 }
 
 const state: State = {
@@ -40,7 +57,32 @@ const state: State = {
   updatedAt: 0,
   fetchedAt: 0,
   lastError: null,
+  vehiclesByLine: new Map(),
 };
+
+// Index the snapshot's live vehicles by line (route_id). A journey is a live
+// vehicle iff it carries a GPS position; schedule-only journeys are skipped.
+function indexVehiclesByLine(
+  journeys: SiriJourney[],
+  nowMs: number,
+): Map<string, LineVehicle[]> {
+  const map = new Map<string, LineVehicle[]>();
+  for (const j of journeys) {
+    if (!j.lineRef || j.lat == null || j.lon == null || !j.vehicleRef) continue;
+    const arr = map.get(j.lineRef);
+    const v: LineVehicle = {
+      vehicle_ref: j.vehicleRef,
+      lat: j.lat,
+      lon: j.lon,
+      bearing: j.bearing,
+      origin_departure: j.originDeparture,
+      recorded_at_ms: nowMs,
+    };
+    if (arr) arr.push(v);
+    else map.set(j.lineRef, [v]);
+  }
+  return map;
+}
 
 // Per-stop departures cache (GET /departures). Each entry is a fresh
 // StopMonitoring query, cached briefly so repeated views of the same
@@ -140,10 +182,12 @@ async function poll(): Promise<void> {
       snap.journeys,
       Math.floor(Date.now() / 1000),
     );
+    const now = Date.now();
     state.buffer = buffer;
     state.stats = stats;
     state.responseTimestamp = snap.responseTimestamp;
-    state.updatedAt = Date.now();
+    state.vehiclesByLine = indexVehiclesByLine(snap.journeys, now);
+    state.updatedAt = now;
     state.lastError = null;
     // Best-effort: persist this snapshot's vehicle positions for the
     // historical segment-speed model (Stage 2). Never blocks/fails the poll.
@@ -221,6 +265,7 @@ Bun.serve({
         last_error: state.lastError,
         poll_interval_ms: POLL_INTERVAL_MS,
         departures_cache_size: depCache.size,
+        lines_with_vehicles: state.vehiclesByLine.size,
       });
     }
     // Realtime predicted arrivals at a stop, keyed by LINE, via a direct
@@ -244,6 +289,26 @@ Bun.serve({
           { status: 502 },
         );
       }
+    }
+    // Live vehicles currently running one or more lines (route_ids), from the
+    // last full-system snapshot. line_ref may be comma-separated (a display
+    // "line" maps to several directional route_ids). Used by the API's
+    // /lines/vehicles proxy to plot moving buses on the line-detail map.
+    if (url.pathname === "/vehicles") {
+      const lineRef = url.searchParams.get("line_ref");
+      if (!lineRef) {
+        return Response.json({ error: "line_ref required" }, { status: 400 });
+      }
+      const refs = lineRef
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const vehicles = refs.flatMap((r) => state.vehiclesByLine.get(r) ?? []);
+      return Response.json({
+        line_ref: lineRef,
+        age_seconds: state.updatedAt ? ageSec() : null,
+        vehicles,
+      });
     }
     return new Response("not found", { status: 404 });
   },

@@ -9,6 +9,9 @@ struct DepartureGroup: Identifiable {
     let routeType: Int?
     let headsign: String?
     let routeLongName: String?
+    /// A representative trip on this line, anchoring the line-detail screen to
+    /// its direction. The soonest departure's trip.
+    let tripId: String?
     let arrivals: [Arrival]
     struct Arrival: Identifiable {
         let id = UUID()
@@ -109,6 +112,7 @@ final class HomeViewModel {
             return DepartureGroup(
                 line: line, agencyId: m.agencyId, routeType: m.routeType,
                 headsign: m.tripHeadsign, routeLongName: m.routeLongName,
+                tripId: m.tripId,
                 arrivals: arrivalsByLine[line] ?? []
             )
         }

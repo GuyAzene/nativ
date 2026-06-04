@@ -8,6 +8,7 @@ struct NearbyStopCard: View {
     let groups: [DepartureGroup]
     let depState: HomeViewModel.DepState?
     let onTap: () -> Void
+    let onSelectLine: (DepartureGroup) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: expanded ? 10 : 0) {
@@ -48,7 +49,12 @@ struct NearbyStopCard: View {
                     if groups.isEmpty {
                         Text("No upcoming departures").font(.caption).foregroundStyle(.secondary)
                     } else {
-                        ForEach(groups) { DepartureRow(group: $0) }
+                        ForEach(groups) { group in
+                            DepartureRow(
+                                group: group,
+                                onSelect: group.tripId == nil ? nil : { onSelectLine(group) }
+                            )
+                        }
                     }
                 }
             }

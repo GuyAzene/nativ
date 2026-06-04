@@ -6,6 +6,10 @@ import NativCore
 /// subline of the following departures.
 struct DepartureRow: View {
     let group: DepartureGroup
+    /// Tapping the row opens the live-line screen (nil = not tappable, e.g. no
+    /// representative trip). Uses a gesture, not a Button, so a vertical swipe
+    /// still drags the bottom sheet.
+    var onSelect: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -25,6 +29,12 @@ struct DepartureRow: View {
                         if first.live { LiveDot(size: 6) }
                     }
                 }
+
+                if onSelect != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             if let sub = nextSubline {
@@ -35,6 +45,8 @@ struct DepartureRow: View {
             }
         }
         .padding(.vertical, 5)
+        .contentShape(.rect)
+        .onTapGesture { onSelect?() }
     }
 
     private func etaText(_ m: Int) -> String { m == 0 ? "Now" : "\(m) min" }

@@ -5,6 +5,7 @@ import stopsRoutes from "./routes/stops";
 import planRoutes from "./routes/plan";
 import planOtpRoutes from "./routes/plan-otp";
 import geocodeRoutes from "./routes/geocode";
+import linesRoutes from "./routes/lines";
 
 const app = new Hono();
 
@@ -22,7 +23,7 @@ app.use("*", logger());
 // To change what's public, edit PUBLIC_ALLOWLIST below (path prefixes).
 // Documented in infra/cloudflared/README.md.
 const PUBLIC_ALLOWLIST = (
-  process.env.PUBLIC_ROUTE_ALLOWLIST ?? "/health,/stops,/plan,/geocode"
+  process.env.PUBLIC_ROUTE_ALLOWLIST ?? "/health,/stops,/plan,/geocode,/lines"
 )
   .split(",")
   .map((p) => p.trim())
@@ -52,6 +53,7 @@ app.route("/stops", stopsRoutes);
 app.route("/plan/otp2", planOtpRoutes);
 app.route("/plan", planRoutes);
 app.route("/geocode", geocodeRoutes);
+app.route("/lines", linesRoutes);
 
 const port = Number(process.env.PORT ?? 3000);
 

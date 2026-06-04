@@ -193,5 +193,45 @@ do {
     check(false, "TripPresentation golden threw: \(error)")
 }
 
+// ── LinePath: decode + polyline fallback (golden, real /lines/path) ──
+do {
+    let fixture = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/line_path.json")
+    let data = try Data(contentsOf: fixture)
+    let path = try JSONDecoder().decode(LinePath.self, from: data)
+    check(path.routeId == "7", "linePath: route_id 7 (got \(path.routeId))")
+    check(path.routeShortName == "3", "linePath: short_name 3 (got \(path.routeShortName ?? "nil"))")
+    check(path.stops.count == 24, "linePath: 24 stops (got \(path.stops.count))")
+    check(path.stops.first?.stopSequence == 1, "linePath: first stop seq 1")
+    check(path.geometry?.isEmpty == false, "linePath: geometry present")
+    let coords = path.pathCoordinates
+    check(coords.count > 100, "linePath: decoded polyline (\(coords.count) pts)")
+    // First decoded point is at the first stop (precision-5, ~1e-4 tolerance).
+    if let first = coords.first, let s0 = path.stops.first {
+        check(abs(first.lat - s0.stopLat) < 0.001 && abs(first.lon - s0.stopLon) < 0.001,
+              "linePath: polyline starts at stop 1")
+    } else {
+        check(false, "linePath: missing coords/stops")
+    }
+    // Stops are Identifiable by sequence and ordered.
+    check(path.stops.map(\.stopSequence) == Array(1...24), "linePath: stop sequence 1..24 ordered")
+} catch {
+    check(false, "LinePath golden threw: \(error)")
+}
+
+// ── LineVehiclesResponse: decode empty (off-SIRI shape) ──
+do {
+    let json = #"{"realtime":false,"route_id":"7","vehicles":[]}"#
+    let resp = try JSONDecoder().decode(LineVehiclesResponse.self, from: Data(json.utf8))
+    check(resp.realtime == false && resp.vehicles.isEmpty, "lineVehicles: empty decodes")
+    let json2 = #"{"realtime":true,"route_id":"7","age_seconds":12,"vehicles":[{"vehicle_ref":"v1","lat":32.1,"lon":34.8,"bearing":90,"origin_departure":"12:30"}]}"#
+    let resp2 = try JSONDecoder().decode(LineVehiclesResponse.self, from: Data(json2.utf8))
+    check(resp2.vehicles.first?.vehicleRef == "v1" && resp2.vehicles.first?.bearing == 90,
+          "lineVehicles: populated decodes")
+} catch {
+    check(false, "LineVehiclesResponse decode threw: \(error)")
+}
+
 print(failures == 0 ? "\nALL PASS" : "\n\(failures) FAILURE(S)")
 if failures > 0 { exit(1) }
