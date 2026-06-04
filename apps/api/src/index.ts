@@ -6,6 +6,7 @@ import planRoutes from "./routes/plan";
 import planOtpRoutes from "./routes/plan-otp";
 import geocodeRoutes from "./routes/geocode";
 import linesRoutes from "./routes/lines";
+import { startSiriPoller } from "./siri";
 
 const app = new Hono();
 
@@ -58,6 +59,10 @@ app.route("/geocode", geocodeRoutes);
 app.route("/lines", linesRoutes);
 
 const port = Number(process.env.PORT ?? 3000);
+
+// Keep the SIRI vehicle snapshot warm (and archive it) in the background where
+// SIRI is reachable. No-op in on-demand mode (local dev / poller disabled).
+startSiriPoller();
 
 console.log(`API listening on http://localhost:${port}`);
 

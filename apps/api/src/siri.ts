@@ -17,11 +17,17 @@
 // live-vs-scheduled, the LineRef==route_id join, origin-departure trip
 // identity) are normalized here, in one place, exactly as the old bridge did.
 
+import { sql } from "./db";
+
 const BASE_URL = process.env.MOT_SIRI_BASE_URL;
 const KEY = process.env.MOT_SIRI_KEY;
 
 const STOP_TTL_MS = 10_000;     // per-stop board cache
-const SNAPSHOT_TTL_MS = 10_000; // full-system snapshot cache (shared by all lines)
+// Warm-snapshot freshness window. Kept above the background poll interval (15s)
+// so a line view between polls is always served from the warm cache without a
+// redundant on-demand fetch. In on-demand mode (no poller), this is just the
+// snapshot cache TTL.
+const SNAPSHOT_TTL_MS = 20_000;
 // Per-request fetch timeouts. Must stay well under the client's 10s budget and
 // the server idle timeout so a blocked SIRI call (e.g. from a non-allowlisted
 // host) fails fast and degrades to schedule-only instead of hanging.
@@ -178,34 +184,45 @@ async function fetchStopArrivals(stopCode: string): Promise<TripArrival[]> {
 }
 
 // ── System snapshot -> per-line vehicles (line-detail map source) ──
+//
+// One full-system snapshot serves every line view AND feeds the historic
+// archive. A single background poller (startSiriPoller) keeps it warm, so a
+// line view is served instantly from memory and is never staler than the poll
+// interval. Without the poller (local dev), getLineVehicles fetches on demand
+// with the same cache/failure semantics. This is the consolidation that
+// retired the separate SIRI->GTFS-RT bridge: the API owns SIRI end to end —
+// serve, snap-to-ETA (Postgres rt_board_eta), and archive.
 
-interface SnapshotVehicle {
+interface SnapshotJourney {
+  recordedAt?: string;
   lineRef?: string;
+  datedRef?: string;          // FramedVehicleJourneyRef ("0" => unscheduled/ghost)
+  originDeparture?: string;
   vehicleRef?: string;
   lat?: number;
   lon?: number;
   bearing?: number;
-  originDeparture?: string;
+  velocityKmh?: number;
 }
 
 let snapAt = 0;
-let snapVehicles: SnapshotVehicle[] = [];
-let snapInflight: Promise<SnapshotVehicle[]> | null = null;
+let snapJourneys: SnapshotJourney[] = [];
+let snapInflight: Promise<SnapshotJourney[]> | null = null;
 
-async function getSnapshotVehicles(): Promise<SnapshotVehicle[]> {
-  if (Date.now() - snapAt < SNAPSHOT_TTL_MS) return snapVehicles;
+// Fetch (or coalesce onto an in-flight fetch), update the warm cache, and
+// archive — failures cache empty so a blocked endpoint can't hang callers.
+async function refreshSnapshot(): Promise<SnapshotJourney[]> {
   if (snapInflight) return snapInflight;
   snapInflight = (async () => {
     try {
-      const v = await fetchSnapshotVehicles();
-      snapVehicles = v;
+      const j = await fetchSnapshotJourneys();
+      snapJourneys = j;
       snapAt = Date.now();
-      return v;
+      void archivePositions(j); // best-effort, never blocks serving
+      return j;
     } catch (err) {
-      // Cache empty on failure so a blocked SIRI endpoint doesn't hang every
-      // line-view request for the TTL window.
       console.error("[siri] snapshot fetch failed:", err instanceof Error ? err.message : err);
-      snapVehicles = [];
+      snapJourneys = [];
       snapAt = Date.now();
       return [];
     } finally {
@@ -215,7 +232,12 @@ async function getSnapshotVehicles(): Promise<SnapshotVehicle[]> {
   return snapInflight;
 }
 
-async function fetchSnapshotVehicles(): Promise<SnapshotVehicle[]> {
+async function getSnapshotJourneys(): Promise<SnapshotJourney[]> {
+  if (Date.now() - snapAt < SNAPSHOT_TTL_MS) return snapJourneys; // warm
+  return refreshSnapshot();
+}
+
+async function fetchSnapshotJourneys(): Promise<SnapshotJourney[]> {
   const url =
     `${base()}/2.8/json?Key=${KEY}` +
     `&MonitoringRef=AllActiveTripsFilter&StopVisitDetailLevel=calls`;
@@ -225,20 +247,24 @@ async function fetchSnapshotVehicles(): Promise<SnapshotVehicle[]> {
   }
   const data: any = await res.json();
   const sd = data?.Siri?.ServiceDelivery;
-  const out: SnapshotVehicle[] = [];
+  const out: SnapshotJourney[] = [];
   for (const del of toArray<any>(sd?.StopMonitoringDelivery)) {
     for (const visit of toArray<any>(del?.MonitoredStopVisit)) {
       const j = visit?.MonitoredVehicleJourney;
       if (!j) continue;
+      const fvjr = j.FramedVehicleJourneyRef ?? {};
       const oadt: string | undefined = j.OriginAimedDepartureTime;
       out.push({
+        recordedAt: visit.RecordedAtTime,
         lineRef: j.LineRef,
+        datedRef: fvjr.DatedVehicleJourneyRef,
+        originDeparture:
+          oadt && oadt.length >= 16 ? oadt.slice(11, 16) : undefined,
         vehicleRef: j.VehicleRef,
         lat: num(j.VehicleLocation?.Latitude),
         lon: num(j.VehicleLocation?.Longitude),
         bearing: num(j.Bearing),
-        originDeparture:
-          oadt && oadt.length >= 16 ? oadt.slice(11, 16) : undefined,
+        velocityKmh: num(j.Velocity),
       });
     }
   }
@@ -250,7 +276,7 @@ export async function getLineVehicles(
 ): Promise<{ vehicles: LineVehicle[]; ageSeconds: number | null }> {
   if (!siriEnabled()) return { vehicles: [], ageSeconds: null };
   const wanted = new Set(routeIds);
-  const all = await getSnapshotVehicles();
+  const all = await getSnapshotJourneys();
   const vehicles: LineVehicle[] = [];
   for (const v of all) {
     if (!v.lineRef || !wanted.has(v.lineRef)) continue;
@@ -265,4 +291,74 @@ export async function getLineVehicles(
   }
   const ageSeconds = snapAt ? Math.round((Date.now() - snapAt) / 1000) : null;
   return { vehicles, ageSeconds };
+}
+
+// ── Background poller: keep the snapshot warm + archive every cycle ──
+// Enabled only where SIRI is reachable AND SIRI_POLL_INTERVAL_MS > 0 (prod).
+// Off => getLineVehicles fetches on demand instead. The MoT snapshot
+// regenerates ~30s, so a 15s poll always holds the freshest available data and
+// hands it to a line view with zero fetch latency.
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+export function startSiriPoller(): void {
+  if (pollTimer) return;
+  const interval = Number(process.env.SIRI_POLL_INTERVAL_MS ?? 0);
+  if (!siriEnabled() || !Number.isFinite(interval) || interval <= 0) {
+    console.log("[siri] background poller disabled (on-demand mode)");
+    return;
+  }
+  console.log(`[siri] background snapshot poller every ${interval}ms (archive=${process.env.ARCHIVE_POSITIONS === "true"})`);
+  void refreshSnapshot(); // prime immediately
+  pollTimer = setInterval(() => void refreshSnapshot(), interval);
+}
+
+// ── Position archive (historic ETA model) ──
+// One row per live, real-trip vehicle per snapshot into veh_obs. Raw lat/lon;
+// snapping to shape segments happens in the nightly seg_runtime rollup. Feeds
+// the per-segment travel-time model behind rt_board_eta so position-based ETAs
+// improve with observed history. ENTIRELY best-effort; gated by
+// ARCHIVE_POSITIONS=true. Uses the API's existing Postgres client.
+const ARCHIVE = process.env.ARCHIVE_POSITIONS === "true";
+let lastPartitionDay = "";
+
+async function ensurePartition(): Promise<void> {
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jerusalem" });
+  if (day === lastPartitionDay) return;
+  await sql`SELECT veh_obs_ensure_partition(${day}::date)`;
+  await sql`SELECT veh_obs_ensure_partition((${day}::date + 1))`;
+  lastPartitionDay = day;
+}
+
+async function archivePositions(journeys: SnapshotJourney[]): Promise<void> {
+  if (!ARCHIVE) return;
+  try {
+    await ensurePartition();
+    const rows = journeys
+      .filter(
+        (j) =>
+          j.lat != null &&
+          j.lon != null &&
+          j.vehicleRef != null &&
+          j.recordedAt != null &&
+          j.datedRef !== "0",
+      )
+      .map((j) => ({
+        ts: j.recordedAt!,
+        vehicle_ref: j.vehicleRef!,
+        line_ref: j.lineRef ?? null,
+        dated_ref: j.datedRef ?? null,
+        origin_dep: j.originDeparture ?? null,
+        lat: j.lat!,
+        lon: j.lon!,
+        bearing: j.bearing ?? null,
+        velocity_kmh: j.velocityKmh ?? null,
+      }));
+    if (rows.length === 0) return;
+    await sql`
+      INSERT INTO veh_obs ${sql(rows)}
+      ON CONFLICT (ts, vehicle_ref) DO NOTHING
+    `;
+  } catch (err) {
+    console.error("[siri] archive write failed (non-fatal):", err instanceof Error ? err.message : err);
+  }
 }

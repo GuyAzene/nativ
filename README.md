@@ -1,76 +1,100 @@
 # Nativ
 
 A faster, ad-free public-transport app for Israel, built on the Ministry of
-Transport's national GTFS feed. Cleaner UI, better routing, and (in progress)
-live arrivals.
+Transport's national GTFS feed. Cleaner UI, better routing, live arrivals.
 
-> **Status: early but substantial.** The data, routing engine, and API are
-> working end to end; the mobile app is the next phase. This is an active
-> solo-developer project, shared publicly as a working reference. See
-> [Project status](#project-status).
+> **Status: early but substantial.** The data, routing engine, API, and live
+> realtime layer are working end to end; a native iOS app is in active
+> development. Solo-developer project, shared publicly as a working reference.
+> See [Project status](#project-status).
 
 ---
 
 ## What it does
 
-Nativ turns Israel's open transit data into trip planning:
+Nativ turns Israel's open transit data into trip planning and live arrivals:
 
 - Ingests the **national GTFS feed** (~7.6k routes, ~35k stops, ~12M stop-time
   events) into Postgres + PostGIS, refreshed nightly.
-- Plans trips with **MOTIS** (a C++ routing engine), then runs the raw
-  itineraries through an **OTP2-style result-list curation chain** in the API
-  (boarding-strategy synthesizers, strict-dominance and walk-baseline filters)
-  so the rider sees a small, diverse, useful set of options instead of dozens of
-  near-duplicates.
+- Plans trips with **OpenTripPlanner 2 (OTP2)**, then layers on a deterministic
+  post-engine curation pass in the API (Spiess-Florian common-lines bundling,
+  parallel-line enrichment, boarding-strategy ranking) so the rider sees a
+  small, diverse, useful set of options instead of dozens of near-duplicates.
+- Serves **live arrivals and live vehicle positions** by querying the MoT
+  **SIRI-SM** interface directly from the API, with position-based ETAs (the
+  vehicle's GPS snapped to its route shape) that beat the schedule-bound agency
+  countdown.
 - Merges a **second feed** (the Tel Aviv municipal weekend / Shabbat service)
   into the national one, reconciled on the national station number, so a single
-  search returns both national and weekend departures and lets you transfer
-  between them at shared stops.
-- Has a **realtime layer** (in progress) against the MoT SIRI-SM interface for
-  live vehicle positions and predicted arrivals.
+  search returns both national and weekend departures.
 
 ## Architecture
 
 ```
 nativ/
 ├── apps/
-│   ├── api/        TypeScript API (Bun + Hono + Zod) over Postgres + MOTIS
-│   ├── mobile/     Expo + React Native client (in progress)
+│   ├── api/        TypeScript API (Bun + Hono + Zod) over Postgres + OTP2 + SIRI
+│   ├── ios/        native SwiftUI iOS app (NativCore logic pkg + SwiftUI app)
+│   ├── mobile/     ARCHIVED Expo/React-Native client (superseded by apps/ios)
 │   └── convex/     user data (managed, separate from transit data)
 ├── infra/
 │   ├── postgres/   PostGIS database + GTFS load/refresh pipeline
-│   ├── motis/      MOTIS routing engine setup + nightly index rebuild
+│   ├── otp2/       OpenTripPlanner 2 routing engine (the router)
+│   ├── motis/      MOTIS engine — DEPRECATED, frozen comparison only
 │   ├── api/        API container deploy config
-│   ├── gtfs-enrich/ parent-station / transfer synthesis for MOTIS
-│   └── siri/       MoT SIRI-SM realtime client (optional)
+│   ├── gtfs-enrich/ parent-station / transfer synthesis (used by both engines)
+│   └── siri/       MoT SIRI vendored TLS cert + reference scripts
 └── docs/           architecture notes, history, runbook
 ```
 
-The three backend services (`postgres`, `motis`, `api`) run as Docker containers
-on a shared network and talk by service name. Everything runs on a single
-machine; a separate deploy host is optional.
+The backend services (`postgres`, `otp2`, `api`) run as Docker containers on a
+shared network and talk by service name. Everything runs on a single machine; a
+separate deploy host is optional.
+
+**Routing is OTP2.** `POST /plan` is OTP2. MOTIS is demoted to a frozen,
+comparison-only route (`POST /plan/motis`) and is no longer in the app's path or
+the refresh automation.
+
+**Realtime is direct.** The API queries MoT SIRI itself (no separate bridge
+service): a single background poller keeps a live-vehicle snapshot warm for
+instant line views and archives it for the historic ETA model, and per-stop
+departure boards are fetched on demand. (An earlier SIRI→GTFS-RT bridge has been
+retired; only its vendored TLS cert lives on in `infra/siri/`.)
 
 ### Tech stack
 
 | Layer        | Choice                                                |
 |--------------|-------------------------------------------------------|
 | Database     | PostgreSQL 16 + PostGIS 3.6 (ARM-native custom image) |
-| Routing      | MOTIS                                                  |
-| API          | Bun + Hono + Zod, `bun:sql` (no ORM)                  |
-| Mobile       | Expo + React Native + Google Maps SDK (in progress)   |
+| Routing      | OpenTripPlanner 2 (OTP2)                              |
+| API          | Bun + Hono + Zod, `bun:sql` (no ORM)                 |
+| Realtime     | MoT SIRI-SM 2.8, queried directly by the API         |
+| Mobile       | native SwiftUI, iOS 26, MapKit (in progress)         |
 | User data    | Convex                                                 |
-| Realtime     | MoT SIRI-SM 2.8 (optional)                            |
+
+## API surface
+
+| Endpoint                       | Purpose                                       |
+|--------------------------------|-----------------------------------------------|
+| `GET /health`                  | liveness                                      |
+| `GET /stops`                   | stops near a coordinate (PostGIS)             |
+| `GET /stops/:id/upcoming`      | departures board + live SIRI overlay          |
+| `POST /plan`                   | **OTP2** trip planning + curation             |
+| `POST /plan/motis`             | MOTIS (frozen, comparison only)               |
+| `GET /lines/path?trip_id=`     | a line's shape polyline + ordered stops       |
+| `GET /lines/vehicles?route_id=`| live vehicle positions on a line              |
+| `GET /geocode`                 | place search                                  |
 
 ## Prerequisites
 
 - **Docker** + Docker Compose
 - **Bun** >= 1.2 (only if you run the API outside its container)
-- ~2 GB free disk (GTFS feed, OSM extract, routing index)
+- ~2 GB free disk (GTFS feed, OSM extract, routing graph)
 - macOS or Linux (scripts are BSD/GNU portable; Windows is not targeted)
 
-The national GTFS feed is **public** and downloaded automatically. The optional
-realtime layer needs MoT-issued credentials and an IP allowlist (see
-[Realtime](#realtime-optional)).
+The national GTFS feed is **public** and downloaded automatically. The realtime
+layer needs MoT-issued credentials and an IP allowlist (see
+[Realtime](#realtime)).
 
 ## Quick start (single machine)
 
@@ -84,8 +108,8 @@ cp infra/postgres/.env.example infra/postgres/.env   # set POSTGRES_PASSWORD
 make up                                               # starts Postgres
 ./infra/postgres/refresh.sh                           # downloads + loads the GTFS feed (~3 min)
 
-# 2. Routing engine (downloads an OSM extract, builds the index)
-./infra/motis/setup.sh
+# 2. Routing engine (OTP2 — downloads an OSM extract, builds the graph)
+./infra/otp2/setup.sh
 
 # 3. API
 cp apps/api/.env.example apps/api/.env               # match POSTGRES_PASSWORD
@@ -95,16 +119,17 @@ make api-deploy
 curl -s http://localhost:3000/health
 ```
 
-After this you have a queryable database on `localhost:5432`, a routing engine on
-`localhost:8080`, and the API on `localhost:3000`.
+After this you have a queryable database on `localhost:5432`, the OTP2 router on
+`localhost:8082`, and the API on `localhost:3000`.
 
 Common operations go through the `Makefile`:
 
 ```bash
 make status        # running containers
 make logs          # tail all services
-make db-refresh    # re-pull + reload the GTFS feed (also rebuilds the MOTIS index)
+make db-refresh    # re-pull + reload the GTFS feed (also rebuilds the OTP2 graph)
 make api-deploy    # rebuild + restart the API
+make otp2-setup    # (re)build the OTP2 graph
 make help          # all targets
 ```
 
@@ -114,32 +139,52 @@ make help          # all targets
 # stops near a coordinate
 curl -s "http://localhost:3000/stops?lat=32.0853&lon=34.7818&radius=200"
 
-# plan a trip (Ramat Gan -> southern Tel Aviv)
+# plan a trip (Ramat Gan -> southern Tel Aviv) — OTP2
 curl -s -X POST http://localhost:3000/plan -H 'content-type: application/json' -d '{
   "from": {"lat": 32.142688, "lon": 34.836188},
   "to":   {"lat": 32.014688, "lon": 34.774563}
 }'
 ```
 
+## The iOS app
+
+`apps/ios/` is a native SwiftUI app (iOS 26, MapKit). Pure logic (DTOs, scoring,
+time, headsign parsing, polyline decode) lives in the `NativCore` Swift package
+and is CLI-verifiable with `swift run NativCoreCheck`; the SwiftUI app is built
+with Xcode (`xcodegen generate` from `apps/ios/`, then build the `Nativ` scheme).
+It consumes the same API JSON described above.
+
+`apps/mobile/` is the previous Expo/React-Native client. It is **archived and no
+longer developed** — kept only as a reference while the native app reaches parity.
+
 ## Configuration & secrets
 
-Per-machine config and the one secret (the DB password) live in gitignored
-`.env` files; copy each `.env.example` and fill it in. That's all that's needed.
+Per-machine config and the one base secret (the DB password) live in gitignored
+`.env` files; copy each `.env.example` and fill it in.
 
-If you'd rather not keep the password in `.env`, the stack is
+If you'd rather not keep secrets in `.env`, the stack is
 **secret-manager-agnostic**: `infra/secrets-run.sh` is a no-op pass-through by
 default, and the Makefile routes container startup through it. The reference
-setup wires it to **Infisical** (optional); see
-`infra/.infisical-auth.env.example`. Nothing forces a particular secret manager.
+setup wires it to **Infisical** (optional).
 
-## Realtime (optional)
+## Realtime
 
-`infra/siri/` holds a client for the MoT SIRI-SM 2.8 realtime interface (live
-vehicle positions and predicted arrivals). It requires MoT-issued credentials and
-runs from a host whose static IP MoT has allowlisted. Provide
-`MOT_SIRI_BASE_URL` / `MOT_SIRI_KEY` (via `.env` or a secret manager) and use
-`infra/siri/smoketest.sh` to verify connectivity. This layer is not required to
-run trip planning.
+The API talks to the MoT **SIRI-SM 2.8** interface directly (no separate
+service). It requires MoT-issued credentials and a host whose static IP MoT has
+allowlisted. Provide these to the API's environment (via `.env` or the secret
+manager):
+
+- `MOT_SIRI_BASE_URL`, `MOT_SIRI_KEY` — credentials.
+- `SIRI_POLL_INTERVAL_MS` (default 15000) — background snapshot cadence that
+  keeps live vehicle positions warm; `0` disables it (per-request fetch).
+- `ARCHIVE_POSITIONS` (default true) — archive each snapshot's positions into
+  `veh_obs`, the training data for the historic per-segment travel-time model
+  that sharpens position-based ETAs.
+
+Where the creds are absent (e.g. local dev, or a non-allowlisted host), realtime
+simply stays off and endpoints return the static schedule. The MoT endpoint
+serves an incomplete TLS chain; the API vendors the intermediate cert
+(`apps/api/certs/`, mirrored from `infra/siri/certs/`).
 
 ## Deploying to a separate host (optional)
 
@@ -147,18 +192,19 @@ The same stack runs on a remote host (e.g. an ARM64 cloud VM): push to GitHub,
 `git pull` on the host, and run the same `make` targets. Set
 `API_HOST_BIND=0.0.0.0` in `infra/api/.env` to reach the API over a private
 network. A nightly cron runs `infra/postgres/refresh.sh` to keep the data fresh
-(the MoT feed has a ~10-day validity window).
+(the MoT feed has a ~10-day validity window); the refresh rebuilds the OTP2
+graph against the new feed.
 
 ## Project status
 
-| Phase | Scope                                   | State          |
-|-------|-----------------------------------------|----------------|
-| 1     | Postgres + PostGIS GTFS database        | done           |
-| 2     | MOTIS routing engine                    | done           |
-| 3     | TypeScript API + result curation        | in progress    |
-| -     | TLV weekend feed merge + joint routing  | done           |
-| -     | SIRI-SM realtime layer                  | in progress    |
-| 4     | Expo + React Native mobile app          | next           |
+| Phase | Scope                                       | State          |
+|-------|---------------------------------------------|----------------|
+| 1     | Postgres + PostGIS GTFS database            | done           |
+| 2     | Routing engine (OTP2; MOTIS deprecated)     | done           |
+| 3     | TypeScript API + OTP2 curation              | done           |
+| -     | TLV weekend feed merge + joint routing      | done           |
+| -     | SIRI-SM realtime (direct, live + ETAs)      | done           |
+| 4     | Native SwiftUI iOS app                      | in progress    |
 
 More detail in [`docs/`](docs/): architecture, decision history, and a runbook.
 

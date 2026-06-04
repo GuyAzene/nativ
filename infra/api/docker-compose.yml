@@ -35,8 +35,17 @@ services:
       # host; unset elsewhere keeps realtime off (static schedule only).
       MOT_SIRI_BASE_URL: ${MOT_SIRI_BASE_URL:-}
       MOT_SIRI_KEY: ${MOT_SIRI_KEY:-}
-      # Transitional: legacy SIRI->GTFS-RT bridge proxy. Only used when the
-      # direct MOT_SIRI_* creds above are NOT set. Safe to leave unset.
+      # Background snapshot poller: keeps live vehicle positions warm (instant,
+      # always-fresh line views) and archives them. >0 enables it (prod);
+      # unset/0 = on-demand fetch per request (local dev). MoT regenerates the
+      # snapshot ~30s, so 15s always holds the freshest data.
+      SIRI_POLL_INTERVAL_MS: ${SIRI_POLL_INTERVAL_MS:-15000}
+      # Archive each snapshot's live vehicle positions into veh_obs, the raw
+      # training data for the historic per-segment travel-time model that
+      # sharpens position-based ETAs. Best-effort; "true" to enable (prod).
+      ARCHIVE_POSITIONS: ${ARCHIVE_POSITIONS:-true}
+      # Legacy SIRI->GTFS-RT bridge proxy (the bridge is retired). Only used as
+      # a fallback if the direct MOT_SIRI_* creds are NOT set. Leave unset.
       SIRI_BRIDGE_URL: ${SIRI_BRIDGE_URL:-}
     networks:
       - nativ

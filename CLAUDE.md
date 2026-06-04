@@ -11,28 +11,36 @@ project, still in early infrastructure phase.
 
 ## Current status
 
+> **DIRECTION (2026-06): full OTP2 + native Swift + direct SIRI.** OTP2 is THE
+> router (`POST /plan`). MOTIS is deprecated, frozen, comparison-only
+> (`POST /plan/motis`) and out of the app path + refresh automation. The mobile
+> client is native SwiftUI (`apps/ios`); the Expo app (`apps/mobile`) is
+> archived. Realtime is queried from MoT SIRI **directly by the API** — the old
+> SIRI→GTFS-RT bridge has been RETIRED. Treat MOTIS/Expo as legacy: do not build
+> on them.
+
 **Phase 1 — DONE.** Postgres + PostGIS database with the full GTFS feed (~12M
-stop_times rows) running locally, and optionally on a separate deploy host.
-Nightly cron refreshes the data. All scripts are path-portable across
-macOS and Linux.
+stop_times rows). Nightly cron refreshes the data and rebuilds the OTP2 graph.
+Cross-platform (macOS + Linux).
 
-**Phase 2 — DONE.** MOTIS routing engine running the same way (local, plus an
-optional deploy host).
-Single idempotent setup script brings the engine up from any state. Routing
-queries return real itineraries with realistic walking transfers and Hebrew
-stop names preserved end-to-end. ~60-150ms per query.
+**Phase 2 — DONE (OTP2).** OpenTripPlanner 2 is the routing engine. Idempotent
+`infra/otp2/setup.sh` builds the graph from the current feed. MOTIS
+(`infra/motis`) still builds and serves but is comparison-only and no longer
+rebuilt by the refresh pipeline.
 
-**Phase 3 — IN PROGRESS.** TypeScript API (Bun + Hono + Zod) running locally and
-(optionally) on the deploy host, reachable there over a private network at
-`http://deploy-host:3000`.
-Five endpoints (`/health`, `/stops`, `/stops/:id`, `/stops/:id/upcoming`,
-`POST /plan`) backed by Postgres + MOTIS. `POST /plan` carries an OTP2-shaped
-result-list curation chain (synthesizers + StrictDominanceFilter +
-TransitWorseThanWalkFilter + DirectVsTransferFilter), see Architecture.
-All responses include `realtime: false` for forward-compat with SIRI.
-Steps 1-5 done; Better Auth (Step 6) and Convex (Step 7) remaining.
+**Phase 3 — DONE.** TypeScript API (Bun + Hono + Zod). `POST /plan` is OTP2
+(GraphQL) with a deterministic post-engine curation pass (Spiess-Florian
+common-lines bundling + parallel-line enrichment + ranking); `POST /plan/motis`
+keeps the legacy MOTIS pipeline for comparison. `GET /stops/:id/upcoming` and
+`GET /lines/*` carry the realtime overlay. The API queries MoT SIRI directly
+(live departures + live vehicle positions) and computes position-based ETAs
+(`rt_board_eta`). Better Auth + Convex still to come.
 
-**Phase 4 — Future.** Expo + React Native mobile app with Google Maps SDK.
+**Phase 4 — IN PROGRESS.** Native SwiftUI iOS app (`apps/ios`): a Foundation-only
+`NativCore` SwiftPM package (DTOs, scoring, time, headsign, polyline, API
+client) verified via `swift run NativCoreCheck`, plus the SwiftUI app built in
+Xcode (iOS 26, MapKit). Consumes the same PlanV2 / stops / lines JSON. The Expo
+client is archived.
 
 ## Architecture
 
@@ -40,17 +48,22 @@ Steps 1-5 done; Better Auth (Step 6) and Convex (Step 7) remaining.
 nativ/  (this repo)
 ├── Makefile                 → unified ops shortcuts (status, logs, refresh, ...)
 ├── apps/
-│   └── api/                 → ✅ DONE — Phase 3 TS API (Bun + Hono + Zod)
-├── packages/                → shared TypeScript types (Phase 3+)
+│   ├── api/                 → ✅ TS API (Bun + Hono + Zod): OTP2 + Postgres + direct SIRI
+│   ├── ios/                 → 🚧 native SwiftUI app (NativCore pkg + Xcode app)
+│   └── mobile/              → 🗄️ ARCHIVED Expo/RN client (superseded by apps/ios)
 ├── infra/
-│   ├── postgres/            → ✅ DONE — Phase 1 database
-│   ├── motis/               → ✅ DONE — Phase 2 routing engine
-│   └── api/                 → ✅ DONE — Phase 3 API deploy config
+│   ├── postgres/            → ✅ database + GTFS load/refresh (rebuilds OTP2 graph)
+│   ├── otp2/                → ✅ OpenTripPlanner 2 — THE router
+│   ├── motis/               → 🗄️ DEPRECATED, frozen comparison engine only
+│   ├── siri/                → vendored MoT TLS cert + reference scripts (bridge retired)
+│   └── api/                 → ✅ API deploy config
 └── docs/
 ```
 
-All three services share an external Docker network `nativ-network` so they
-talk by service name (`postgres`, `motis`, `api`) rather than via the host.
+The live services share an external Docker network `nativ-network` and talk by
+service name (`postgres`, `otp2`, `api`). The `motis` container also runs on the
+network but only serves the comparison route. Realtime needs no extra service:
+the API calls MoT SIRI itself.
 
 The stack runs entirely on one machine. A separate deploy host is optional;
 when used, it runs identical software in a different role:
@@ -64,14 +77,14 @@ files directly on the deploy host.
 ## Tech stack (committed)
 
 - **Database**: Postgres 16 + PostGIS 3.6, custom Dockerfile from `postgres:16-bookworm`
-- **Routing**: MOTIS (C++) — Phase 2
+- **Routing**: OpenTripPlanner 2 (OTP2). MOTIS is deprecated/frozen (comparison only)
 - **API runtime**: Bun
 - **API framework**: Hono
+- **Realtime**: MoT SIRI-SM 2.8, queried directly by the API (no bridge)
 - **Workspace tool**: pnpm (workspaces declared in `pnpm-workspace.yaml`)
 - **User data**: Convex (managed cloud, separate from GTFS data)
-- **Mobile**: Expo + React Native
-- **Maps**: Google Maps SDK (mobile SDK is free unlimited; Places API used sparingly with caching)
-- **Auth**: Better Auth
+- **Mobile**: native SwiftUI (iOS 26) + MapKit. Expo/RN (`apps/mobile`) is archived
+- **Maps**: Apple MapKit (native, free) on iOS
 - **Hosting**: Docker on any ARM64 (or x86) host; the reference deploy host is a
   24 GB ARM64 cloud VM
 
@@ -293,34 +306,66 @@ These get added when their consumer arrives.
 ## Refresh pipeline
 
 `infra/postgres/refresh.sh` runs on deploy-host nightly via cron (23:30 Israel
-time). On success it CHAINS into `infra/motis/refresh.sh` so the MOTIS
-routing index is rebuilt against the same GTFS feed in one atomic
-sequence. Manual runs anywhere. Postgres takes ~90s on a laptop and ~3min
-on a small ARM server; MOTIS refresh takes ~30s on a laptop and ~78s on a small ARM server.
+time). It loads the fresh GTFS feed, applies all the SQL sidecars (shapes,
+headway, corridor_bundles, dest_lines, line_reliability, seg_runtime, veh_obs,
+TLV merge), and then CHAINS the **OTP2 graph rebuild** (`infra/otp2/refresh.sh`)
+against the same feed, so routing never serves a stale graph. Manual runs
+anywhere. Postgres ~90s laptop / ~3min small ARM; OTP2 rebuild a few minutes.
 
-Crontab on deploy-host (single entry — chaining moved to refresh.sh
-itself, so there is no longer a separate motis cron):
+MOTIS is **not** rebuilt by the pipeline anymore (it is comparison-only). Refresh
+its index manually with `make motis-refresh` on the rare occasion it's needed.
+
+Crontab on deploy-host:
 ```
 30 23 * * * /path/to/nativ/infra/postgres/refresh.sh >> /path/to/nativ/infra/postgres/refresh-cron.log 2>&1
 ```
 
-Why chained, not two crons: the original 15-minute gap between separate
-crons was a silent-degradation window. If Postgres refreshed but MOTIS
-hadn't yet, MOTIS would emit trip_ids that don't exist in the freshly-
-imported `trips` table; `enrichLegsWithHeadway` would then return null
-for every leg, risk_premium would silently degrade to 0, and the
-ranking would be off without anything alerting. Chaining makes the
-sequence atomic. The API also surfaces `degraded_routing: true` on
-v2 responses when the trips↔MOTIS skew exceeds 50% (sentinel inside
-`enrichLegsWithHeadway`), so any residual skew is observable.
+Why chained, not two crons: a gap between a feed import and the engine rebuild is
+a silent-degradation window (the engine emits trip_ids the fresh `trips` table
+lacks, and headway/risk enrichment quietly degrades). Chaining makes it atomic.
+Without it the engine also starts serving empty itineraries ~10 days out, when
+the GTFS validity window expires in the built graph.
 
-Without the chain, MOTIS would also silently start serving empty
-itineraries ~10 days after the last manual rebuild, when the GTFS
-validity window expired in the static index.
+## Realtime (SIRI, direct from the API)
+
+The API queries MoT **SIRI-SM 2.8 directly** — there is no separate bridge
+service. Two access patterns in `apps/api/src/siri.ts`:
+
+- **Departures board** (`GET /stops/:id/upcoming`): a per-stop `StopMonitoring`
+  query on demand (cheap, complete), cached ~10s. The live overlay joins SIRI
+  arrivals to the static schedule on `(lineRef==route_id, originDeparture)` — the
+  durable trip identity — and replaces the agency ETA with a position-based one
+  for buses (`rt_board_eta`: vehicle GPS snapped to its shape).
+- **Live vehicle map** (`GET /lines/vehicles`): filtered out of the full-system
+  snapshot. A single background poller (`startSiriPoller`, `SIRI_POLL_INTERVAL_MS`,
+  default 15s) keeps that snapshot warm so a line view is served instantly and is
+  never staler than the poll interval. MoT regenerates the snapshot ~30s, so 15s
+  always holds the freshest available data; we can't beat the source's cadence.
+
+**Freshness ceiling is the feed itself.** The win is removing every avoidable
+hop: direct fetch, warm cache, no bridge. When the board says "now," the
+position ETA means the vehicle's GPS is at/just-before the stop.
+
+**Historic accuracy loop.** Each warm-snapshot refresh also archives live
+positions into `veh_obs` (`ARCHIVE_POSITIONS=true`). The nightly `seg_runtime`
+rollup turns that into observed per-segment travel times that sharpen
+`rt_board_eta` over time. This archiving used to live in the bridge; it now lives
+in the API (the bridge is gone), so the historic pipeline keeps feeding even
+though the bridge was retired. Needs the API env to carry `MOT_SIRI_BASE_URL` /
+`MOT_SIRI_KEY` (IP-locked host only) and the PG vars (it already has them).
+The MoT TLS chain is incomplete; the API vendors the intermediate at
+`apps/api/certs/` (`NODE_EXTRA_CA_CERTS`).
 
 ## Things to NOT do
 
-- Don't suggest OTP2 instead of MOTIS. We made that decision deliberately.
+- Don't build new features on MOTIS. OTP2 is THE router (`POST /plan`); MOTIS is
+  frozen, comparison-only (`POST /plan/motis`). New routing/realtime work targets
+  OTP2 + the direct-SIRI API. (This reverses the earlier "MOTIS not OTP2" stance.)
+- Don't build on the Expo app (`apps/mobile`) — it's archived. The client is the
+  native SwiftUI app in `apps/ios`. Keep the PlanV2 / stops / lines JSON stable so
+  the Swift port stays a straight consume.
+- Don't re-introduce the SIRI→GTFS-RT bridge for app data. The API queries SIRI
+  directly (see "Realtime"). The bridge is retired.
 - Don't suggest user-friendly ORMs (Prisma, Drizzle) for Phase 2-3. Hand-written
   SQL is fine at this scale and matches our "no premature abstraction" stance.
 - Don't suggest Nx for the monorepo. We chose pnpm workspaces.
