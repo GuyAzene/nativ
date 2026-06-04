@@ -104,16 +104,6 @@ if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
 else
   log "WARNING: eta_benchmark.sql failed (accuracy benchmark unavailable)"
 fi
-# Corridor-bundle recovery (OTP path): reconstructs frequent parallel-line
-# bundles the router Pareto-prunes (the rider's real daily route). Function
-# only; called per-request by the API.
-if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
-     -f - < corridor_bundles.sql > /dev/null 2>&1; then
-  log "corridor_bundles function ready"
-else
-  log "WARNING: corridor_bundles.sql failed (OTP bundle recovery unavailable)"
-fi
-
 # Real-schedule bundle trip construction (OTP path, research6 Stage 1): builds
 # the actual next journey (real stops/times/headsigns/walk legs) for recovered
 # bundle cards. Function only; called per-request by the API.
@@ -196,6 +186,22 @@ docker exec -i nativ-pg psql -U nativ -d nativ -q \
   -c "REFRESH MATERIALIZED VIEW CONCURRENTLY route_rep_stop;" \
   -c "REFRESH MATERIALIZED VIEW CONCURRENTLY route_headway;" > /dev/null
 log "route_headway refreshed"
+
+# Corridor-bundle recovery (OTP path): reconstructs frequent parallel-line
+# bundles the router Pareto-prunes (the rider's real daily route). Function
+# only; called per-request by the API.
+# MUST run AFTER route_headway is built: corridor_bundles.sql's function body
+# references route_headway, and with check_function_bodies=on (the default)
+# CREATE FUNCTION validates that reference at creation time. schema.sql drops
+# trips/stop_times CASCADE earlier in this script, which cascade-drops the
+# route_headway matview, so creating the function before the matview is rebuilt
+# fails and leaves recover_corridor_bundles absent (silent no-op on /plan).
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < corridor_bundles.sql > /dev/null 2>&1; then
+  log "corridor_bundles function ready"
+else
+  log "WARNING: corridor_bundles.sql failed (OTP bundle recovery unavailable)"
+fi
 
 # Synthesize parent_station + transfers.txt so MOTIS treats clustered
 # bus poles as one logical station (eliminates spurious double-transfer
