@@ -233,38 +233,23 @@ if docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
   fi
 fi
 
-# Chain MOTIS refresh: the routing index must be rebuilt from the same
-# GTFS feed we just imported, otherwise MOTIS emits trip_ids that
-# don't exist in our trips table and enrichLegsWithHeadway silently
-# returns null (every leg's headway becomes null → risk_premium=0 →
-# scoring degrades to "missed-cycle is free"). Failure here is
-# non-fatal to Postgres but routing will be in degraded state until
-# MOTIS is rebuilt; the sync sentinel in plan.ts will surface that
-# via degraded_routing=true on responses.
-MOTIS_REFRESH="${SCRIPT_DIR}/../motis/refresh.sh"
-if [ -x "$MOTIS_REFRESH" ]; then
-  log "Chaining MOTIS refresh..."
-  if "$MOTIS_REFRESH"; then
-    log "MOTIS refresh complete"
-  else
-    log "ERROR: MOTIS refresh failed — routing will run in degraded state"
-    exit 2
-  fi
-else
-  log "WARNING: $MOTIS_REFRESH not executable; skipping chain"
-fi
-
-# Chain OTP2 rebuild — ONLY where OTP2 is actually deployed (a built graph
-# exists). Non-fatal and gated, so hosts not running the OTP2 eval are
-# unaffected and a Postgres/MOTIS refresh is never failed by OTP2. OTP2's
-# refresh briefly stops MOTIS for its build (and always restarts it), so it
-# runs last, after the MOTIS index is already rebuilt.
+# Chain the OTP2 graph rebuild. OTP2 is THE router (POST /plan), so its graph
+# must be rebuilt from the same GTFS feed we just imported — otherwise it keeps
+# serving the previous feed and, once that feed's ~10-day validity expires,
+# returns empty itineraries. Gated on a built graph existing, so hosts without
+# OTP2 are unaffected and the Postgres refresh itself is never failed by OTP2.
+#
+# MOTIS is intentionally NOT rebuilt here anymore: it is a demoted, comparison-
+# only engine (POST /plan/motis), no longer in the app's path. Refresh its
+# index manually with `make motis-refresh` on the rare occasion it's needed.
 OTP2_REFRESH="${SCRIPT_DIR}/../otp2/refresh.sh"
 if [ -x "$OTP2_REFRESH" ] && [ -f "${SCRIPT_DIR}/../otp2/data/graph.obj" ]; then
-  log "Chaining OTP2 rebuild..."
+  log "Chaining OTP2 graph rebuild..."
   if "$OTP2_REFRESH" >> "$LOG" 2>&1; then
     log "OTP2 rebuild complete"
   else
-    log "WARNING: OTP2 rebuild failed (non-fatal; MOTIS unaffected)"
+    log "ERROR: OTP2 rebuild failed — routing serves the previous graph until the next successful refresh"
   fi
+else
+  log "WARNING: OTP2 not deployed here (no graph.obj); skipping engine rebuild"
 fi
