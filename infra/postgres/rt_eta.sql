@@ -308,28 +308,19 @@ BEGIN
     eta_ts := r.eta_ts; source := 'position'; detail := 'no_agency'; RETURN NEXT; RETURN;
   END IF;
 
-  -- Plausibility-gate the agency ETA against physical position.
-  v_agency_secs := EXTRACT(EPOCH FROM (p_agency_eta - p_now));
-  IF v_agency_secs > 5 THEN
-    v_implied_v := (r.s_stop - r.s_veh) / v_agency_secs;   -- m/s the agency implies
-  ELSE
-    v_implied_v := NULL;  -- agency says ~now/past; judge by distance below
+  -- Bus with a usable position ETA: PREFER it. MoT's ExpectedArrivalTime is
+  -- schedule-bound, not position-derived, so it lies as the bus approaches (it
+  -- says "1 min" when the bus is already here, or expires while the bus is
+  -- still en route, which made the row vanish from the board prematurely). The
+  -- GPS-snapped position ETA reflects where the vehicle actually is, so trust it
+  -- whenever we have one. Fall back to the agency time only when the position
+  -- ETA is implausible (a bad snap), bounded to [-2 min, +2 h].
+  IF EXTRACT(EPOCH FROM (r.eta_ts - p_now)) BETWEEN -120 AND 7200 THEN
+    eta_ts := r.eta_ts; source := 'position'; detail := 'position_preferred';
+    RETURN NEXT; RETURN;
   END IF;
 
-  IF v_implied_v IS NOT NULL AND v_implied_v > MAX_SPEED_MS THEN
-    eta_ts := r.eta_ts; source := 'position'; detail := 'agency_too_fast'; RETURN NEXT; RETURN;
-  END IF;
-  -- Agency says arriving (<=60s) but bus is still far (>400m) => stale.
-  IF v_agency_secs <= 60 AND (r.s_stop - r.s_veh) > 400 THEN
-    eta_ts := r.eta_ts; source := 'position'; detail := 'agency_says_now_but_far'; RETURN NEXT; RETURN;
-  END IF;
-  -- Material disagreement => trust position over the (likely stale) agency ETA.
-  IF ABS(EXTRACT(EPOCH FROM (p_agency_eta - r.eta_ts))) > DISAGREE_SEC THEN
-    eta_ts := r.eta_ts; source := 'position'; detail := 'disagreement'; RETURN NEXT; RETURN;
-  END IF;
-
-  -- They agree: keep the operator's ETA.
-  eta_ts := p_agency_eta; source := 'agency'; detail := 'agrees';
+  eta_ts := p_agency_eta; source := 'agency'; detail := 'position_implausible';
   RETURN NEXT;
 END;
 $$;
