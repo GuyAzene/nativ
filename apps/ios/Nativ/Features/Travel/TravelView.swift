@@ -212,7 +212,9 @@ struct TravelView: View {
                     .padding(.vertical, 8)
                     .background {
                         if selected {
-                            Color.clear.glassEffect(.regular.interactive(), in: .capsule)
+                            Color.clear.glassEffect(
+                                .regular.tint(.white.opacity(0.18)).interactive(),
+                                in: .capsule)
                         }
                     }
                     .contentShape(.rect)
@@ -222,7 +224,7 @@ struct TravelView: View {
             }
         }
         .padding(3)
-        .background(Color(.tertiarySystemFill), in: .capsule)
+        .background(Color(.secondarySystemFill), in: .capsule)
     }
 
     // Floating recenter control, bottom-trailing, riding just above the sheet.
