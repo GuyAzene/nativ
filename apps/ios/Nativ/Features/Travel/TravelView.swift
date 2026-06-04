@@ -179,11 +179,7 @@ struct TravelView: View {
                     resultsBody
                 } else {
                     Text(greeting).font(.largeTitle.bold())
-                    Picker("", selection: $mode) {
-                        Text("Find journey").tag(HomeMode.find)
-                        Text("Departures").tag(HomeMode.departures)
-                    }
-                    .pickerStyle(.segmented)
+                    modeToggle
                     if mode == .find {
                         fromToCard
                         pills
@@ -198,6 +194,35 @@ struct TravelView: View {
             .padding(.bottom, 40)
         }
         .scrollIndicators(.hidden)
+    }
+
+    // Segmented toggle, button-based. We can't use SwiftUI Picker(.segmented):
+    // its bridged UISegmentedControl swallows the FIRST tap after launch in this
+    // hosted-sheet context (verified — Buttons/taps in the same sheet work on the
+    // first tap, the picker needs two). Buttons + a Liquid Glass selected thumb
+    // give the native look with reliable single-tap switching.
+    private var modeToggle: some View {
+        HStack(spacing: 0) {
+            ForEach([HomeMode.find, HomeMode.departures], id: \.self) { m in
+                let selected = mode == m
+                Text(m == .find ? "Find journey" : "Departures")
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(Color.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background {
+                        if selected {
+                            Color.clear.glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                    }
+                    .contentShape(.rect)
+                    .onTapGesture {
+                        if mode != m { withAnimation(.snappy(duration: 0.25)) { mode = m } }
+                    }
+            }
+        }
+        .padding(3)
+        .background(Color(.tertiarySystemFill), in: .capsule)
     }
 
     // Floating recenter control, bottom-trailing, riding just above the sheet.
