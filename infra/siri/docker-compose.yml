@@ -24,7 +24,11 @@ services:
       MOT_SIRI_BASE_URL: ${MOT_SIRI_BASE_URL}
       MOT_SIRI_KEY: ${MOT_SIRI_KEY}
       PORT: 8090
-      SIRI_POLL_INTERVAL_MS: ${SIRI_POLL_INTERVAL_MS:-30000}
+      # 15s snapshot cadence: live-vehicle freshness for the line-detail map
+      # (was 30s, which felt laggy vs busnearby). The in-flight guard in
+      # index.ts prevents overlapping fetches if a poll ever runs long. Tune
+      # per-machine via the env var; lower = fresher but more MoT load.
+      SIRI_POLL_INTERVAL_MS: ${SIRI_POLL_INTERVAL_MS:-15000}
       # Position archive (Stage 2 congestion model). When ARCHIVE_POSITIONS is
       # "true", the bridge writes each poll's vehicle positions into Postgres
       # `veh_obs` over nativ-network. Best-effort; off by default. PG creds

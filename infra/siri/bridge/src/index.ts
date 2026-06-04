@@ -174,7 +174,18 @@ function emptyFeed(): Uint8Array {
   return rt.FeedMessage.encode(msg).finish();
 }
 
+// In-flight guard: setInterval fires on a fixed cadence regardless of how
+// long a poll takes. The full-system snapshot is large, so at a short
+// interval a slow fetch could otherwise overlap the next tick and stack
+// concurrent heavy requests against MoT. Skip a tick if one is still running.
+let polling = false;
+
 async function poll(): Promise<void> {
+  if (polling) {
+    console.warn("[siri-bridge] poll still in flight; skipping this tick");
+    return;
+  }
+  polling = true;
   state.fetchedAt = Date.now();
   try {
     const snap = await fetchSnapshot(BASE_URL!, KEY!);
@@ -201,6 +212,8 @@ async function poll(): Promise<void> {
   } catch (err) {
     state.lastError = err instanceof Error ? err.message : String(err);
     console.error(`[siri-bridge] poll failed: ${state.lastError}`);
+  } finally {
+    polling = false;
   }
 }
 
