@@ -1,5 +1,6 @@
 import SwiftUI
 import MapKit
+import UIKit
 import NativCore
 
 enum HomeMode: Hashable { case find, departures }
@@ -37,7 +38,7 @@ struct TravelView: View {
     private var showingResults: Bool { activeParams != nil && selectedCard == nil && mode == .find }
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottomTrailing) {
             Map(position: $camera) { mapContent }
                 .mapStyle(.standard(pointsOfInterest: .excludingAll))
                 .ignoresSafeArea()
@@ -45,6 +46,11 @@ struct TravelView: View {
                 // panel (Apple requires them visible; the panel covered them).
                 .safeAreaPadding(.bottom, 258)
             FloatingSheet(detent: $detent) { sheetView }
+            // Recenter on the user, framed into the visible area above the sheet.
+            // Hidden while a trip/route map owns the framing.
+            if selectedCard == nil {
+                recenterButton
+            }
         }
         .sheet(isPresented: $searchSheetOpen) {
             PlaceSearchSheet(vm: searchVM, isPresented: $searchSheetOpen)
@@ -65,7 +71,7 @@ struct TravelView: View {
             syncMyLoc()
             guard let c = location.coordinate else { return }
             if activeParams == nil {
-                camera = .region(MKCoordinateRegion(center: c, span: .init(latitudeDelta: 0.014, longitudeDelta: 0.014)))
+                camera = .region(regionCentering(on: c))
             }
             Task { await homeVM.loadNearby(lat: c.latitude, lon: c.longitude) }
         }
@@ -173,11 +179,7 @@ struct TravelView: View {
                     resultsBody
                 } else {
                     Text(greeting).font(.largeTitle.bold())
-                    Picker("", selection: $mode) {
-                        Text("Find journey").tag(HomeMode.find)
-                        Text("Departures").tag(HomeMode.departures)
-                    }
-                    .pickerStyle(.segmented)
+                    modeToggle
                     if mode == .find {
                         fromToCard
                         pills
@@ -192,6 +194,51 @@ struct TravelView: View {
             .padding(.bottom, 40)
         }
         .scrollIndicators(.hidden)
+    }
+
+    // Custom segmented toggle. Replaces SwiftUI Picker(.segmented): the bridged
+    // UISegmentedControl inside the tracked FloatingPanel scroll view swallowed
+    // the first tap (the "two taps to switch to Departures" bug). A plain
+    // onTapGesture is hit reliably here (same as the From/To rows).
+    private var modeToggle: some View {
+        HStack(spacing: 0) {
+            ForEach([HomeMode.find, HomeMode.departures], id: \.self) { m in
+                let selected = mode == m
+                Text(m == .find ? "Find journey" : "Departures")
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        selected ? Color(.systemBackground) : Color.clear,
+                        in: .rect(cornerRadius: 7)
+                    )
+                    .shadow(color: selected ? .black.opacity(0.12) : .clear, radius: 1.5, y: 1)
+                    .contentShape(.rect)
+                    .onTapGesture { if mode != m { mode = m } }
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.08), in: .rect(cornerRadius: 9))
+        .animation(.easeInOut(duration: 0.15), value: mode)
+    }
+
+    // Floating recenter control, bottom-trailing, riding just above the sheet.
+    private var recenterButton: some View {
+        Button(action: recenterOnUser) {
+            Image(systemName: "location.fill")
+                .font(.headline)
+                .foregroundStyle(location.coordinate == nil ? Color.secondary : Theme.accent)
+                .frame(width: 46, height: 46)
+                .background(.regularMaterial, in: .circle)
+                .overlay(Circle().stroke(.quaternary, lineWidth: 0.5))
+                .shadow(radius: 4, y: 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(location.coordinate == nil)
+        .padding(.trailing, 16)
+        .padding(.bottom, sheetCoveredHeight + 16)
+        .animation(.snappy, value: detent)
     }
 
     private var resultsHeader: some View {
@@ -369,6 +416,45 @@ struct TravelView: View {
 
     private func syncMyLoc() {
         searchVM.myLoc = location.coordinate.map { ($0.latitude, $0.longitude) }
+    }
+
+    // ── Recenter, framed into the visible map (above the sheet) ──
+    private func recenterOnUser() {
+        guard let c = location.coordinate else { return }
+        withAnimation { camera = .region(regionCentering(on: c)) }
+    }
+
+    /// Region whose center is shifted south by half the sheet-covered fraction,
+    /// so the user's coordinate lands at the midpoint between the screen top and
+    /// the sheet's top edge (the center of the *visible* map), not behind it.
+    private func regionCentering(
+        on c: CLLocationCoordinate2D, latΔ: Double = 0.014, lonΔ: Double = 0.014
+    ) -> MKCoordinateRegion {
+        let centerLat = c.latitude - latΔ * coveredFraction / 2
+        return MKCoordinateRegion(
+            center: .init(latitude: centerLat, longitude: c.longitude),
+            span: .init(latitudeDelta: latΔ, longitudeDelta: lonΔ))
+    }
+
+    /// Fraction of the screen height the sheet covers at the current detent.
+    private var coveredFraction: Double {
+        let h = max(UIScreen.main.bounds.height, 1)
+        switch detent {
+        case .small:  return min(0.6, 260 / h)   // tip: header only
+        case .medium: return 0.5                 // half
+        case .large:  return 0.5                 // map mostly hidden; cap the shift
+        }
+    }
+
+    /// Points of screen height covered by the sheet — positions the recenter
+    /// button just above it.
+    private var sheetCoveredHeight: CGFloat {
+        let h = UIScreen.main.bounds.height
+        switch detent {
+        case .small:  return 260
+        case .medium: return h * 0.5
+        case .large:  return h * 0.5
+        }
     }
 
     private func fitTrip(_ p: ResultsParams) {
