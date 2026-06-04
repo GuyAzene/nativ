@@ -202,29 +202,38 @@ struct TravelView: View {
     // first tap, the picker needs two). Buttons + a Liquid Glass selected thumb
     // give the native look with reliable single-tap switching.
     private var modeToggle: some View {
-        HStack(spacing: 0) {
-            ForEach([HomeMode.find, HomeMode.departures], id: \.self) { m in
-                let selected = mode == m
-                Text(m == .find ? "Find journey" : "Departures")
-                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(Color.primary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background {
-                        if selected {
-                            Color.clear.glassEffect(
-                                .regular.tint(.white.opacity(0.18)).interactive(),
-                                in: .capsule)
-                        }
+        let modes: [HomeMode] = [.find, .departures]
+        let inset: CGFloat = 3
+        return GeometryReader { geo in
+            let thumbW = (geo.size.width - inset * 2) / 2
+            ZStack(alignment: .topLeading) {
+                // ONE persistent glass thumb whose OFFSET animates across the
+                // segments — a smooth glide like the native segmented control /
+                // tab bar. (matchedGeometryEffect on the glass background only
+                // cross-faded; an animated offset reliably interpolates.)
+                Capsule()
+                    .fill(Color.clear)
+                    .glassEffect(
+                        .regular.tint(.white.opacity(0.18)).interactive(),
+                        in: .capsule)
+                    .frame(width: thumbW, height: geo.size.height - inset * 2)
+                    .offset(x: inset + (mode == .departures ? thumbW : 0), y: inset)
+                    .animation(.spring(response: 0.3, dampingFraction: 0.82), value: mode)
+
+                HStack(spacing: 0) {
+                    ForEach(modes, id: \.self) { m in
+                        Text(m == .find ? "Find journey" : "Departures")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(mode == m ? Color.primary : Color.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(.rect)
+                            .onTapGesture { mode = m }
                     }
-                    .contentShape(.rect)
-                    .onTapGesture {
-                        if mode != m { withAnimation(.snappy(duration: 0.25)) { mode = m } }
-                    }
+                }
             }
+            .background(Color(.secondarySystemFill), in: .capsule)
         }
-        .padding(3)
-        .background(Color(.secondarySystemFill), in: .capsule)
+        .frame(height: 40)
     }
 
     // Floating recenter control, bottom-trailing, riding just above the sheet.
