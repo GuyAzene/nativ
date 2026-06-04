@@ -474,8 +474,15 @@ app.get("/:id/upcoming", async (c) => {
     if (row.realtime) return true; // never drop a live row
     const line = String((row as Record<string, unknown>).route_short_name ?? "");
     const liveTimes = liveMinsByLine.get(line);
-    if (!liveTimes) return true;
-    // Drop this grey row if a live row of the same line is within the window.
+    if (!liveTimes || liveTimes.length === 0) return true;
+    // The line IS being tracked live. A scheduled (grey) bus EARLIER than the
+    // soonest live one is a phantom: if a 33א were really arriving in 2 min,
+    // SIRI would be tracking it; instead the next tracked 33א is ~24 min out, so
+    // the 2-min scheduled row is a late/cancelled run. Drop it (matches the
+    // reference board, which shows only the live 20-min bus).
+    const minLive = Math.min(...liveTimes);
+    if (eff < minLive) return false;
+    // Drop a grey duplicate within the window of any live row of this line.
     return !liveTimes.some((lt) => Math.abs(lt - eff) <= DEDUP_WINDOW);
   });
 
