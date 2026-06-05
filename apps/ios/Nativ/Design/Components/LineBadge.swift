@@ -14,14 +14,25 @@ struct LineBadge: View {
     private var bg: Color { forceGrey ? BrandColors.fallbackBg : BrandColors.background(agencyId: agencyId) }
     private var fg: Color { forceGrey ? BrandColors.fallbackText : BrandColors.text(agencyId: agencyId) }
 
+    // Heavy rail (route_type 2) carries no line number (Israel Railways names
+    // routes "Origin<->Dest"), so show a train glyph instead of the label.
+    private var isRail: Bool { routeType == 2 }
+
     var body: some View {
-        Text(routeShortName)
-            .font(.system(size: size * 0.5, weight: .bold))
-            .foregroundStyle(fg)
-            .lineLimit(1)
-            .frame(minWidth: size * 1.4, minHeight: size)
-            .padding(.horizontal, 6)
-            .background(bg, in: .rect(cornerRadius: size * 0.3))
+        Group {
+            if isRail {
+                Image(systemName: "train.side.front.car")
+                    .font(.system(size: size * 0.55, weight: .bold))
+            } else {
+                Text(routeShortName)
+                    .font(.system(size: size * 0.5, weight: .bold))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(fg)
+        .frame(minWidth: size * 1.4, minHeight: size)
+        .padding(.horizontal, 6)
+        .background(bg, in: .rect(cornerRadius: size * 0.3))
     }
 }
 
