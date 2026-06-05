@@ -270,7 +270,7 @@ app.post("/", async (c) => {
   // whose only option is a long walk. Empirically tunable (Wardman walk≈1.45x,
   // Rose et al. ~25 m extra walk per min headway saved).
   const ACCESS_FREE_SEC = 240; // ~4 min / 320 m free
-  const ACCESS_CONVEX_K = 0.005; // gc units per (excess-second)^2
+  const ACCESS_CONVEX_K = 0.008; // gc units per (excess-second)^2
   const accessWalkConvex = (it: EnrichedItinerary | undefined): number => {
     let lead = 0;
     for (const l of it?.legs ?? []) {
