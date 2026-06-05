@@ -52,6 +52,38 @@ CREATE MATERIALIZED VIEW route_rep_trip AS
   ORDER BY route_id, n DESC, trip_id;
 CREATE UNIQUE INDEX route_rep_trip_route_idx ON route_rep_trip(route_id);
 
+-- ── Per-route representative stop sequence, as an INDEXED matview ────────────
+-- This is exactly what the function's `rseq` CTE computed per request — but a CTE
+-- referenced multiple times is ALWAYS materialized by PostgreSQL WITHOUT indexes,
+-- which forced the xfer join into a giant nested-loop over a materialized blob
+-- (the 6-9s / 30s combinatorial cost). Precomputing it as a real matview with
+-- B-tree indexes on route_id/stop_id/parent + a GiST on geom lets the per-request
+-- xfer join use index scans. Built from route_rep_trip (one rep trip per route),
+-- so it is byte-identical to the old per-request rseq for any route.
+DROP MATERIALIZED VIEW IF EXISTS route_stop_seq CASCADE;
+CREATE MATERIALIZED VIEW route_stop_seq AS
+  SELECT rt.route_id, r.route_short_name, st.stop_id,
+         MIN(st.stop_sequence) AS seq, s.geom,
+         COALESCE(s.parent_station, st.stop_id) AS parent,
+         MIN(COALESCE(st.pickup_type, 0))   AS pu,
+         MIN(COALESCE(st.drop_off_type, 0)) AS du,
+         MIN(split_part(st.departure_time, ':', 1)::int * 3600
+           + split_part(st.departure_time, ':', 2)::int * 60
+           + split_part(st.departure_time, ':', 3)::int) AS dep_sec,
+         MIN(split_part(st.arrival_time, ':', 1)::int * 3600
+           + split_part(st.arrival_time, ':', 2)::int * 60
+           + split_part(st.arrival_time, ':', 3)::int) AS arr_sec
+  FROM route_rep_trip rt
+  JOIN stop_times st ON st.trip_id = rt.trip_id
+  JOIN stops s ON s.stop_id = st.stop_id
+  JOIN routes r ON r.route_id = rt.route_id
+  GROUP BY rt.route_id, r.route_short_name, st.stop_id, s.geom,
+           COALESCE(s.parent_station, st.stop_id);
+CREATE INDEX route_stop_seq_route_idx ON route_stop_seq(route_id);
+CREATE INDEX route_stop_seq_stop_idx  ON route_stop_seq(stop_id);
+CREATE INDEX route_stop_seq_parent_idx ON route_stop_seq(parent);
+CREATE INDEX route_stop_seq_geom_gix  ON route_stop_seq USING gist(geom);
+
 -- Return-type changed over time; CREATE OR REPLACE can't alter it, so drop first.
 DROP FUNCTION IF EXISTS recover_corridor_bundles(
   double precision, double precision, double precision, double precision,
@@ -85,55 +117,22 @@ dg AS (SELECT ST_SetSRID(ST_MakePoint(p_d_lon, p_d_lat), 4326)::geography g),
 o_stops AS (SELECT s.stop_id, s.geom, COALESCE(s.parent_station, s.stop_id) AS parent
             FROM stops s, og WHERE ST_DWithin(s.geom, og.g, p_walk_m)),
 d_stops AS (SELECT s.stop_id FROM stops s, dg WHERE ST_DWithin(s.geom, dg.g, p_walk_m)),
--- Only routes that actually touch the origin or destination area matter -- scope
--- everything to them so we never scan all 12M stop_times (perf).
-relevant_routes AS (
-  SELECT DISTINCT t.route_id
-  FROM trips t JOIN stop_times st ON st.trip_id = t.trip_id
-  WHERE t.shape_id IS NOT NULL
-    AND st.stop_id IN (SELECT stop_id FROM o_stops UNION SELECT stop_id FROM d_stops)
-),
--- One representative trip per relevant route (most stops) for a stable order.
--- Looked up from the route_rep_trip matview (precomputed nightly) instead of
--- counting stop_times per trip inline -- that inline count was ~0.9s/request.
-rep AS (
-  SELECT rr.route_id, rt.trip_id
-  FROM relevant_routes rr
-  JOIN route_rep_trip rt ON rt.route_id = rr.route_id
-),
-rseq AS (   -- route_id -> stop_id -> sequence (+geom, +board/alight permissions, +times)
-  -- pu/du: GTFS pickup_type / drop_off_type. 1 = NOT allowed (e.g. 608 is
-  -- drop-off-only until Glilot, so you cannot board it there). MIN keeps the
-  -- most-permissive value if a stop recurs.
-  -- dep_sec/arr_sec: HH:MM:SS stored as text (GTFS 28-hour day allows >24h);
-  -- parse to seconds-since-midnight. The rep trip visits each stop ~once, so MIN
-  -- just picks the single value.
-  SELECT rep.route_id, st.stop_id, MIN(st.stop_sequence) AS seq, s.geom,
-         COALESCE(s.parent_station, st.stop_id) AS parent,
-         MIN(COALESCE(st.pickup_type, 0))   AS pu,
-         MIN(COALESCE(st.drop_off_type, 0)) AS du,
-         MIN(split_part(st.departure_time, ':', 1)::int * 3600
-           + split_part(st.departure_time, ':', 2)::int * 60
-           + split_part(st.departure_time, ':', 3)::int) AS dep_sec,
-         MIN(split_part(st.arrival_time, ':', 1)::int * 3600
-           + split_part(st.arrival_time, ':', 2)::int * 60
-           + split_part(st.arrival_time, ':', 3)::int) AS arr_sec
-  FROM rep JOIN stop_times st ON st.trip_id = rep.trip_id
-           JOIN stops s ON s.stop_id = st.stop_id
-  GROUP BY rep.route_id, st.stop_id, s.geom, COALESCE(s.parent_station, st.stop_id)
-),
+-- rseq is now the precomputed route_stop_seq matview (indexed); relevant_routes /
+-- rep / inline rseq are gone. route_stop_seq is global, scoped to the origin/dest
+-- routes by the o_stops/d_stops joins and the route_id index joins below, so the
+-- xfer join uses index scans instead of a materialized nested-loop blob.
 -- Destination lines: routes that reach a stop near the destination.
 dest_lines AS (
-  SELECT DISTINCT rq.route_id AS b_route, r.route_short_name AS b_name, rq.seq AS d_seq
-  FROM rseq rq JOIN d_stops ds ON ds.stop_id = rq.stop_id JOIN routes r ON r.route_id = rq.route_id
+  SELECT DISTINCT rq.route_id AS b_route, rq.route_short_name AS b_name, rq.seq AS d_seq
+  FROM route_stop_seq rq JOIN d_stops ds ON ds.stop_id = rq.stop_id
   WHERE p_dest_routes IS NULL OR rq.route_id = ANY(string_to_array(p_dest_routes, ','))
 ),
 -- Origin lines: routes you can actually BOARD near the origin (pickup allowed).
 -- Carry the boarding stop's departure second so we can measure ride time.
 orig_lines AS (
-  SELECT DISTINCT rq.route_id AS a_route, r.route_short_name AS a_name,
+  SELECT DISTINCT rq.route_id AS a_route, rq.route_short_name AS a_name,
          os.parent AS board_parent, rq.seq AS board_seq, rq.dep_sec AS board_dep_sec
-  FROM rseq rq JOIN o_stops os ON os.stop_id = rq.stop_id JOIN routes r ON r.route_id = rq.route_id
+  FROM route_stop_seq rq JOIN o_stops os ON os.stop_id = rq.stop_id
   WHERE rq.pu <> 1   -- boardable here (excludes drop-off-only stops, e.g. 608 near origin)
 ),
 -- Valid one-transfer corridors: A goes board -> SA (forward); B goes SB -> dest
@@ -145,18 +144,18 @@ xfer AS (
          ST_Distance(ra.geom, rb.geom) AS xwalk,           -- within-station walk, meters
          (ra.arr_sec - al.board_dep_sec) AS ride_sec       -- A ride: board -> alight at transfer
   FROM orig_lines al
-  JOIN rseq ra ON ra.route_id = al.a_route AND ra.seq > al.board_seq           -- A after boarding
-             AND ra.du <> 1                                                    -- can ALIGHT A here
+  JOIN route_stop_seq ra ON ra.route_id = al.a_route AND ra.seq > al.board_seq    -- A after boarding
+             AND ra.du <> 1                                                       -- can ALIGHT A here
   JOIN dest_lines dl ON dl.b_name <> al.a_name
   -- SAME STATION transfer: A alights and B boards at the same parent_station,
   -- or within 50m when the feed groups co-located poles without a parent. The
   -- old 150m radius wrongly bundled lines stopping at genuinely DIFFERENT
   -- nearby stations (the 66-vs-90 -> 347 bug + mislabeled get-off). A bundle is
   -- "board any of these at the SAME place"; 50m is one stop, not a street away.
-  JOIN rseq rb ON rb.route_id = dl.b_route
-             AND (rb.parent = ra.parent OR ST_DWithin(ra.geom, rb.geom, 50))   -- same station
-             AND rb.seq < dl.d_seq                                             -- B before dest
-             AND rb.pu <> 1                                                    -- can BOARD B here
+  JOIN route_stop_seq rb ON rb.route_id = dl.b_route
+             AND (rb.parent = ra.parent OR ST_DWithin(ra.geom, rb.geom, 50))      -- same station
+             AND rb.seq < dl.d_seq                                                -- B before dest
+             AND rb.pu <> 1                                                       -- can BOARD B here
 ),
 -- One row per (bundle, boarding line A): its best (shortest) transfer walk, its
 -- shortest positive ride to the transfer, and its real median headway at this
