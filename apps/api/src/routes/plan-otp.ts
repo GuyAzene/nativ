@@ -489,6 +489,19 @@ app.post("/", async (c) => {
       if (l.route_short_name) directLines.add(l.route_short_name);
   }
 
+  // Lines you can BOARD near the origin in a useful direction (the FIRST transit
+  // leg of ANY card, at any access-walk distance). A bundle "X -> Y" is degenerate
+  // when its destination line Y is one of these: Y runs parallel to the boarding
+  // set X at the origin, so transferring X->Y is never better than just boarding Y
+  // — the "25/125/126 -> 24" nonsense (24 boards at the origin alongside 25/125/126,
+  // they're the same corridor). This is broader than directLines (which is only the
+  // doorstep ≤5min case) but still keeps a genuine far-destination feeder bundle
+  // like "24/25/125/126 -> 347": 347 does NOT board at the origin, so it survives.
+  const originBoardableLines = new Set<string>();
+  for (const card of otpCards)
+    for (const l of card.transit_slots[0]?.lines ?? [])
+      if (l.route_short_name) originBoardableLines.add(l.route_short_name);
+
   // ── Build bundle cards via the greedy Spiess-Florian attractive set ──────
   // Exact-duplicate guard: skip a bundle whose (line set | dest line) already
   // exists as an OTP card.
@@ -530,7 +543,8 @@ app.post("/", async (c) => {
   const ACCESS_FLOOR_SEC = 240; // earliest board = now + walk/ready floor
   const bundleAfterSec = bundleWinStart + ACCESS_FLOOR_SEC;
   for (const r of byKey.values()) {
-    if (directLines.has(r.dest_short_name)) continue; // dest is a direct ride — no transfer needed
+    if (directLines.has(r.dest_short_name)) continue; // dest is a doorstep direct ride — no transfer needed
+    if (originBoardableLines.has(r.dest_short_name)) continue; // dest line is parallel to the boarding set at the origin (degenerate "25/125/126 -> 24")
     // Candidate first-leg lines for the greedy set (one per route_id; the
     // route_id-vs-short_name "32 problem" means two ids can share a name —
     // keep both frequencies in the math, dedupe names only for display).
@@ -898,12 +912,16 @@ app.post("/", async (c) => {
       const saved = lead.transfers - cand.transfers;
       if (saved < 1) continue;
       // A transfer is worth ~8-10 in-vehicle minutes (Guo & Wilson), and Google
-      // accepts +14 min to drop one (corpus #13). So the band is generous: 9 min
-      // for the first transfer saved, 12 for two or more. The no-extra-walk guard
-      // below keeps this from trading a transfer for a long detour walk.
-      const bandMin = saved >= 2 ? 12 : 9;
+      // accepts +14 min to drop one (corpus #13). A card that reaches ZERO
+      // transfers (a single direct line/bundle) is especially preferred — riders
+      // overwhelmingly want "just take the 24" over "take X, change to Y" — so it
+      // earns the most generous band (14 min later arrival, +10 min extra walk).
+      // Transfer-to-fewer-transfers reductions get 12 (>=2 saved) / 11 (1 saved).
+      const reachesDirect = cand.transfers === 0;
+      const bandMin = reachesDirect ? 14 : saved >= 2 ? 12 : 11;
+      const walkSlack = reachesDirect ? 600 : 300;
       const laterMin = (arrMs(cand) - arrMs(lead)) / 60000;
-      if (laterMin <= bandMin && walkOf(cand).total <= walkOf(lead).total + 300) {
+      if (laterMin <= bandMin && walkOf(cand).total <= walkOf(lead).total + walkSlack) {
         ranked.splice(j, 1);
         ranked.splice(i, 0, cand);
         break;
@@ -983,6 +1001,27 @@ app.post("/", async (c) => {
     }
   } catch (err) {
     console.error("[plan/otp2] parallel-line enrichment failed:", err);
+  }
+
+  // Drop same-corridor "transfers": a multi-leg card whose FIRST and LAST transit
+  // slots share a route_short_name means you'd board line L and transfer to line L
+  // (or to a parallel line that ran past your boarding stop) — i.e. a one-seat ride
+  // exists, so the transfer is pointless. Enrichment can create this by adding the
+  // same parallel line to both slots ("24/47 → 24/25/125/126"). Drop these, but
+  // never empty the list.
+  {
+    const shareLine = (c: OtpCard): boolean => {
+      const slots = c.transit_slots ?? [];
+      if (slots.length < 2) return false;
+      const first = new Set(
+        (slots[0].lines ?? []).map((l) => l.route_short_name).filter(Boolean),
+      );
+      return (slots[slots.length - 1].lines ?? []).some(
+        (l) => l.route_short_name && first.has(l.route_short_name),
+      );
+    };
+    const kept = cards.filter((c) => !shareLine(c));
+    if (kept.length > 0) cards = kept;
   }
 
   // Post-enrichment display dedup: enrichment can add a lower-numbered parallel
