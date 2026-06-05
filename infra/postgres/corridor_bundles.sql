@@ -31,6 +31,27 @@
 --
 -- Idempotent. Pure read. STABLE.
 
+-- ── Representative-trip matview (perf) ──────────────────────────────────────
+-- recover_corridor_bundles needs ONE representative trip per route (the one with
+-- the most stops, for the fullest/most-stable stop order). Computing that inline
+-- (LATERAL count(*) over every trip of every relevant route) scanned ~244K
+-- buffers per /plan call (~0.9s, the dominant cost of the whole request). Precompute
+-- it once here, refreshed nightly with the other sidecars, so the function does
+-- O(routes) index lookups instead. One GROUP BY over stop_times at build time.
+-- DROP+CREATE (not REFRESH) keeps it idempotent and rebuilds against the fresh feed.
+DROP MATERIALIZED VIEW IF EXISTS route_rep_trip CASCADE;
+CREATE MATERIALIZED VIEW route_rep_trip AS
+  WITH trip_n AS (
+    SELECT t.route_id, t.trip_id, count(*)::int AS n
+    FROM trips t JOIN stop_times st ON st.trip_id = t.trip_id
+    WHERE t.shape_id IS NOT NULL
+    GROUP BY t.route_id, t.trip_id
+  )
+  SELECT DISTINCT ON (route_id) route_id, trip_id, n
+  FROM trip_n
+  ORDER BY route_id, n DESC, trip_id;
+CREATE UNIQUE INDEX route_rep_trip_route_idx ON route_rep_trip(route_id);
+
 -- Return-type changed over time; CREATE OR REPLACE can't alter it, so drop first.
 DROP FUNCTION IF EXISTS recover_corridor_bundles(
   double precision, double precision, double precision, double precision,
@@ -73,12 +94,12 @@ relevant_routes AS (
     AND st.stop_id IN (SELECT stop_id FROM o_stops UNION SELECT stop_id FROM d_stops)
 ),
 -- One representative trip per relevant route (most stops) for a stable order.
+-- Looked up from the route_rep_trip matview (precomputed nightly) instead of
+-- counting stop_times per trip inline -- that inline count was ~0.9s/request.
 rep AS (
-  SELECT DISTINCT ON (t.route_id) t.route_id, t.trip_id
-  FROM trips t
-  JOIN relevant_routes rr ON rr.route_id = t.route_id
-  JOIN LATERAL (SELECT count(*) n FROM stop_times st WHERE st.trip_id = t.trip_id) c ON true
-  ORDER BY t.route_id, c.n DESC, t.trip_id
+  SELECT rr.route_id, rt.trip_id
+  FROM relevant_routes rr
+  JOIN route_rep_trip rt ON rt.route_id = rr.route_id
 ),
 rseq AS (   -- route_id -> stop_id -> sequence (+geom, +board/alight permissions, +times)
   -- pu/du: GTFS pickup_type / drop_off_type. 1 = NOT allowed (e.g. 608 is

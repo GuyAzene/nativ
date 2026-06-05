@@ -335,7 +335,10 @@ app.post("/", async (c) => {
 
   // Restrict recovery to the destination lines OTP actually used (last transit
   // slot of each card) — recover frequent boardings that FEED those lines, not
-  // bundles to every marginal nearby route.
+  // bundles to every marginal nearby route. (Capping this set was tried for the
+  // xfer-join cost but it drops bundles that rank into the display after the full
+  // curation pass — a quality regression — so we pass them all; the route_rep_trip
+  // matview in recover_corridor_bundles carries the perf win instead, output-neutral.)
   const destRoutes = [
     ...new Set(
       otpCards.flatMap((card) => {
