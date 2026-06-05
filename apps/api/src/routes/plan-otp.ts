@@ -715,6 +715,32 @@ app.post("/", async (c) => {
     return true;
   });
 
+  // Absurd access detour: a leading walk to the FIRST boarding that is both long
+  // in absolute terms AND far worse than the best available access — drop it
+  // (e.g. a 28-min / 2 km walk to catch line 910 when 3-7 min options exist).
+  // The convex GC already ranks it last; this stops it from filling a visible
+  // slot. Relative + floored, so a genuinely remote OD (every access walk long)
+  // keeps its cards.
+  const leadWalkSec = (c: OtpCard) => {
+    let lead = 0;
+    for (const l of allItins[c.representative_idx]?.legs ?? []) {
+      if (isWalk(l.mode)) lead += l.duration_seconds;
+      else break;
+    }
+    return lead;
+  };
+  const transitLeads = all
+    .filter((c) => c.mode_pattern !== "WALK")
+    .map(leadWalkSec);
+  if (transitLeads.length > 0) {
+    const minLead = Math.min(...transitLeads);
+    all = all.filter(
+      (c) =>
+        c.mode_pattern === "WALK" ||
+        !(leadWalkSec(c) > 900 && leadWalkSec(c) > minLead + 720),
+    );
+  }
+
   // Far-future cutoff: when near-term options exist, drop cards that don't leave
   // for >60 min after the soonest option (kills 2h-out ghosts but keeps a good
   // ~45-50 min option like a later 90->347). Anchor is relative, so genuinely
