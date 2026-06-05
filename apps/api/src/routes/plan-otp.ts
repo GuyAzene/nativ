@@ -261,6 +261,26 @@ app.post("/", async (c) => {
   const TRANSFER_PENALTY = 300; // per boarding, seconds (suppresses multi-transfer noise)
   const DEFAULT_HEADWAY = 900; // fallback when route_headway has no sample
 
+  // Convex access-walk penalty (docs/walk-vs-service-ranking.md). A long walk to
+  // the FIRST boarding hurts FASTER than linearly, so a far boarding must earn a
+  // proportionally larger benefit to outrank a near one. Free up to ACCESS_FREE
+  // (~the 4-min/320m catchment); quadratic beyond. This suppresses "walk 600m to
+  // merge 2 lines for one earlier bus when a good line is 1 min away" (90 vs 3/90;
+  // Moovit suppresses it) WITHOUT a hard cutoff that would break remote riders
+  // whose only option is a long walk. Empirically tunable (Wardman walk≈1.45x,
+  // Rose et al. ~25 m extra walk per min headway saved).
+  const ACCESS_FREE_SEC = 240; // ~4 min / 320 m free
+  const ACCESS_CONVEX_K = 0.005; // gc units per (excess-second)^2
+  const accessWalkConvex = (it: EnrichedItinerary | undefined): number => {
+    let lead = 0;
+    for (const l of it?.legs ?? []) {
+      if (isWalk(l.mode)) lead += l.duration_seconds;
+      else break;
+    }
+    const excess = Math.max(0, lead - ACCESS_FREE_SEC);
+    return ACCESS_CONVEX_K * excess * excess;
+  };
+
   // route_headway day/hour bucket from the query time (Jerusalem local).
   const jeru = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Jerusalem",
@@ -396,6 +416,7 @@ app.post("/", async (c) => {
       gapPenalty +
       inVeh +
       W_WALK * walk +
+      accessWalkConvex(it) +
       W_WAIT * otherWait +
       TRANSFER_PENALTY * card.transfers
     );
@@ -566,8 +587,10 @@ app.post("/", async (c) => {
     const accessSec = legs[0].duration_seconds; // leading access walk
     const realWaitB = Math.max(0, (realBoardDepMs - queryDate.getTime()) / 1000);
     const gapPenaltyB = W_WAIT * Math.max(0, realWaitB - accessSec - setR.waitSec);
+    const accessConvexB =
+      ACCESS_CONVEX_K * Math.max(0, accessSec - ACCESS_FREE_SEC) ** 2;
     const bundleGc =
-      setR.waitSec + inVehB + W_WALK * walkB + W_WAIT * otherWaitB + TRANSFER_PENALTY + gapPenaltyB;
+      setR.waitSec + inVehB + W_WALK * walkB + accessConvexB + W_WAIT * otherWaitB + TRANSFER_PENALTY + gapPenaltyB;
     const repIdx = candidates.length + bundleItins.length;
     bundleItins.push({
       duration_seconds: Math.round((endMs - startMs) / 1000),
