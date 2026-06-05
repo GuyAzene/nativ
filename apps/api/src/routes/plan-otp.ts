@@ -196,6 +196,15 @@ async function backfill(itins: EnrichedItinerary[]): Promise<void> {
           leg.agency_id = rm.agency_id;
           leg.route_type = rm.route_type;
         }
+        // Israel Railways routes carry only a long "Origin<->Dest" name, no
+        // route_short_name — so a rail leg arrives unnamed and the "drop
+        // unnamed slots" curation filter killed EVERY train card. Give rail a
+        // display label so trains surface (the app renders a train glyph for
+        // route_type 2). Without this, TLV->Jerusalem hid the express train and
+        // TLV->Haifa (rail-dominated) returned no results at all.
+        if ((leg.route_type ?? 0) === 2 && !leg.route_short_name) {
+          leg.route_short_name = "רכבת";
+        }
       }
     }
 }
@@ -722,6 +731,20 @@ app.post("/", async (c) => {
     const cutoff = Math.min(...transitDeps) + 60 * 60 * 1000;
     all = all.filter((c) => c.mode_pattern === "WALK" || depMsOf(c) <= cutoff);
   }
+
+  // Collapse same-label lines within a slot (several Israel Railways routes all
+  // labeled "רכבת" → one train badge). Distinct short_names (a real 24/25/125/126
+  // bundle) are untouched.
+  for (const card of all)
+    for (const slot of card.transit_slots) {
+      const seen = new Set<string>();
+      slot.lines = slot.lines.filter((l) => {
+        const k = l.route_short_name ?? "";
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+    }
 
   // Single unified ranking by expected cost (OTP cards and bundles compete in
   // the same space), capped to a Moovit-sized handful.
