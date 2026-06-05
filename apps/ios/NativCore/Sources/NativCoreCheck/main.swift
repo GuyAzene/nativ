@@ -176,6 +176,24 @@ do {
     check(c0.linesByLeg.count == c0.representative.legs.count, "adapter c0: per-leg arrays aligned to legs")
     check(c0.lineHeadsignByLeg.count == c0.representative.legs.count, "adapter c0: headsign map aligned")
 
+    // Card identity: every card has a UNIQUE id. Regression for the duplicate-card
+    // bug — two distinct bundle cards ("47→25" and "47→125") can be synthesized
+    // from the SAME exemplar itinerary, so they share itinerarySignature; keying
+    // SwiftUI's ForEach on the signature rendered one twice. id must be the unique
+    // group_key. Here two cards share representative_idx 0 but differ in group_key.
+    let dupJSON = """
+    {"realtime":false,"pipeline":"v2","count":2,"cards":[
+      {"group_key":"BUNDLE:SYN_a>b>2369","mode_pattern":"BUS-BUS","representative_idx":0,"score":100.0,"transit_slots":[{"mode":"BUS","lines":[{"route_short_name":"47","route_ids":["1"],"agency_id":"","route_type":3}],"truncated_count":0},{"mode":"BUS","lines":[{"route_short_name":"25","route_ids":["2"],"agency_id":"","route_type":3}],"truncated_count":0}],"variants":[]},
+      {"group_key":"BUNDLE:SYN_a>b>2961","mode_pattern":"BUS-BUS","representative_idx":0,"score":110.0,"transit_slots":[{"mode":"BUS","lines":[{"route_short_name":"47","route_ids":["1"],"agency_id":"","route_type":3}],"truncated_count":0},{"mode":"BUS","lines":[{"route_short_name":"125","route_ids":["3"],"agency_id":"","route_type":3}],"truncated_count":0}],"variants":[]}
+    ],"itineraries":[
+      {"duration_seconds":600,"start_time":"2026-06-07T09:57:00+03:00","end_time":"2026-06-07T10:07:00+03:00","transfers":1,"legs":[{"mode":"BUS","duration_seconds":600,"start_time":"2026-06-07T09:57:00+03:00","end_time":"2026-06-07T10:07:00+03:00","route_short_name":"47","from":{"stop_id":"a","name":"A","lat":32.1,"lon":34.8},"to":{"stop_id":"b","name":"B","lat":32.0,"lon":34.8}}]}
+    ]}
+    """
+    let dupResp = try JSONDecoder().decode(PlanV2Response.self, from: Data(dupJSON.utf8))
+    let dupCards = dupResp.cards.map { TripPresentation.cardToTripCard($0, itineraries: dupResp.itineraries) }
+    check(dupCards[0].id != dupCards[1].id, "id: same-signature cards get DISTINCT ids (no dup)")
+    check(Set(cards.map(\.id)).count == cards.count, "id: all fixture card ids unique")
+
     // Sort: 'best' orders by ascending score; card[0] should be the min score.
     let best = TripPresentation.sortByMode(cards, .best)
     let minScore = cards.compactMap { $0.score }.min()!

@@ -17,9 +17,19 @@ public struct TripCard: Sendable, Identifiable {
     public let lineHeadsignByLeg: [[String: String?]] // key present w/ nil ≠ key absent
     public let truncatedByLeg: [Int]
     public let score: Double?
+    /// Server-assigned card key — unique per card (the API dedups on the displayed
+    /// chain, so two cards never share a group_key). Used for list identity.
+    public let groupKey: String
 
-    /// Stable identity = transit-leg signature (matches `computeLabels` keys).
-    public var id: String { TripPresentation.itinerarySignature(representative) }
+    /// Stable identity. MUST be the server group_key, not the itinerary signature:
+    /// distinct bundle cards (e.g. "47→25" and "47→125") can be synthesized from
+    /// the SAME exemplar itinerary, so they share `itinerarySignature` and would
+    /// collide as a SwiftUI ForEach id — rendering one card twice (the duplicate
+    /// "47→25" bug). The group_key is distinct per card. Fall back to the signature
+    /// only if a card somehow arrives without a key.
+    public var id: String {
+        groupKey.isEmpty ? TripPresentation.itinerarySignature(representative) : groupKey
+    }
 }
 
 public enum SortMode: String, Sendable, CaseIterable {
@@ -46,7 +56,7 @@ public enum TripPresentation {
                 representative: Itinerary(durationSeconds: 0, startTime: "", endTime: "", transfers: 0, legs: []),
                 linesByLeg: [], lineInfosByLeg: [], fullLinesByLeg: [], enrichedLinesByLeg: [],
                 lineAgencyByLeg: [], lineRouteTypeByLeg: [], lineHeadsignByLeg: [], truncatedByLeg: [],
-                score: card.score
+                score: card.score, groupKey: card.groupKey
             )
         }
         let rep = itineraries[card.representativeIdx]
@@ -117,7 +127,7 @@ public enum TripPresentation {
             fullLinesByLeg: fullLinesByLeg, enrichedLinesByLeg: enrichedLinesByLeg,
             lineAgencyByLeg: lineAgencyByLeg, lineRouteTypeByLeg: lineRouteTypeByLeg,
             lineHeadsignByLeg: lineHeadsignByLeg, truncatedByLeg: truncatedByLeg,
-            score: card.score
+            score: card.score, groupKey: card.groupKey
         )
     }
 
