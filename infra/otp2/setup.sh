@@ -50,8 +50,14 @@ fi
 # 2. OSM extract — reuse MOTIS's copy if present (single source of truth),
 #    else download. Copied (not symlinked) so the container bind-mount resolves.
 if [ -f "${MOTIS_DIR}/data/${OSM}" ]; then
-  log "copying OSM extract from MOTIS data dir"
-  cp -f "${MOTIS_DIR}/data/${OSM}" "${DATA}/${OSM}"
+  if [ "${MOTIS_DIR}/data/${OSM}" -ef "${DATA}/${OSM}" ]; then
+    # Same inode (a prior run hard-linked them) — macOS `cp` errors with
+    # "are identical (not copied)" and set -e would abort the whole rebuild.
+    log "OSM extract already shared with MOTIS (same file), skipping copy"
+  else
+    log "copying OSM extract from MOTIS data dir"
+    cp -f "${MOTIS_DIR}/data/${OSM}" "${DATA}/${OSM}"
+  fi
 else
   log "downloading OSM extract from Geofabrik"
   curl -fsSL -o "${DATA}/${OSM}" "$OSM_URL"
