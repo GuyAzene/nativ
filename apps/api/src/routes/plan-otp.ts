@@ -267,8 +267,40 @@ app.post("/", async (c) => {
   // ── Unified cost weights (one space for OTP cards AND recovered bundles) ──
   const W_WALK = 1.75; // walking ~1.75x as onerous as in-vehicle (Wardman)
   const W_WAIT = 1.0; // transfer/other wait at face value
-  const TRANSFER_PENALTY = 300; // per boarding, seconds (suppresses multi-transfer noise)
   const DEFAULT_HEADWAY = 900; // fallback when route_headway has no sample
+
+  // Escalating transfer penalty (generalized-cost seconds per boarding-after-first).
+  // A transfer is empirically worth ~5-10 in-vehicle minutes (Guo & Wilson MBTA
+  // ~9.5; range 2.3-21.4) and the marginal pain RISES with each change
+  // (Garcia-Martinez: 2nd transfer +22%). Escalating so the FIRST transfer stays
+  // cheap (rail/intercity trips legitimately need one) while the 3rd/4th become
+  // brutal. This is the lever that makes a 1-transfer route beat a faster
+  // 3-transfer one, matching the corpus: Google/Moovit accept +10-14 min to drop a
+  // transfer (docs/corpus-comparison.md #11,#13,#14). Cumulative totals:
+  // 1 xfer 350, 2 xfer 900, 3 xfer 1700, 4 xfer 2600. (Engine walk.boardCost=500
+  // shapes the candidate set; this is the final-ranking arbiter, since otpGc
+  // re-scores from scratch rather than reusing OTP's generalized cost.)
+  const TRANSFER_MARGINAL = [350, 550, 800, 900];
+  const transferCost = (n: number): number => {
+    let c = 0;
+    for (let i = 0; i < n; i++)
+      c += TRANSFER_MARGINAL[Math.min(i, TRANSFER_MARGINAL.length - 1)];
+    return c;
+  };
+  // Micro-transfer (per-leg): a transit leg ridden <=3 min that a short walk could
+  // replace is a boarding that buys nothing (corpus #14: a 4->77 egress split that
+  // Google/Moovit do with a single bus). Penalize each such leg ON TOP of its
+  // transfer cost so the split-egress card is demoted. Soft and per-second, so a
+  // genuinely-needed short hop in sparse service still survives if it is the only
+  // structure. ~the disutility of a pointless boarding (~7 min) minus the tiny ride.
+  const MICRO_RIDE_SEC = 180;
+  const microTransferPenalty = (it: EnrichedItinerary | undefined): number => {
+    let p = 0;
+    for (const l of it?.legs ?? [])
+      if (!isWalk(l.mode) && l.duration_seconds <= MICRO_RIDE_SEC)
+        p += 420 - l.duration_seconds; // 1-min ride -> +360, 3-min -> +240
+    return p;
+  };
 
   // Convex access-walk penalty (docs/walk-vs-service-ranking.md). A long walk to
   // the FIRST boarding hurts FASTER than linearly, so a far boarding must earn a
@@ -427,7 +459,8 @@ app.post("/", async (c) => {
       W_WALK * walk +
       accessWalkConvex(it) +
       W_WAIT * otherWait +
-      TRANSFER_PENALTY * card.transfers
+      transferCost(card.transfers) +
+      microTransferPenalty(it)
     );
   };
   for (const card of otpCards) card.gc = otpGc(card);
@@ -598,8 +631,15 @@ app.post("/", async (c) => {
     const gapPenaltyB = W_WAIT * Math.max(0, realWaitB - accessSec - setR.waitSec);
     const accessConvexB =
       ACCESS_CONVEX_K * Math.max(0, accessSec - ACCESS_FREE_SEC) ** 2;
+    // Same transfer/micro treatment as otpGc, computed from the bundle's real legs.
+    const transitLegsB = legs.filter((lg) => !isWalk(lg.mode)).length;
+    let microB = 0;
+    for (const lg of legs)
+      if (!isWalk(lg.mode) && lg.duration_seconds <= MICRO_RIDE_SEC)
+        microB += 420 - lg.duration_seconds;
     const bundleGc =
-      setR.waitSec + inVehB + W_WALK * walkB + accessConvexB + W_WAIT * otherWaitB + TRANSFER_PENALTY + gapPenaltyB;
+      setR.waitSec + inVehB + W_WALK * walkB + accessConvexB + W_WAIT * otherWaitB +
+      transferCost(Math.max(0, transitLegsB - 1)) + microB + gapPenaltyB;
     const repIdx = candidates.length + bundleItins.length;
     bundleItins.push({
       duration_seconds: Math.round((endMs - startMs) / 1000),
@@ -696,6 +736,19 @@ app.post("/", async (c) => {
       }
     return { total, max };
   };
+  const isLongWalkDirect = (card: OtpCard): boolean => {
+    if (card.mode_pattern === "WALK" || card.transfers !== 0) return false;
+    const w = walkOf(card);
+    return w.max > 720 || w.total > 1200; // >12 min one leg, or >20 min total
+  };
+  // How many transit cards are NOT degenerate long-walk-directs — i.e. real
+  // alternatives. A long-walk direct (347 with 34 min on foot) is dropped only
+  // when such an alternative exists; if it's the only way there (intercity train
+  // whose station is a 16-min walk from the destination, corpus #8), keep it —
+  // emptying the result is worse than a long egress.
+  const viableTransitAlts = all.filter(
+    (c) => c.mode_pattern !== "WALK" && !isLongWalkDirect(c),
+  ).length;
   all = all.filter((card) => {
     if (card.mode_pattern === "WALK") return true;
     // Degenerate: a transit slot with no named line (unresolved OTP leg).
@@ -705,13 +758,7 @@ app.post("/", async (c) => {
       )
     )
       return false;
-    // Long-walk "direct": a 0-transfer single-leg card reachable only via an
-    // absurd walk (e.g. 347 with 34 min on foot) is not a real trip when
-    // transfer options exist.
-    if (card.transfers === 0) {
-      const w = walkOf(card);
-      if (w.max > 720 || w.total > 1200) return false; // >12 min one leg, or >20 min total
-    }
+    if (isLongWalkDirect(card) && viableTransitAlts > 0) return false;
     return true;
   });
 
@@ -774,9 +821,39 @@ app.post("/", async (c) => {
 
   // Single unified ranking by expected cost (OTP cards and bundles compete in
   // the same space), capped to a Moovit-sized handful.
-  const cards = [...all]
-    .sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9))
-    .slice(0, OTP_MAX_CARDS);
+  const ranked = [...all].sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9));
+
+  // Near-tie simplicity — the "band of indifference". Riders (and production
+  // planners) accept a few extra minutes to avoid a transfer: Google takes a
+  // route 14 min slower to drop one (docs/corpus-comparison.md #13,#3,#16). The
+  // gc sort escalates the transfer penalty, but a faster busier card can still
+  // edge out a simpler one inside the band. So walking the ranked list, if a
+  // strictly-simpler card (>=1 fewer transfer, no extra walking) sits below a
+  // leader yet arrives within the band (5 min for 1 fewer transfer, 8 for 2+),
+  // promote it. Tight band + no-extra-walk guard keep it from resurrecting junk.
+  const arrMs = (c: OtpCard) =>
+    c.end_time ? new Date(c.end_time).getTime() : Infinity;
+  for (let i = 0; i < ranked.length; i++) {
+    for (let j = i + 1; j < ranked.length; j++) {
+      const lead = ranked[i];
+      const cand = ranked[j];
+      if (lead.mode_pattern === "WALK" || cand.mode_pattern === "WALK") continue;
+      const saved = lead.transfers - cand.transfers;
+      if (saved < 1) continue;
+      // A transfer is worth ~8-10 in-vehicle minutes (Guo & Wilson), and Google
+      // accepts +14 min to drop one (corpus #13). So the band is generous: 9 min
+      // for the first transfer saved, 12 for two or more. The no-extra-walk guard
+      // below keeps this from trading a transfer for a long detour walk.
+      const bandMin = saved >= 2 ? 12 : 9;
+      const laterMin = (arrMs(cand) - arrMs(lead)) / 60000;
+      if (laterMin <= bandMin && walkOf(cand).total <= walkOf(lead).total + 300) {
+        ranked.splice(j, 1);
+        ranked.splice(i, 0, cand);
+        break;
+      }
+    }
+  }
+  const cards = ranked.slice(0, OTP_MAX_CARDS);
 
   // ── Parallel-line enrichment (strict common-lines, EVERY bus slot) ───────
   // OTP/Pareto returns only the FASTEST line per leg and prunes its parallels —
