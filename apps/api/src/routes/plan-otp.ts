@@ -739,7 +739,13 @@ app.post("/", async (c) => {
   const isLongWalkDirect = (card: OtpCard): boolean => {
     if (card.mode_pattern === "WALK" || card.transfers !== 0) return false;
     const w = walkOf(card);
-    return w.max > 720 || w.total > 1200; // >12 min one leg, or >20 min total
+    // Only ABSURD walks (>25 min one leg, or >40 min total). A direct line with a
+    // 16-22 min access/egress walk is a legitimate fewer-transfers option that
+    // Google and Moovit both surface (corpus #10 direct 397 @22min access, #12
+    // direct 150 @19min egress); the gc already ranks it by its walk cost, so we
+    // keep it as an option instead of forcing a transfer. The original target was
+    // "347 with 34 min on foot" — a single 34-min leg, still caught by max>1500.
+    return w.max > 1500 || w.total > 2400;
   };
   // How many transit cards are NOT degenerate long-walk-directs — i.e. real
   // alternatives. A long-walk direct (347 with 34 min on foot) is dropped only
@@ -761,6 +767,23 @@ app.post("/", async (c) => {
     if (isLongWalkDirect(card) && viableTransitAlts > 0) return false;
     return true;
   });
+
+  // Mid-trip micro-transfer cleanup. A transit leg ridden <=3 min that is NOT the
+  // first (access) leg is the "ride one stop mid-journey" junk (OTP #3331, corpus
+  // #1 36→65, #3 16→76): it adds a boarding for almost no distance. A short FIRST
+  // leg (a quick bus to a station) is legitimate access and is kept (corpus #14
+  // 16→rail→10, #4 29). Drop the mid-micro cards only while >=2 clean transit
+  // cards remain, so sparse ODs that have nothing better are untouched.
+  const hasMidMicro = (c: OtpCard): boolean => {
+    if (c.mode_pattern === "WALK") return false;
+    const transit = (allItins[c.representative_idx]?.legs ?? []).filter(
+      (l) => !isWalk(l.mode),
+    );
+    return transit.some((l, idx) => idx > 0 && l.duration_seconds <= MICRO_RIDE_SEC);
+  };
+  if (all.filter((c) => c.mode_pattern !== "WALK" && !hasMidMicro(c)).length >= 2) {
+    all = all.filter((c) => !hasMidMicro(c));
+  }
 
   // Absurd access detour: a leading walk to the FIRST boarding that is both long
   // in absolute terms AND far worse than the best available access — drop it
@@ -819,6 +842,37 @@ app.post("/", async (c) => {
       });
     }
 
+  // Dedup by DISPLAYED chain: two cards whose visible primary line per slot is the
+  // same read as one rider choice — showing "50→370" or "24→31" twice wastes a
+  // visible slot (corpus #7,#16), even when the underlying bundles differ in their
+  // alternate connectors. Key on the primary (numerically-lowest) line per slot,
+  // matching the badge the rider sees; keep the cheapest-gc instance. A genuinely
+  // different route (25→347 vs 608→347) has a different primary and survives.
+  const primaryOf = (names: string[]): string => {
+    const sorted = [...names].filter(Boolean).sort((a, b) => {
+      const na = Number(a), nb = Number(b);
+      const an = !Number.isNaN(na), bn = !Number.isNaN(nb);
+      if (an && bn) return na - nb;
+      if (an) return -1;
+      if (bn) return 1;
+      return a.localeCompare(b);
+    });
+    return sorted[0] ?? "";
+  };
+  const chainSig = (c: OtpCard) =>
+    c.mode_pattern === "WALK"
+      ? "WALK"
+      : c.transit_slots
+          .map((s) => primaryOf((s.lines ?? []).map((l) => l.route_short_name)))
+          .join(">");
+  const bySig = new Map<string, OtpCard>();
+  for (const c of all) {
+    const k = chainSig(c);
+    const prev = bySig.get(k);
+    if (!prev || (c.gc ?? 1e9) < (prev.gc ?? 1e9)) bySig.set(k, c);
+  }
+  all = [...bySig.values()];
+
   // Single unified ranking by expected cost (OTP cards and bundles compete in
   // the same space), capped to a Moovit-sized handful.
   const ranked = [...all].sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9));
@@ -853,7 +907,10 @@ app.post("/", async (c) => {
       }
     }
   }
-  const cards = ranked.slice(0, OTP_MAX_CARDS);
+  // Cap a little wider than the display limit so the post-enrichment display dedup
+  // (below) still leaves a full set after collapsing any enrichment-induced visual
+  // duplicates.
+  let cards = ranked.slice(0, OTP_MAX_CARDS + 4);
 
   // ── Parallel-line enrichment (strict common-lines, EVERY bus slot) ───────
   // OTP/Pareto returns only the FASTEST line per leg and prunes its parallels —
@@ -924,6 +981,21 @@ app.post("/", async (c) => {
   } catch (err) {
     console.error("[plan/otp2] parallel-line enrichment failed:", err);
   }
+
+  // Post-enrichment display dedup: enrichment can add a lower-numbered parallel
+  // line that changes a card's displayed primary, turning two distinct bundles
+  // into the same visible chain (corpus #7 50→370, #16 24→31). The pre-rank dedup
+  // ran before enrichment and couldn't see this. Collapse here on the final
+  // displayed chain (keeps the first = cheapest-gc), then trim to the display cap.
+  const seenDisplayChain = new Set<string>();
+  cards = cards
+    .filter((c) => {
+      const k = chainSig(c);
+      if (seenDisplayChain.has(k)) return false;
+      seenDisplayChain.add(k);
+      return true;
+    })
+    .slice(0, OTP_MAX_CARDS);
 
   console.log(
     `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length}`,
