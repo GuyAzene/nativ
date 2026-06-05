@@ -168,7 +168,10 @@ export async function findEnrichmentLines(
         ) AS rn
       FROM stop_times st
       WHERE st.stop_id IN (
-        SELECT stop_id FROM stops WHERE parent_station = ${boardingParent}
+        -- match the parent's child poles, OR the stop itself when the parent is
+        -- a leaf stop_id (no parent_station) — else lines boarding at a leaf
+        -- transfer stop (e.g. 34/39 at "מחלף הסירה") are silently missed.
+        SELECT stop_id FROM stops WHERE parent_station = ${boardingParent} OR stop_id = ${boardingParent}
       )
         AND COALESCE(st.pickup_type, 0) = 0
     ),
@@ -181,7 +184,7 @@ export async function findEnrichmentLines(
       SELECT trip_id, MAX(stop_sequence)::int AS last_a_seq
       FROM stop_times
       WHERE stop_id IN (
-        SELECT stop_id FROM stops WHERE parent_station = ${alightingParent}
+        SELECT stop_id FROM stops WHERE parent_station = ${alightingParent} OR stop_id = ${alightingParent}
       )
         AND COALESCE(drop_off_type, 0) = 0
       GROUP BY trip_id

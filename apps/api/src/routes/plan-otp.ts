@@ -29,6 +29,7 @@ import {
   computeServiceDateInIdt,
   queryTimeOffsetSeconds,
   ENRICHMENT_WINDOW_MINUTES_DEFAULT,
+  findEnrichmentLines,
 } from "./plan/enrich";
 
 const app = new Hono();
@@ -705,60 +706,61 @@ app.post("/", async (c) => {
     .sort((a, b) => (a.gc ?? 1e9) - (b.gc ?? 1e9))
     .slice(0, OTP_MAX_CARDS);
 
-  // ── Parallel-line enrichment (destination-side bundle) ───────────────────
+  // ── Parallel-line enrichment (strict common-lines, EVERY bus slot) ───────
   // OTP/Pareto returns only the FASTEST line per leg and prunes its parallels —
-  // so the return trip shows "347 -> 25" instead of "347 -> 24/25/125/126". For
-  // each shown slot, query Postgres for every line serving that
-  // (boarding_parent -> alighting_parent) segment with service in the next hour
-  // and union the missing ones in (source: "enriched"). Reuses the MOTIS-path
-  // findEnrichmentLines (same pickup/drop-off + in-window service rules).
+  // so "25 -> 347" really means "24/25/125/126 -> 347". For EVERY bus slot we
+  // union the lines that serve the SAME (boarding_parent -> alighting_parent)
+  // corridor in the next hour (source: "enriched"). Strict on BOTH endpoints,
+  // which is the substitutability rule a rider actually cares about:
+  //   - ADDS true parallels (24/125/126 share 25's board AND alight) — incl.
+  //     first legs, which the old dest-only pass never touched.
+  //   - does NOT fold different alightings (66 vs 90 share a board but alight at
+  //     different parents — the old "66-vs-90 fold" can't happen here).
+  //   - does NOT fold different corridors (172 vs 25/125 don't share a board) —
+  //     the looseness of the old find_dest_lines (board + dest-proximity) is gone.
+  // Tradeoff vs the old dest-proximity pass: dest lines that land at sibling
+  // poles under DIFFERENT parent_stations (e.g. 34/39) no longer auto-group.
   try {
     const serviceDate = computeServiceDateInIdt(queryIso);
     const winStart = queryTimeOffsetSeconds(queryDate, serviceDate);
-    const winSec = ENRICHMENT_WINDOW_MINUTES_DEFAULT * 60;
-    // Enrich ONLY the LAST transit slot (the destination leg), by lines that LAND
-    // NEAR THE DESTINATION (find_dest_lines), not by exact alighting pole. That
-    // groups parallel dest lines like 34/39 even when they use sibling poles,
-    // while never touching a first/transfer leg (where the 66-vs-90 fold lived).
-    type DestRow = {
-      route_id: string; route_short_name: string; headsign: string | null;
-      agency_id: string | null; route_type: number;
-    };
-    const lastBusSlot = (card: OtpCard) => {
-      const s = card.transit_slots[card.transit_slots.length - 1];
-      return s && s.mode.toUpperCase() === "BUS" && s.from_parent ? s : null;
-    };
-    const parents = new Set<string>();
+    const winEnd = winStart + ENRICHMENT_WINDOW_MINUTES_DEFAULT * 60;
+
+    // Collect every unique (boarding_parent, alighting_parent) pair across all
+    // bus slots, query them in parallel, then merge missing short_names.
+    type Slot = OtpCard["transit_slots"][number];
+    const slotRefs: Array<{ slot: Slot; key: string }> = [];
+    const pairs = new Map<string, { b: string; a: string }>();
     for (const card of cards) {
-      const slot = lastBusSlot(card);
-      if (slot) parents.add(slot.from_parent!);
+      for (const slot of card.transit_slots) {
+        if (slot.mode.toUpperCase() !== "BUS") continue;
+        const b = slot.from_parent;
+        const a = slot.to_parent;
+        if (!b || !a) continue;
+        const key = `${b}|${a}`;
+        slotRefs.push({ slot, key });
+        if (!pairs.has(key)) pairs.set(key, { b, a });
+      }
     }
-    if (parents.size > 0) {
-      const results = new Map<string, DestRow[]>();
+    if (pairs.size > 0) {
+      const cache = new Map<string, Awaited<ReturnType<typeof findEnrichmentLines>>["candidates"]>();
       await Promise.all(
-        [...parents].map(async (parent) => {
+        [...pairs.entries()].map(async ([key, p]) => {
           try {
-            const rows = (await sql`
-              SELECT route_id, route_short_name, headsign, agency_id, route_type
-              FROM find_dest_lines(${parent}, ${to.lat}, ${to.lon}, ${serviceDate}::date, ${winStart}, ${winSec})
-            `) as DestRow[];
-            results.set(parent, rows);
+            const r = await findEnrichmentLines(sql, p.b, p.a, serviceDate, winStart, winEnd);
+            cache.set(key, r.candidates);
           } catch {
-            results.set(parent, []);
+            cache.set(key, []);
           }
         }),
       );
-      for (const card of cards) {
-        const slot = lastBusSlot(card);
-        if (!slot) continue;
-        const cands = results.get(slot.from_parent!) ?? [];
+      for (const { slot, key } of slotRefs) {
+        const cands = cache.get(key) ?? [];
         if (!cands.length) continue;
         const have = new Set(slot.lines.map((l) => l.route_short_name));
-        const added = new Set<string>();
         for (const c of cands) {
           if (slot.lines.length >= 5) break; // keep the glyph readable
-          if (have.has(c.route_short_name) || added.has(c.route_short_name)) continue;
-          added.add(c.route_short_name);
+          if (have.has(c.route_short_name)) continue;
+          have.add(c.route_short_name);
           slot.lines.push({
             route_short_name: c.route_short_name,
             route_id: c.route_id,
