@@ -108,6 +108,17 @@ const upcomingQuery = z.object({
             .filter(Boolean)
         : undefined,
     ),
+  // Optional ISO instant to ANCHOR the board at, instead of "now". The trip
+  // detail passes a leg's planned departure so a FUTURE-dated journey (e.g.
+  // "leave 08:00 tomorrow") shows the scheduled departures around that time,
+  // not the live "next from now" board. The live SIRI overlay is applied only
+  // when `at` is within LIVE_HORIZON of real now (a trip departing imminently);
+  // otherwise the board is schedule-only (realtime:false, no live dots) — you
+  // can't track a bus that hasn't been dispatched.
+  at: z
+    .string()
+    .datetime({ offset: true })
+    .optional(),
 });
 
 app.get("/:id/upcoming", async (c) => {
@@ -120,7 +131,15 @@ app.get("/:id/upcoming", async (c) => {
   if (!parsed.success) {
     return c.json({ error: "invalid_query", issues: parsed.error.issues }, 400);
   }
-  const { minutes, limit, routes } = parsed.data;
+  const { minutes, limit, routes, at } = parsed.data;
+
+  // Anchor instant for the schedule window. `at` lets the trip detail request a
+  // FUTURE leg's departures; absent => now. The SIRI live overlay only makes
+  // sense near real now, so gate it on |at - now|.
+  const LIVE_HORIZON_SEC = 25 * 60;
+  const anchorMs = at ? Date.parse(at) : Date.now();
+  const anchorIso = new Date(anchorMs).toISOString();
+  const liveMode = Math.abs(anchorMs - Date.now()) <= LIVE_HORIZON_SEC * 1000;
 
   // Compare departures as seconds-since-midnight, not strings. GTFS
   // encodes after-midnight service-day extensions as HH >= 24 (e.g.
@@ -142,14 +161,18 @@ app.get("/:id/upcoming", async (c) => {
   // that have a live prediction. scheduled_epoch is the absolute UTC instant
   // of the scheduled departure, so we can sort live + scheduled rows on one
   // comparable time axis.
-  const LATE_GRACE = 3600;
+  // For a live (now) board, widen the lower bound by LATE_GRACE so a late bus
+  // keeps its row. For a future scheduled board there's no live prediction to
+  // resurface, so anchor the window at the planned time forward (only a small
+  // grace), else a "leave 08:00" board would lead with 07:00 departures.
+  const LATE_GRACE = liveMode ? 3600 : 300;
   const departures = await sql`
     WITH now_local AS (
       SELECT
-        DATE(NOW() AT TIME ZONE 'Asia/Jerusalem') AS today,
-        EXTRACT(EPOCH FROM (NOW() AT TIME ZONE 'Asia/Jerusalem')::time)::int
+        DATE(${anchorIso}::timestamptz AT TIME ZONE 'Asia/Jerusalem') AS today,
+        EXTRACT(EPOCH FROM (${anchorIso}::timestamptz AT TIME ZONE 'Asia/Jerusalem')::time)::int
           AS now_sec,
-        EXTRACT(DOW FROM DATE(NOW() AT TIME ZONE 'Asia/Jerusalem'))::int
+        EXTRACT(DOW FROM DATE(${anchorIso}::timestamptz AT TIME ZONE 'Asia/Jerusalem'))::int
           AS dow
     )
     SELECT
@@ -240,7 +263,7 @@ app.get("/:id/upcoming", async (c) => {
   let siriArrivals: TripArrival[] = [];
   let stopLat: number | null = null;
   let stopLon: number | null = null;
-  if ((siriEnabled() || SIRI_BRIDGE_URL) && departures.length > 0) {
+  if ((siriEnabled() || SIRI_BRIDGE_URL) && departures.length > 0 && liveMode) {
     try {
       const codeRows = await sql`
         SELECT stop_code, stop_lat, stop_lon FROM stops WHERE stop_id = ${id} LIMIT 1

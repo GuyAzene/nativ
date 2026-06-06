@@ -92,9 +92,14 @@ public struct APIClient: Sendable {
     /// board to a journey's boarding group — the trip detail's "next arrival across
     /// the group, soonest first". Pass the UNION of all route_ids per line (a
     /// short_name can map to several), which the plan slot's lines carry.
+    /// `at` (ISO instant) anchors the board at a planned time instead of "now" —
+    /// the trip detail passes a leg's planned departure so a FUTURE-dated journey
+    /// shows the scheduled departures around then (server returns realtime:false,
+    /// no live dots) rather than the live "next from now" board.
     public func upcoming(
-        stopId: String, minutes: Int = 60, limit: Int = 50, routes: [String] = []
-    ) async throws -> [UpcomingDeparture] {
+        stopId: String, minutes: Int = 60, limit: Int = 50, routes: [String] = [],
+        at: String? = nil
+    ) async throws -> UpcomingResponse {
         let encoded = stopId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? stopId
         var q: [URLQueryItem] = [
             .init(name: "minutes", value: String(minutes)),
@@ -103,7 +108,8 @@ public struct APIClient: Sendable {
         if !routes.isEmpty {
             q.append(.init(name: "routes", value: routes.joined(separator: ",")))
         }
-        return try await get("/stops/\(encoded)/upcoming", q, as: UpcomingResponse.self).departures
+        if let at { q.append(.init(name: "at", value: at)) }
+        return try await get("/stops/\(encoded)/upcoming", q, as: UpcomingResponse.self)
     }
 
     public func geocode(text: String, bias: (lat: Double, lon: Double)? = nil) async throws -> [GeocodeResult] {

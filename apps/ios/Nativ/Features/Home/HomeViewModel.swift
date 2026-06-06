@@ -77,7 +77,7 @@ final class HomeViewModel {
     func loadUpcoming(_ stopId: String, silent: Bool) async {
         if !silent { departures[stopId] = .loading }
         do {
-            let deps = try await api.upcoming(stopId: stopId)
+            let deps = try await api.upcoming(stopId: stopId).departures
             departures[stopId] = .loaded(deps)
             groupsByStop[stopId] = computeGroups(deps, now: Date())
         } catch is CancellationError {

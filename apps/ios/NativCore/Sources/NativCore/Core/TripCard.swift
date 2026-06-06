@@ -254,13 +254,33 @@ public extension TripCard {
     /// slot and ALL their variant ids (a `short_name` can map to several, e.g. line
     /// 24 = 22825 + 2362). Pass to `APIClient.upcoming(routes:)` so the live board
     /// shows the next arrival across the whole folded group, soonest first.
-    var boardingRouteIds: [String] {
-        guard let i = boardingLegIndex, i < lineInfosByLeg.count else { return [] }
+    var boardingRouteIds: [String] { routeIds(forLeg: boardingLegIndex ?? -1) }
+
+    /// Indices of every transit (non-walk) leg of the representative. Each unfolds
+    /// into its own group of options in the trip detail (not just the boarding leg
+    /// — the onward "24/25/125/126" group must show all four, not only its rep).
+    var transitLegIndices: [Int] {
+        representative.legs.enumerated()
+            .filter { $0.element.mode.uppercased() != "WALK" }
+            .map(\.offset)
+    }
+
+    /// Union of GTFS `route_id`s for the group serving a given leg index — the
+    /// onward leg's folded lines too, so `/upcoming?routes=` returns the whole
+    /// group's departures, not just the representative.
+    func routeIds(forLeg i: Int) -> [String] {
+        guard i >= 0, i < lineInfosByLeg.count else { return [] }
         var seen = Set<String>()
         var out: [String] = []
         for info in lineInfosByLeg[i] {
             for id in info.routeIds where seen.insert(id).inserted { out.append(id) }
         }
         return out
+    }
+
+    /// The board `stop_id` for a given transit leg (where the rider boards it).
+    func boardStopId(forLeg i: Int) -> String? {
+        guard i >= 0, i < representative.legs.count else { return nil }
+        return representative.legs[i].from.stopId
     }
 }

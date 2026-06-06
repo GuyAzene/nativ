@@ -313,48 +313,58 @@ async function backfill(itins: EnrichedItinerary[]): Promise<void> {
 // Bundle legs are synthesized (build_bundle_trip returns sec-offsets + route_ids,
 // no trip_id or shape), so they reach the client without a `trip_id` (no per-leg
 // stop list, no live-board match) and without `geometry` (the map draws a straight
-// line, not the route's true shape — the "generic map" + "347 has no shape"
-// reports). Attach a representative trip_id + encoded shape per route_id: the same
-// direction-correct display metadata /lines/path uses. Batched — one pass over the
-// distinct bundle-leg route_ids; preferentially picks a trip that HAS a shape.
+// line, not the route's true shape). Attach a representative trip_id + an encoded
+// shape per leg. The shape is CLIPPED to the ridden board->alight segment via
+// ST_LineSubstring of the route shape between the two stops' projections — drawing
+// the whole route end-to-end (the "map shows the entire line" report) is wrong; an
+// OTP-native leg's geometry is already just the ridden portion, so a bundle leg
+// must match. Batched per-leg (board/alight differ per leg), one query.
 async function attachBundleLegMeta(
   itins: EnrichedItinerary[],
 ): Promise<void> {
-  const routeIds = new Set<string>();
+  const targets: EnrichedLeg[] = [];
   for (const it of itins)
     for (const leg of it.legs)
       if (!isWalk(leg.mode) && leg.route_id && (!leg.trip_id || !leg.geometry))
-        routeIds.add(leg.route_id);
-  if (routeIds.size === 0) return;
-  const meta = new Map<string, { trip_id: string; geometry?: string }>();
-  try {
-    const rows = (await sql`
-      SELECT DISTINCT ON (t.route_id)
-             t.route_id, t.trip_id,
-             ST_AsEncodedPolyline(sg.geom_geom) AS geometry
-      FROM trips t
-      LEFT JOIN shape_geom sg ON sg.shape_id = t.shape_id
-      WHERE t.route_id IN ${sql([...routeIds])}
-      ORDER BY t.route_id, (t.shape_id IS NULL), t.trip_id
-    `) as Array<{ route_id: string; trip_id: string; geometry: string | null }>;
-    for (const r of rows)
-      meta.set(r.route_id, {
-        trip_id: r.trip_id,
-        geometry: r.geometry ?? undefined,
-      });
-  } catch (err) {
-    console.error("[plan/otp2] bundle leg meta failed:", err);
-    return;
-  }
-  for (const it of itins)
-    for (const leg of it.legs)
-      if (!isWalk(leg.mode) && leg.route_id) {
-        const m = meta.get(leg.route_id);
-        if (m) {
-          if (!leg.trip_id) leg.trip_id = m.trip_id;
-          if (!leg.geometry && m.geometry) leg.geometry = m.geometry;
+        targets.push(leg);
+  if (targets.length === 0) return;
+  // One scalar-param query per bundle leg (there are only a handful), run in
+  // parallel. Deliberately NOT an unnest/array batch: bun:sql does not bind a JS
+  // array as a PG array here, so the array form silently returned zero rows.
+  await Promise.all(
+    targets.map(async (leg) => {
+      try {
+        const [row] = (await sql`
+          WITH rep AS (
+            SELECT t.trip_id, t.shape_id
+            FROM trips t
+            WHERE t.route_id = ${leg.route_id!}
+            ORDER BY (t.shape_id IS NULL), t.trip_id
+            LIMIT 1
+          )
+          SELECT rep.trip_id,
+            CASE WHEN sg.geom_geom IS NULL THEN NULL ELSE
+              ST_AsEncodedPolyline(
+                ST_LineSubstring(sg.geom_geom, LEAST(f.b_frac, f.a_frac), GREATEST(f.b_frac, f.a_frac))
+              )
+            END AS geometry
+          FROM rep
+          LEFT JOIN shape_geom sg ON sg.shape_id = rep.shape_id
+          LEFT JOIN LATERAL (
+            SELECT
+              ST_LineLocatePoint(sg.geom_geom, ST_SetSRID(ST_MakePoint(${leg.from.lon}, ${leg.from.lat}), 4326)) AS b_frac,
+              ST_LineLocatePoint(sg.geom_geom, ST_SetSRID(ST_MakePoint(${leg.to.lon}, ${leg.to.lat}), 4326)) AS a_frac
+          ) f ON TRUE
+        `) as Array<{ trip_id: string; geometry: string | null }>;
+        if (row) {
+          if (!leg.trip_id) leg.trip_id = row.trip_id;
+          if (!leg.geometry && row.geometry) leg.geometry = row.geometry;
         }
+      } catch (err) {
+        console.error("[plan/otp2] bundle leg meta (per-leg) failed:", err);
       }
+    }),
+  );
 }
 
 // Raw row shape returned by recover_corridor_bundles (per-line aligned arrays).
