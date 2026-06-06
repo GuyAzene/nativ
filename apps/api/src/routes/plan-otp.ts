@@ -1165,6 +1165,55 @@ app.post("/", async (c) => {
     all = all.filter((c) => !dominated.has(c));
   }
 
+  // ── Direct-shadow dominance ───────────────────────────────────────────────
+  // Theory (Spiess-Florian optimal strategies / Chriqui-Robillard common lines):
+  // a transfer to the SAME destination station is dominated by riding a DIRECT line
+  // to the end — the backward hyperpath search prunes "alight and re-board to the
+  // same place". You wouldn't get off the 24 (which already reaches צומת המשכיות) to
+  // catch 47 to that SAME station unless it saves more than the interchange penalty.
+  // Wardman 2004: a pure interchange costs ~10 equivalent in-vehicle minutes (range
+  // 5-15). So a transfer card whose final stop is in the same cluster as an
+  // accessible direct, and which does NOT arrive > ~10 min earlier than that direct,
+  // is redundant and dropped. A transfer to a genuinely DIFFERENT station (different
+  // alight cluster) is kept. This also resolves the badge/rep mismatch, since those
+  // were exactly the dominated same-station transfer cards.
+  const SHADOW_SAVE_MS = 10 * 60 * 1000; // Wardman interchange penalty (~10 min)
+  const SHADOW_CLUSTER_M = 250; // "same destination" radius (parent_station is absent in MoT, so cluster by distance)
+  {
+    const transit = all.filter((c) => c.mode_pattern !== "WALK");
+    // final transit alight coordinate of a card (the destination it actually reaches)
+    const finalAlightOf = (c: OtpCard) => {
+      const legs = (allItins[c.representative_idx]?.legs ?? []).filter(
+        (l) => !isWalk(l.mode),
+      );
+      const last = legs[legs.length - 1];
+      return last ? { lat: last.to.lat, lon: last.to.lon } : null;
+    };
+    // accessible directs (0-transfer) and where/when they arrive
+    const directs = transit
+      .filter((c) => c.transfers === 0 && accessWalkSec(c) <= 600)
+      .map((c) => ({ pt: finalAlightOf(c), arr: arrMsOf(c) }))
+      .filter((d) => d.pt) as { pt: { lat: number; lon: number }; arr: number }[];
+    const shadowed = new Set<OtpCard>();
+    for (const c of transit) {
+      if (c.transfers === 0) continue;
+      const pt = finalAlightOf(c);
+      if (!pt) continue;
+      for (const d of directs) {
+        // same destination cluster (within ~250m) AND not arriving > ~10 min before
+        // the direct -> dominated by riding the direct line to the end.
+        if (
+          haversineM(pt.lat, pt.lon, d.pt.lat, d.pt.lon) <= SHADOW_CLUSTER_M &&
+          arrMsOf(c) >= d.arr - SHADOW_SAVE_MS
+        ) {
+          shadowed.add(c);
+          break;
+        }
+      }
+    }
+    all = all.filter((c) => !shadowed.has(c));
+  }
+
   // Collapse same-label lines within a slot (several Israel Railways routes all
   // labeled "רכבת" → one train badge). Distinct short_names (a real 24/25/125/126
   // bundle) are untouched.
