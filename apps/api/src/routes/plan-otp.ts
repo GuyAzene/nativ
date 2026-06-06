@@ -859,9 +859,6 @@ app.post("/", async (c) => {
   // dest on the SAME trip, soonest departure in window. Add only the ones not
   // already shown as a 0-transfer card, ranked by arrival, capped, and gated to a
   // competitive arrival (not a milk-run detour). Purely additive — drops nothing.
-  let __directRows = 0;
-  let __directPicks = 0;
-  let __directBestArr = "";
   {
     const MAX_DIRECT_RECOVER = 3;
     const directWinEnd = bundleAfterSec + 45 * 60;
@@ -939,8 +936,6 @@ app.post("/", async (c) => {
       );
       const bestArr = builtArr.length ? Math.min(...builtArr) : Infinity;
       const COMPETITIVE_MS = 25 * 60 * 1000;
-      __directRows = directRows.length;
-      __directBestArr = `${directRows.map((r) => r.route_short_name).join(",")}|best=${Number.isFinite(bestArr) ? msToIso(bestArr) : "inf"}`;
 
       const picks = directRows
         .filter((row) => !shownDirect.has(row.route_short_name))
@@ -950,7 +945,6 @@ app.post("/", async (c) => {
         )
         .sort((a, b) => a.arrMs - b.arrMs)
         .slice(0, MAX_DIRECT_RECOVER);
-      __directPicks = picks.length;
 
       for (const { row } of picks) {
         const depSec = Number(row.dep_sec);
@@ -1851,9 +1845,6 @@ app.post("/", async (c) => {
       fallback_active: false,
       buffer_adjusted_count: 0,
       proximity_violations: [],
-      direct_rows: __directRows,
-      direct_picks: __directPicks,
-      direct_debug: __directBestArr,
     },
   });
 });
