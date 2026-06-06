@@ -15,6 +15,10 @@ final class ResultsViewModel {
     var state: LoadState = .loading
     /// Server-ranked top-N, ordered by best (score). No client sort modes.
     private(set) var visibleCards: [TripCard] = []
+    /// When the visible cards were last fetched. Drives the foreground-refresh
+    /// in TravelView so results never go stale across a backgrounding, a server
+    /// deploy, or (for "leave now") the passage of time.
+    private(set) var lastLoadedAt: Date?
 
     private let api = AppConfig.api
 
@@ -31,6 +35,7 @@ final class ResultsViewModel {
             let cards = resp.cards.prefix(TripPresentation.maxVisibleCards)
                 .map { TripPresentation.cardToTripCard($0, itineraries: resp.itineraries) }
             visibleCards = TripPresentation.sortByMode(Array(cards), .best)
+            lastLoadedAt = Date()
             state = visibleCards.isEmpty ? .empty : .loaded
         } catch is CancellationError {
             // superseded

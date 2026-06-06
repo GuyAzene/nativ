@@ -13,6 +13,7 @@ enum HomeMode: Hashable { case find, departures }
 /// step-by-step directions.
 struct TravelView: View {
     @Environment(LocationService.self) private var location
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var homeVM = HomeViewModel()
     @State private var searchVM = SearchViewModel()
@@ -92,6 +93,15 @@ struct TravelView: View {
         // Changing depart time / arrive-by while results are up re-runs the plan.
         .onChange(of: searchVM.departTime) { _, _ in reloadForTimeChange() }
         .onChange(of: searchVM.arriveBy) { _, _ in reloadForTimeChange() }
+        // Never show stale journeys. When the app returns to the foreground with a
+        // results list up, re-run the plan so a server deploy, a feed refresh, or
+        // (for "leave now") elapsed time can't leave the rider staring at old cards.
+        // 30 s guard so quick app-switches don't re-shuffle the list needlessly.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, showingResults else { return }
+            if let t = resultsVM.lastLoadedAt, Date().timeIntervalSince(t) < 30 { return }
+            reloadForTimeChange()
+        }
         // Map follows the checkpoint: as the sheet resizes, re-frame so the user's
         // location stays at the center of the *visible* map. Then the same point is
         // under the recenter button at every checkpoint (pressing it changes nothing).
