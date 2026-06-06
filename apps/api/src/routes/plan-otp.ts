@@ -466,7 +466,7 @@ app.post("/", async (c) => {
             SELECT dest_route_id, dest_short_name, transfer_stop, board_parent,
                    boarding_lines, boarding_route_ids,
                    boarding_headways_sec, boarding_ride_sec, transfer_walk_m
-            FROM recover_corridor_bundles(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon}, ${dow}, ${hour}, ${destRoutes.join(",")})
+            FROM recover_corridor_bundles(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon}, ${dow}, ${hour}, ${destRoutes.join(",")}, 400, 150, 1)
           `) as BundleRow[]);
   } catch (err) {
     console.error("[plan/otp2] corridor-bundle recovery failed:", err);
@@ -634,13 +634,25 @@ app.post("/", async (c) => {
       return `${first}|${last}`;
     }),
   );
-  // Dedupe rows resolving to the same (board_parent, transfer, dest) (parent
-  // variants), keeping the widest candidate line set.
+  // Dedupe rows. MULTI-line bundles (>=2 boarding lines) key on
+  // (board_parent, transfer, dest), keeping the widest line set. SINGLE feeders
+  // (1 boarding line, e.g. 90->347, 66->347 — strong single rides to a far dest
+  // that OTP's Pareto search delayed/pruned and the >=2 bundle layer skips) key on
+  // (board_parent, dest) only, keeping the FASTEST connection to the transfer, so a
+  // feeder reachable via 7 transfer stops becomes one card, not seven builds.
+  const rideOf = (r: BundleRow) =>
+    Math.min(...(r.boarding_ride_sec ?? [Infinity]).map((s) => Number(s) || Infinity));
   const byKey = new Map<string, BundleRow>();
   for (const r of bundleRows) {
-    const k = `${r.board_parent}|${r.transfer_stop}|${r.dest_route_id}`;
+    const single = (r.boarding_lines?.length ?? 0) === 1;
+    const k = single
+      ? `S|${r.board_parent}|${r.dest_route_id}`
+      : `${r.board_parent}|${r.transfer_stop}|${r.dest_route_id}`;
     const ex = byKey.get(k);
-    if (!ex || (r.boarding_lines?.length ?? 0) > (ex.boarding_lines?.length ?? 0))
+    if (!ex) byKey.set(k, r);
+    else if (single) {
+      if (rideOf(r) < rideOf(ex)) byKey.set(k, r); // keep fastest feeder
+    } else if ((r.boarding_lines?.length ?? 0) > (ex.boarding_lines?.length ?? 0))
       byKey.set(k, r);
   }
 
@@ -659,7 +671,17 @@ app.post("/", async (c) => {
   const serviceMidnightMs = queryDate.getTime() - bundleWinStart * 1000;
   const ACCESS_FLOOR_SEC = 240; // earliest board = now + walk/ready floor
   const bundleAfterSec = bundleWinStart + ACCESS_FLOOR_SEC;
-  for (const r of byKey.values()) {
+  // Build single feeders (90->347) fastest-first so the cap keeps the best ones, and
+  // bound how many we build (each is one build_bundle_trip query — keeps latency sane).
+  const MAX_SINGLE_FEEDERS = 8;
+  let singleFeedersBuilt = 0;
+  const orderedRows = [...byKey.values()].sort((a, b) => {
+    const as = (a.boarding_lines?.length ?? 0) === 1 ? 1 : 0;
+    const bs = (b.boarding_lines?.length ?? 0) === 1 ? 1 : 0;
+    if (as !== bs) return as - bs; // multi-line bundles first
+    return rideOf(a) - rideOf(b); // then fastest feeder first
+  });
+  for (const r of orderedRows) {
     if (directLines.has(r.dest_short_name)) continue; // dest is a doorstep direct ride — no transfer needed
     if (originBoardableLines.has(r.dest_short_name)) continue; // dest line is parallel to the boarding set at the origin (degenerate "25/125/126 -> 24")
     // Candidate first-leg lines for the greedy set (one per route_id; the
@@ -681,7 +703,11 @@ app.post("/", async (c) => {
       nameSeen.add(n);
       return true;
     });
-    if (memberLines.length < 2) continue; // greedy trimmed it below a bundle
+    if (memberLines.length === 0) continue;
+    // Single feeders (90->347) are allowed but bounded; >=2-line bundles unbounded.
+    if (memberLines.length === 1) {
+      if (singleFeedersBuilt >= MAX_SINGLE_FEEDERS) continue;
+    }
 
     const sig = `${memberLines
       .map((m) => m.route_short_name)
@@ -783,6 +809,7 @@ app.post("/", async (c) => {
       legs,
     });
 
+    if (memberLines.length === 1) singleFeedersBuilt++;
     bundleCards.push({
       group_key: `BUNDLE:${r.board_parent}>${r.transfer_stop}>${r.dest_route_id}`,
       mode_pattern: "BUS-BUS",
