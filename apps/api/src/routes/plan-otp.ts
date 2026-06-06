@@ -1595,6 +1595,7 @@ app.post("/", async (c) => {
   // duplicates.
   let cards = ranked.slice(0, OTP_MAX_CARDS + 4);
 
+  const __tPreEnrich = Date.now();
   // ── Parallel-line enrichment (strict common-lines, EVERY bus slot) ───────
   // OTP/Pareto returns only the FASTEST line per leg and prunes its parallels —
   // so "25 -> 347" really means "24/25/125/126 -> 347". For EVERY bus slot we
@@ -1715,6 +1716,7 @@ app.post("/", async (c) => {
   } catch (err) {
     console.error("[plan/otp2] parallel-line enrichment failed:", err);
   }
+  const __enrichMs = Date.now() - __tPreEnrich;
 
   // Clean enrichment's cross-slot pollution: enrichment adds parallel lines per slot,
   // and a long direct line (the 24 in route 22826) gets tagged onto BOTH the board AND
@@ -1759,7 +1761,7 @@ app.post("/", async (c) => {
     .slice(0, OTP_MAX_CARDS);
 
   console.log(
-    `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length} otp_ms=${__otpMs} post_ms=${Date.now() - __t0 - __otpMs} total_ms=${Date.now() - __t0}`,
+    `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length} otp_ms=${__otpMs} enrich_ms=${__enrichMs} post_ms=${Date.now() - __t0 - __otpMs} total_ms=${Date.now() - __t0}`,
   );
 
   // ── Adapt to the PlanV2Response shape the mobile app consumes ────────────
