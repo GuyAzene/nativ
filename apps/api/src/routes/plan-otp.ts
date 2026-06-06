@@ -850,6 +850,171 @@ app.post("/", async (c) => {
     });
   }
 
+  // ── Direct one-seat recovery ──────────────────────────────────────────────
+  // OTP's Pareto search drops a one-seat ride when some transfer arrives a few
+  // minutes earlier (it keeps 24->47 and prunes the direct 24), but every app
+  // (Moovit, Google, busnearby) shows the one-seat option and riders explicitly
+  // want it ("where is 24 by itself?"). Recover it straight from the schedule:
+  // any route with a real trip boarding near the origin AND alighting near the
+  // dest on the SAME trip, soonest departure in window. Add only the ones not
+  // already shown as a 0-transfer card, ranked by arrival, capped, and gated to a
+  // competitive arrival (not a milk-run detour). Purely additive — drops nothing.
+  {
+    const MAX_DIRECT_RECOVER = 3;
+    const directWinEnd = bundleAfterSec + 45 * 60;
+    // short_names already on screen as a one-seat (0-transfer) card
+    const shownDirect = new Set<string>();
+    for (const c of otpCards)
+      if (c.transfers === 0)
+        for (const l of c.transit_slots[0]?.lines ?? [])
+          if (l.route_short_name) shownDirect.add(l.route_short_name);
+    try {
+      const directRows = (await sql`
+        WITH
+        og AS (SELECT ST_SetSRID(ST_MakePoint(${from.lon}, ${from.lat}),4326)::geography g),
+        dg AS (SELECT ST_SetSRID(ST_MakePoint(${to.lon}, ${to.lat}),4326)::geography g),
+        o_stops AS (SELECT s.stop_id FROM stops s, og WHERE ST_DWithin(s.geom, og.g, 350)),
+        d_stops AS (SELECT s.stop_id FROM stops s, dg WHERE ST_DWithin(s.geom, dg.g, 400)),
+        svc AS (
+          SELECT t.trip_id, t.route_id, t.trip_headsign
+          FROM trips t JOIN calendar c ON c.service_id = t.service_id
+          WHERE c.start_date::date <= ${bundleServiceDate}::date
+            AND c.end_date::date   >= ${bundleServiceDate}::date
+            AND CASE EXTRACT(DOW FROM ${bundleServiceDate}::date)::int
+              WHEN 0 THEN c.sunday WHEN 1 THEN c.monday WHEN 2 THEN c.tuesday
+              WHEN 3 THEN c.wednesday WHEN 4 THEN c.thursday WHEN 5 THEN c.friday
+              WHEN 6 THEN c.saturday END = 1
+        ),
+        board AS (
+          SELECT s.route_id, s.trip_id, s.trip_headsign, st.stop_id AS board_stop,
+                 st.stop_sequence AS bseq,
+                 EXTRACT(EPOCH FROM st.departure_time::interval)::int AS dep_sec
+          FROM svc s
+          JOIN stop_times st ON st.trip_id = s.trip_id
+          JOIN o_stops o ON o.stop_id = st.stop_id
+          WHERE COALESCE(st.pickup_type, 0) = 0
+            AND EXTRACT(EPOCH FROM st.departure_time::interval)::int >= ${bundleAfterSec}
+            AND EXTRACT(EPOCH FROM st.departure_time::interval)::int <= ${directWinEnd}
+        ),
+        joined AS (
+          SELECT b.route_id, b.trip_id, b.trip_headsign, b.board_stop, b.bseq, b.dep_sec,
+                 a.stop_id AS alight_stop,
+                 MIN(EXTRACT(EPOCH FROM a.arrival_time::interval)::int) AS arr_sec
+          FROM board b
+          JOIN stop_times a ON a.trip_id = b.trip_id AND a.stop_sequence > b.bseq
+          JOIN d_stops d ON d.stop_id = a.stop_id
+          WHERE COALESCE(a.drop_off_type, 0) = 0
+          GROUP BY b.route_id, b.trip_id, b.trip_headsign, b.board_stop, b.bseq, b.dep_sec, a.stop_id
+        )
+        SELECT DISTINCT ON (j.route_id)
+               j.route_id, r.route_short_name, j.trip_headsign,
+               j.board_stop, bs.stop_name AS bname,
+               ST_Y(bs.geom::geometry) AS blat, ST_X(bs.geom::geometry) AS blon, j.dep_sec,
+               j.alight_stop, als.stop_name AS aname,
+               ST_Y(als.geom::geometry) AS alat, ST_X(als.geom::geometry) AS alon, j.arr_sec
+        FROM joined j
+        JOIN routes r ON r.route_id = j.route_id
+        JOIN stops bs ON bs.stop_id = j.board_stop
+        JOIN stops als ON als.stop_id = j.alight_stop
+        ORDER BY j.route_id, j.dep_sec, j.arr_sec
+      `) as Array<{
+        route_id: string; route_short_name: string; trip_headsign: string | null;
+        board_stop: string; bname: string; blat: number; blon: number; dep_sec: number;
+        alight_stop: string; aname: string; alat: number; alon: number; arr_sec: number;
+      }>;
+
+      const builtArr = [...otpCards, ...bundleCards].map((c) =>
+        new Date(c.end_time).getTime(),
+      );
+      const bestArr = builtArr.length ? Math.min(...builtArr) : Infinity;
+      const COMPETITIVE_MS = 25 * 60 * 1000;
+
+      const picks = directRows
+        .filter((row) => !shownDirect.has(row.route_short_name))
+        .map((row) => ({ row, arrMs: serviceMidnightMs + Number(row.arr_sec) * 1000 }))
+        .filter(
+          (p) => !Number.isFinite(bestArr) || p.arrMs <= bestArr + COMPETITIVE_MS,
+        )
+        .sort((a, b) => a.arrMs - b.arrMs)
+        .slice(0, MAX_DIRECT_RECOVER);
+
+      for (const { row } of picks) {
+        const depSec = Number(row.dep_sec);
+        const arrSec = Number(row.arr_sec);
+        const absSec = (sec: number) => msToIso(serviceMidnightMs + sec * 1000);
+        const boardStop = { name: row.bname, lat: Number(row.blat), lon: Number(row.blon), stop_id: row.board_stop };
+        const alightStop = { name: row.aname, lat: Number(row.alat), lon: Number(row.alon), stop_id: row.alight_stop };
+        const accSec = walkSec(from.lat, from.lon, boardStop.lat, boardStop.lon);
+        const egrSec = walkSec(alightStop.lat, alightStop.lon, to.lat, to.lon);
+        const realBoardMs = serviceMidnightMs + depSec * 1000;
+        const accStartMs = Math.max(queryDate.getTime(), realBoardMs - accSec * 1000);
+        const hs = row.trip_headsign ?? undefined;
+        const legs: EnrichedLeg[] = [
+          { mode: "WALK", from: { name: "", lat: from.lat, lon: from.lon }, to: boardStop,
+            start_time: msToIso(accStartMs), end_time: absSec(depSec),
+            duration_seconds: Math.round((realBoardMs - accStartMs) / 1000) },
+          { mode: "BUS", from: boardStop, to: alightStop,
+            start_time: absSec(depSec), end_time: absSec(arrSec),
+            duration_seconds: Math.max(0, arrSec - depSec),
+            route_short_name: row.route_short_name, route_id: row.route_id, headsign: hs },
+          { mode: "WALK", from: alightStop, to: { name: "Destination", lat: to.lat, lon: to.lon },
+            start_time: absSec(arrSec),
+            end_time: msToIso(serviceMidnightMs + (arrSec + egrSec) * 1000),
+            duration_seconds: egrSec },
+        ];
+        const startMs = new Date(legs[0].start_time).getTime();
+        const endMs = serviceMidnightMs + (arrSec + egrSec) * 1000;
+        let inVeh = 0;
+        let walkD = 0;
+        for (const lg of legs) {
+          if (isWalk(lg.mode)) walkD += lg.duration_seconds;
+          else inVeh += lg.duration_seconds;
+        }
+        const accessSec = legs[0].duration_seconds;
+        const realWait = Math.max(0, (realBoardMs - queryDate.getTime()) / 1000);
+        const hw = headwayMap.get(row.route_id) ?? DEFAULT_HEADWAY;
+        const firstWait = combinedWaitSec([hw], [cvOf(row.route_short_name)]);
+        const gapPenalty = W_WAIT * Math.max(0, realWait - accessSec - firstWait);
+        const accessConvex =
+          ACCESS_CONVEX_K * Math.max(0, accessSec - ACCESS_FREE_SEC) ** 2;
+        const directGc =
+          firstWait + inVeh + W_WALK * walkD + accessConvex + gapPenalty;
+        const repIdx = candidates.length + bundleItins.length;
+        bundleItins.push({
+          duration_seconds: Math.round((endMs - startMs) / 1000),
+          start_time: legs[0].start_time,
+          end_time: msToIso(endMs),
+          transfers: 0,
+          legs,
+        });
+        bundleCards.push({
+          group_key: `DIRECT:${row.route_id}`,
+          mode_pattern: "BUS",
+          transfers: 0,
+          duration_seconds: Math.round((endMs - startMs) / 1000),
+          start_time: legs[0].start_time,
+          end_time: msToIso(endMs),
+          representative_idx: repIdx,
+          is_bundle: false,
+          gc: directGc,
+          transit_slots: [
+            {
+              mode: "BUS",
+              from_name: boardStop.name,
+              to_name: alightStop.name,
+              from_stop_id: boardStop.stop_id,
+              lines: [{ route_short_name: row.route_short_name, route_id: row.route_id, headsign: hs }],
+            },
+          ],
+          variant_idxs: [],
+        });
+        shownDirect.add(row.route_short_name);
+      }
+    } catch (err) {
+      console.error("[plan/otp2] direct one-seat recovery failed:", err);
+    }
+  }
+
   // ── Per-line dedupe, scoped per destination ──────────────────────────────
   // A boarding line shouldn't appear in two cards to the SAME destination —
   // keep it on its lowest-gc card (now unified, so the comparison is fair: a
