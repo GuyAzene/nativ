@@ -459,6 +459,7 @@ app.post("/", async (c) => {
     ),
   ];
 
+  const __tRecov0 = Date.now();
   // ── Corridor-bundle recovery (per-line ingredients from Postgres) ────────
   let bundleRows: BundleRow[] = [];
   try {
@@ -1025,6 +1026,7 @@ app.post("/", async (c) => {
       console.error("[plan/otp2] direct one-seat recovery failed:", err);
     }
   }
+  const __recovMs = Date.now() - __tRecov0;
 
   // ── Per-line dedupe, scoped per destination ──────────────────────────────
   // A boarding line shouldn't appear in two cards to the SAME destination —
@@ -1761,7 +1763,7 @@ app.post("/", async (c) => {
     .slice(0, OTP_MAX_CARDS);
 
   console.log(
-    `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length} otp_ms=${__otpMs} enrich_ms=${__enrichMs} post_ms=${Date.now() - __t0 - __otpMs} total_ms=${Date.now() - __t0}`,
+    `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length} otp_ms=${__otpMs} enrich_ms=${__enrichMs} recov_ms=${__recovMs} post_ms=${Date.now() - __t0 - __otpMs} total_ms=${Date.now() - __t0}`,
   );
 
   // ── Adapt to the PlanV2Response shape the mobile app consumes ────────────
