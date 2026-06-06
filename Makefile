@@ -89,12 +89,7 @@ otp2-logs:
 api-deploy:
 	$(SECRETS) docker compose -f infra/api/docker-compose.yml up -d --build
 	@echo "Warming API / OTP graph / PG cache (avoids a cold first-query timeout)..."
-	@for i in $$(seq 1 40); do curl -fsS -m 3 http://127.0.0.1:3000/health >/dev/null 2>&1 && break; sleep 1; done
-	@curl -fsS -m 60 -X POST http://127.0.0.1:3000/plan -H 'Content-Type: application/json' \
-		-d '{"from":{"lat":32.088813,"lon":34.779313},"to":{"lat":32.819187,"lon":35.000312}}' >/dev/null 2>&1 || true
-	@curl -fsS -m 60 -X POST http://127.0.0.1:3000/plan -H 'Content-Type: application/json' \
-		-d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":32.1133,"lon":34.8044}}' >/dev/null 2>&1 || true
-	@echo "API warm."
+	@bash infra/api/warmup.sh
 
 # Realtime SIRI->GTFS-RT bridge (optional; only where the MoT SIRI
 # endpoint is reachable). Needs MOT_SIRI_BASE_URL / MOT_SIRI_KEY in the
