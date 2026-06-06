@@ -253,6 +253,17 @@ if [ -x "$OTP2_REFRESH" ] && [ -f "${SCRIPT_DIR}/../otp2/data/graph.obj" ]; then
   log "Chaining OTP2 graph rebuild..."
   if "$OTP2_REFRESH" >> "$LOG" 2>&1; then
     log "OTP2 rebuild complete"
+    # Warm the freshly-rebuilt OTP graph + PG buffers so the FIRST real query of
+    # the morning isn't a ~11s cold-start (graph load) that trips the app timeout.
+    # An intercity + an urban /plan exercise the heavy paths. Non-fatal, best-effort.
+    if curl -fsS -m 3 http://127.0.0.1:3000/health >/dev/null 2>&1; then
+      log "Warming API/OTP/PG cache post-rebuild..."
+      curl -fsS -m 90 -X POST http://127.0.0.1:3000/plan -H 'Content-Type: application/json' \
+        -d '{"from":{"lat":32.088813,"lon":34.779313},"to":{"lat":32.819187,"lon":35.000312}}' >/dev/null 2>&1 || true
+      curl -fsS -m 90 -X POST http://127.0.0.1:3000/plan -H 'Content-Type: application/json' \
+        -d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":32.1133,"lon":34.8044}}' >/dev/null 2>&1 || true
+      log "Cache warm"
+    fi
   else
     log "ERROR: OTP2 rebuild failed — routing serves the previous graph until the next successful refresh"
   fi

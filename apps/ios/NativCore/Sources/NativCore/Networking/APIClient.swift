@@ -23,7 +23,11 @@ public struct APIClient: Sendable {
     public let baseURL: URL
     private let session: URLSession
 
-    public init(baseURL: URL, timeout: TimeInterval = 10) {
+    // 15s (was 10s): an intercity /plan on a COLD server — first query after an OTP
+    // graph rebuild / API restart loads the graph + warms PG buffers — can take ~11s
+    // before it settles to ~3s. 10s clipped those into timeouts; 15s clears the cold
+    // spike while staying well under a "give up" feel. Fast endpoints never approach it.
+    public init(baseURL: URL, timeout: TimeInterval = 15) {
         self.baseURL = baseURL
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeout
