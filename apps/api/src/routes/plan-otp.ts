@@ -448,6 +448,17 @@ app.post("/", async (c) => {
   // xfer-join cost but it drops bundles that rank into the display after the full
   // curation pass — a quality regression — so we pass them all; the route_rep_trip
   // matview in recover_corridor_bundles carries the perf win instead, output-neutral.)
+  // RAIL route_ids in the pool. build_bundle_trip's dest leg scans the dest route's
+  // trips, and a rail line spans the whole country (huge stop_times) — a SINGLE rail
+  // build can take ~23s. The bundle recovery's value is parallel BUS feeders; for a
+  // rail destination OTP already returns the feeder->train one-seat-per-leg and the
+  // recovery yields 0 cards anyway. So exclude rail routes from the recovery's dest
+  // set — they're the pathological slow path with no payoff.
+  const railRouteIds = new Set<string>();
+  for (const it of candidates)
+    for (const leg of it.legs)
+      if (!isWalk(leg.mode) && leg.mode.toUpperCase() === "RAIL" && leg.route_id)
+        railRouteIds.add(leg.route_id);
   const destRoutes = [
     ...new Set(
       otpCards.flatMap((card) => {
@@ -457,7 +468,7 @@ app.post("/", async (c) => {
           .filter(Boolean) as string[];
       }),
     ),
-  ];
+  ].filter((id) => !railRouteIds.has(id));
 
   const __tRecov0 = Date.now();
   // ── Corridor-bundle recovery (per-line ingredients from Postgres) ────────
