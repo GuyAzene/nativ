@@ -1136,9 +1136,14 @@ app.post("/", async (c) => {
       const cAbsurdWalk = walkOf(c).max > 1320; // a >22-min single walk is junk on any card
       for (const d of transit) {
         if (d === c) continue;
+        // Within a family, a >=12-min-earlier card dominates a NEAR-DUPLICATE departure
+        // (boards <20 min apart). A genuinely later departure (>=20 min after) survives
+        // as a distinct "next departure" the apps show — departure-spread, bounded by
+        // the laggard cut + the final card cap.
         const inFamDom =
           fam.get(d) === fam.get(c) &&
           arrMsOf(d) <= arrMsOf(c) - IN_FAM_MS &&
+          depMsOf(c) - depMsOf(d) < 20 * 60 * 1000 &&
           d.transfers <= c.transfers &&
           walkOf(d).total <= walkOf(c).total + 240;
         const laggardDom =
