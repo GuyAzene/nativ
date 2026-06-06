@@ -13,12 +13,33 @@ services:
       POSTGRES_DB: nativ
       POSTGRES_USER: nativ
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    # Tuned off the 128MB default. stop_times is ~1.2GB; at 128MB shared_buffers the
+    # hot table never stays cached, so intercity /plan queries (recover_corridor_bundles,
+    # build_bundle_trip) thrashed to cold disk and took 10-25s. On the 24GB reference
+    # host these keep the hot tables + indexes resident (OTP graph still has ~12GB).
+    # Override per host via env if smaller. Requires a container recreate to take effect.
+    command:
+      - postgres
+      - "-c"
+      - "shared_buffers=${PG_SHARED_BUFFERS:-4GB}"
+      - "-c"
+      - "effective_cache_size=${PG_EFFECTIVE_CACHE:-12GB}"
+      - "-c"
+      - "work_mem=${PG_WORK_MEM:-64MB}"
+      - "-c"
+      - "maintenance_work_mem=${PG_MAINT_WORK_MEM:-512MB}"
+      - "-c"
+      - "random_page_cost=1.1"
+      - "-c"
+      - "effective_io_concurrency=200"
+      - "-c"
+      - "max_parallel_workers_per_gather=4"
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - ./pgdata:/var/lib/postgresql/data
       - ./init:/docker-entrypoint-initdb.d:ro
-    shm_size: 1gb
+    shm_size: 2gb
     networks:
       - nativ
 
