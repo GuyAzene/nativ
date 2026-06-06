@@ -1125,6 +1125,27 @@ app.post("/", async (c) => {
     const last = legs[legs.length - 1];
     return last ? { lat: last.to.lat, lon: last.to.lon } : null;
   };
+  // Two cards reach the SAME destination if they drop at the same point (<=250m) OR
+  // both drop within reach of the actual trip destination. The second clause is what
+  // catches 61->161 (drops 281m from dest) vs the 61/65 direct (drops 40m from dest):
+  // their drop POINTS are 320m apart, but both are AT the destination, so the slower
+  // transfer is still redundant. A transfer that drops FAR from the dest (a long
+  // egress to a genuinely different place) reaches neither and is kept.
+  const DEST_REACH_M = 400;
+  const reachesDest = (c: OtpCard): boolean => {
+    const pt = finalAlightOf(c);
+    return pt !== null && haversineM(pt.lat, pt.lon, to.lat, to.lon) <= DEST_REACH_M;
+  };
+  const sameDestination = (a: OtpCard, b: OtpCard): boolean => {
+    const pa = finalAlightOf(a);
+    const pb = finalAlightOf(b);
+    if (!pa || !pb) return false;
+    return (
+      haversineM(pa.lat, pa.lon, pb.lat, pb.lon) <= 250 ||
+      (haversineM(pa.lat, pa.lon, to.lat, to.lon) <= DEST_REACH_M &&
+        haversineM(pb.lat, pb.lon, to.lat, to.lon) <= DEST_REACH_M)
+    );
+  };
   {
     const transit = all.filter((c) => c.mode_pattern !== "WALK");
     // FAMILY-AWARE dominance. A "family" = (boarding station, dest station, trunk line
@@ -1192,45 +1213,56 @@ app.post("/", async (c) => {
     all = all.filter((c) => !hardDropped.has(c)); // soft drops handled by the floor below
   }
 
-  // ── Direct-shadow dominance ───────────────────────────────────────────────
-  // Theory (Spiess-Florian optimal strategies / Chriqui-Robillard common lines):
-  // a transfer to the SAME destination station is dominated by riding a DIRECT line
-  // to the end — the backward hyperpath search prunes "alight and re-board to the
-  // same place". You wouldn't get off the 24 (which already reaches צומת המשכיות) to
-  // catch 47 to that SAME station unless it saves more than the interchange penalty.
-  // Wardman 2004: a pure interchange costs ~10 equivalent in-vehicle minutes (range
-  // 5-15). So a transfer card whose final stop is in the same cluster as an
-  // accessible direct, and which does NOT arrive > ~10 min earlier than that direct,
-  // is redundant and dropped. A transfer to a genuinely DIFFERENT station (different
-  // alight cluster) is kept. This also resolves the badge/rep mismatch, since those
-  // were exactly the dominated same-station transfer cards.
+  // ── Direct-shadow dominance (boarding a direct line, then transferring) ───
+  // Theory (Spiess-Florian / Chriqui-Robillard): the redundant case the rider keeps
+  // flagging (61->161, the 24 inside 24/25/125/126->47) is BOARDING A LINE THAT IS
+  // ITSELF DIRECT to the destination and then getting off to transfer — the optimal
+  // strategy never does this unless the transfer beats riding that line to the end by
+  // more than the ~10-min interchange penalty (Wardman 2004). So:
+  //  - drop a transfer card whose EVERY boarding line is a direct line to the dest
+  //    (e.g. 61->161: you'd just ride 61), unless it's >10 min faster than the direct;
+  //  - PRUNE a direct boarding line out of a card that also has non-direct boarders
+  //    (24 out of 24/25/125/126->47, leaving 25/125/126->47), keeping the rep's own
+  //    line so the badge still matches the trip.
+  // A transfer that boards a NON-direct line (189->walk, 33->161, a light-rail detour)
+  // is a genuine alternative and is kept. This is narrower than shadowing every
+  // slower same-destination transfer, which over-pruned real options.
   const SHADOW_SAVE_MS = 10 * 60 * 1000; // Wardman interchange penalty (~10 min)
-  const SHADOW_CLUSTER_M = 250; // "same destination" radius (parent_station is absent in MoT, so cluster by distance)
   {
     const transit = all.filter((c) => c.mode_pattern !== "WALK");
-    // accessible directs (0-transfer) and where/when they arrive
-    const directs = transit
-      .filter((c) => c.transfers === 0 && accessWalkSec(c) <= 600)
-      .map((c) => ({ pt: finalAlightOf(c), arr: arrMsOf(c) }))
-      .filter((d) => d.pt) as { pt: { lat: number; lon: number }; arr: number }[];
-    const shadowed = new Set<OtpCard>();
+    // short_names of accessible direct lines that reach the destination
+    const directLines = new Set<string>();
+    let bestDirectArr = Infinity;
     for (const c of transit) {
-      if (c.transfers === 0) continue;
-      const pt = finalAlightOf(c);
-      if (!pt) continue;
-      for (const d of directs) {
-        // same destination cluster (within ~250m) AND not arriving > ~10 min before
-        // the direct -> dominated by riding the direct line to the end.
-        if (
-          haversineM(pt.lat, pt.lon, d.pt.lat, d.pt.lon) <= SHADOW_CLUSTER_M &&
-          arrMsOf(c) >= d.arr - SHADOW_SAVE_MS
-        ) {
-          shadowed.add(c);
-          break;
+      if (c.transfers !== 0 || accessWalkSec(c) > 600 || !reachesDest(c)) continue;
+      bestDirectArr = Math.min(bestDirectArr, arrMsOf(c));
+      for (const l of c.transit_slots[0]?.lines ?? [])
+        if (l.route_short_name) directLines.add(l.route_short_name);
+    }
+    if (directLines.size > 0) {
+      for (const c of transit) {
+        if (c.transfers === 0) continue;
+        const slot = c.transit_slots[0];
+        if (!slot) continue;
+        const nonDirect = slot.lines.filter(
+          (l) => !directLines.has(l.route_short_name),
+        );
+        if (nonDirect.length === 0) {
+          // every boarding line is direct -> redundant "ride a direct line then
+          // transfer", unless it reaches the dest >10 min faster than the direct
+          if (reachesDest(c) && arrMsOf(c) >= bestDirectArr - SHADOW_SAVE_MS)
+            softDropped.add(c);
+        } else if (nonDirect.length < slot.lines.length) {
+          // mixed: strip the direct boarders, but keep the rep's line (badge==rep)
+          const repL = repBoardLine(c);
+          slot.lines = slot.lines.filter(
+            (l) =>
+              !directLines.has(l.route_short_name) ||
+              l.route_short_name === repL,
+          );
         }
       }
     }
-    for (const c of shadowed) softDropped.add(c); // redundant alternative — restorable by the floor
   }
 
   // ── Alternative floor ─────────────────────────────────────────────────────
@@ -1251,19 +1283,13 @@ app.post("/", async (c) => {
     // transfer that arrives AFTER the direct (the 24/25/125/126->47 at 10:43 vs the
     // 24/48 direct at 10:32 — strictly worse, never an "alternative"). A card to a
     // genuinely different destination is never dominated this way, so it can return.
-    const dominatedBySurvivor = (c: OtpCard): boolean => {
-      const pt = finalAlightOf(c);
-      if (!pt) return false;
-      return survivors.some((d) => {
-        const dp = finalAlightOf(d);
-        return (
-          dp !== null &&
-          haversineM(pt.lat, pt.lon, dp.lat, dp.lon) <= 250 &&
+    const dominatedBySurvivor = (c: OtpCard): boolean =>
+      survivors.some(
+        (d) =>
+          sameDestination(c, d) &&
           arrMsOf(d) <= arrMsOf(c) &&
-          d.transfers <= c.transfers
-        );
-      });
-    };
+          d.transfers <= c.transfers,
+      );
     const restore = new Set<OtpCard>();
     for (const c of [...softDropped]
       .filter((c) => c.mode_pattern !== "WALK")
