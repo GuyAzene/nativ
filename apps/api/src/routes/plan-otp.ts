@@ -333,6 +333,8 @@ app.post("/", async (c) => {
   const { from, to, time, arriveBy } = parsed.data;
   const queryIso = time ?? new Date().toISOString();
 
+  const __t0 = Date.now();
+  let __otpMs = 0;
   let itineraries: OtpItinerary[];
   try {
     itineraries = await otpPlan({
@@ -343,6 +345,7 @@ app.post("/", async (c) => {
       time: queryIso,
       arriveBy,
     });
+    __otpMs = Date.now() - __t0;
   } catch (err) {
     return c.json(
       {
@@ -1756,7 +1759,7 @@ app.post("/", async (c) => {
     .slice(0, OTP_MAX_CARDS);
 
   console.log(
-    `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length}`,
+    `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length} otp_ms=${__otpMs} post_ms=${Date.now() - __t0 - __otpMs} total_ms=${Date.now() - __t0}`,
   );
 
   // ── Adapt to the PlanV2Response shape the mobile app consumes ────────────
