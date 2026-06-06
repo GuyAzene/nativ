@@ -928,6 +928,16 @@ app.post("/", async (c) => {
     all = all.filter((c) => !absorbed.has(c));
   }
 
+  const allItins = [...candidates, ...bundleItins];
+  // The line a card's representative itinerary ACTUALLY boards first — must never be
+  // stripped from the badge, else the card shows a line the trip detail doesn't use
+  // (the "badge 48 / inside 24" bug).
+  const repBoardLine = (c: OtpCard): string => {
+    const legs = (allItins[c.representative_idx]?.legs ?? []).filter(
+      (l) => !isWalk(l.mode),
+    );
+    return legs[0]?.route_short_name ?? "";
+  };
   const byDest = new Map<string, OtpCard[]>();
   for (const card of all) {
     const k = destSig(card);
@@ -943,13 +953,14 @@ app.post("/", async (c) => {
       }
     for (const card of group) {
       const slot = card.transit_slots[0];
+      const keep = repBoardLine(card);
       if (slot)
         slot.lines = slot.lines.filter(
-          (l) => best.get(l.route_short_name) === card,
+          (l) =>
+            best.get(l.route_short_name) === card || l.route_short_name === keep,
         );
     }
   }
-  const allItins = [...candidates, ...bundleItins];
   const walkOf = (c: OtpCard) => {
     const it = allItins[c.representative_idx];
     let total = 0;
