@@ -92,6 +92,22 @@ app.get("/:id", async (c) => {
 const upcomingQuery = z.object({
   minutes: z.coerce.number().min(1).max(360).default(60),
   limit: z.coerce.number().min(1).max(100).default(20),
+  // Optional comma-separated route_ids. When set, the board is filtered to just
+  // these routes. The trip-detail "boarding group" uses this to show only the
+  // journey's lines (e.g. the 24/25/125/126 bundle) at the boarding pole — the
+  // same live overlay, scoped to the group, so "next arrival across the group"
+  // is just the soonest row. Empty/absent = the full board (departures tab).
+  routes: z
+    .string()
+    .optional()
+    .transform((s) =>
+      s
+        ? s
+            .split(",")
+            .map((r) => r.trim())
+            .filter(Boolean)
+        : undefined,
+    ),
 });
 
 app.get("/:id/upcoming", async (c) => {
@@ -104,7 +120,7 @@ app.get("/:id/upcoming", async (c) => {
   if (!parsed.success) {
     return c.json({ error: "invalid_query", issues: parsed.error.issues }, 400);
   }
-  const { minutes, limit } = parsed.data;
+  const { minutes, limit, routes } = parsed.data;
 
   // Compare departures as seconds-since-midnight, not strings. GTFS
   // encodes after-midnight service-day extensions as HH >= 24 (e.g.
@@ -187,6 +203,10 @@ app.get("/:id/upcoming", async (c) => {
       -- pickup_type=1 (intercity drop-off-only stops, school
       -- services, etc.). The MoT feed populates this meaningfully.
       AND COALESCE(st.pickup_type, 0) = 0
+      AND (
+        ${routes == null || routes.length === 0}
+        OR t.route_id IN ${sql(routes && routes.length ? routes : ["__never__"])}
+      )
       AND (
         SPLIT_PART(st.departure_time, ':', 1)::int * 3600
         + SPLIT_PART(st.departure_time, ':', 2)::int * 60
