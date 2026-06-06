@@ -865,12 +865,20 @@ app.post("/", async (c) => {
   {
     const MAX_DIRECT_RECOVER = 3;
     const directWinEnd = bundleAfterSec + 45 * 60;
-    // short_names already on screen as a one-seat (0-transfer) card
+    // short_names already on screen as a one-seat (0-transfer) card — but ONLY
+    // count ones departing IN the recovery window. A far-future direct (OTP keeps
+    // a lone 24 at 11:25 because it Pareto-pruned the 10:01 one in favor of 24->47)
+    // gets far-future-cut downstream, so it must NOT suppress the in-window direct
+    // this recovery exists to surface. Without the window gate the late 24 hid the
+    // early 24 and the rider saw neither.
     const shownDirect = new Set<string>();
-    for (const c of otpCards)
-      if (c.transfers === 0)
-        for (const l of c.transit_slots[0]?.lines ?? [])
-          if (l.route_short_name) shownDirect.add(l.route_short_name);
+    for (const c of otpCards) {
+      if (c.transfers !== 0) continue;
+      const depSec = (new Date(c.start_time).getTime() - serviceMidnightMs) / 1000;
+      if (depSec > directWinEnd) continue;
+      for (const l of c.transit_slots[0]?.lines ?? [])
+        if (l.route_short_name) shownDirect.add(l.route_short_name);
+    }
     try {
       const directRows = (await sql`
         WITH
