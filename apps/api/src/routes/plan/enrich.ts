@@ -79,6 +79,15 @@ export type EnrichmentCandidate = {
   // expected destination at query time. null if the feed has no
   // headsign for the qualifying trip (rare).
   headsign: string | null;
+  // The actual boarding POLE (stop_id) this route uses within the
+  // boarding cluster, taken from the earliest in-window qualifying
+  // trip. The cluster (parent_station) can span poles up to ~100m
+  // apart with different street-corner names (e.g. אבן גבירול/פנקס
+  // vs אבן גבירול/פרופ' שור, 83m). Callers use this to gate
+  // enrichment to lines that board at (or within a tight radius of)
+  // the card's representative boarding pole, so a rider isn't told
+  // "24/48 from here" when 24 actually leaves a different corner.
+  boarding_stop_id: string;
 };
 
 export type EnrichmentStats = {
@@ -163,6 +172,7 @@ export async function findEnrichmentLines(
         st.trip_id,
         st.stop_sequence,
         st.departure_time,
+        st.stop_id,
         ROW_NUMBER() OVER (
           PARTITION BY st.trip_id ORDER BY st.stop_sequence
         ) AS rn
@@ -176,7 +186,8 @@ export async function findEnrichmentLines(
         AND COALESCE(st.pickup_type, 0) = 0
     ),
     boarding AS (
-      SELECT trip_id, stop_sequence AS first_b_seq, departure_time AS first_dep
+      SELECT trip_id, stop_sequence AS first_b_seq, departure_time AS first_dep,
+             stop_id AS first_b_stop
       FROM boarding_st
       WHERE rn = 1
     ),
@@ -190,7 +201,7 @@ export async function findEnrichmentLines(
       GROUP BY trip_id
     ),
     serving AS (
-      SELECT b.trip_id, b.first_dep
+      SELECT b.trip_id, b.first_dep, b.first_b_stop
       FROM boarding b
       JOIN alighting a ON a.trip_id = b.trip_id
       WHERE a.last_a_seq > b.first_b_seq
@@ -201,6 +212,7 @@ export async function findEnrichmentLines(
              t.trip_id,
              t.trip_headsign,
              s.first_dep,
+             s.first_b_stop,
              EXTRACT(EPOCH FROM CAST(s.first_dep AS interval))::int AS dep_sec
       FROM trips t
       JOIN serving s ON s.trip_id = t.trip_id
@@ -234,7 +246,9 @@ export async function findEnrichmentLines(
              COUNT(DISTINCT iw.trip_id)::int AS trip_count,
              MIN(iw.first_dep) AS next_departure_time,
              (array_agg(iw.trip_headsign ORDER BY iw.first_dep))[1]
-               AS headsign
+               AS headsign,
+             (array_agg(iw.first_b_stop ORDER BY iw.first_dep))[1]
+               AS boarding_stop_id
       FROM in_window iw
       GROUP BY iw.route_id, iw.direction_id
     ),
@@ -259,6 +273,7 @@ export async function findEnrichmentLines(
       bw.trip_count,
       bw.next_departure_time,
       bw.headsign,
+      bw.boarding_stop_id,
       r.agency_id,
       r.route_type::int AS route_type,
       (SELECT n FROM excluded_count)::int AS excluded_by_window
@@ -273,6 +288,7 @@ export async function findEnrichmentLines(
     trip_count: number;
     next_departure_time: string;
     headsign: string | null;
+    boarding_stop_id: string;
     agency_id: string;
     route_type: number;
     excluded_by_window: number;
@@ -335,6 +351,7 @@ export async function findEnrichmentLines(
     trip_count: r.trip_count,
     next_departure_time: r.next_departure_time,
     headsign: r.headsign ?? null,
+    boarding_stop_id: r.boarding_stop_id,
     agency_id: r.agency_id ?? "",
     route_type: Number(r.route_type) || 0,
   }));

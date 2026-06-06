@@ -876,7 +876,7 @@ app.post("/", async (c) => {
   // the parent_station, so genuinely different boarding stops (289 vs 24) never merge.
   // DROP a dest line that arrives >EGRESS_BAND after the earliest (dominated, not a
   // co-choice). Representative = earliest arrival, so its concrete times stay honest.
-  const EGRESS_BAND_MS = 6 * 60 * 1000; // a dest line >6 min slower isn't a co-choice
+  const EGRESS_BAND_MS = 12 * 60 * 1000; // a dest line >6 min slower isn't a co-choice
   {
     // (board parent_station > transfer stop) key, derived for BOTH card kinds.
     const mergeKey = (c: OtpCard): string | null => {
@@ -1436,6 +1436,56 @@ app.post("/", async (c) => {
           }
         }),
       );
+
+      // Pole-proximity gate. A candidate boards SOMEWHERE in the slot's
+      // boarding cluster (parent_station), but that cluster can span ~100m
+      // and different street corners. A rider only treats "24/48 from here"
+      // as one option if both actually leave the SAME pole (or a co-located
+      // one a few steps away). 48 boards אבן גבירול/פרופ' שור; 24 boards
+      // אבן גבירול/פנקס 83m up the street — busnearby shows these as TWO
+      // cards, never merged. Gate: only union a candidate whose boarding
+      // pole is within ENRICH_POLE_M of the slot's representative boarding
+      // pole (slot.from_stop_id). Same-name split poles (two אבן גבירול/פנקס
+      // poles ~39m apart) stay merged; the 83m different-corner case splits.
+      const ENRICH_POLE_M = 50;
+      const poleIds = new Set<string>();
+      for (const { slot } of slotRefs) {
+        if (slot.from_stop_id) poleIds.add(slot.from_stop_id);
+      }
+      for (const cands of cache.values())
+        for (const c of cands)
+          if (c.boarding_stop_id) poleIds.add(c.boarding_stop_id);
+      const poleLoc = new Map<string, { lat: number; lon: number }>();
+      if (poleIds.size > 0) {
+        try {
+          const rows = (await sql`
+            SELECT stop_id,
+                   ST_Y(geom::geometry) AS lat,
+                   ST_X(geom::geometry) AS lon
+            FROM stops
+            WHERE stop_id IN ${sql([...poleIds])}
+          `) as Array<{ stop_id: string; lat: number; lon: number }>;
+          for (const r of rows)
+            poleLoc.set(r.stop_id, { lat: Number(r.lat), lon: Number(r.lon) });
+        } catch (e) {
+          console.error("[plan/otp2] enrich pole-coord lookup failed:", e);
+        }
+      }
+      const nearRepPole = (
+        slot: OtpCard["transit_slots"][number],
+        candBoardStop: string | undefined,
+      ): boolean => {
+        const repId = slot.from_stop_id;
+        // No rep pole or no candidate pole known: keep prior behavior (don't
+        // drop) — the gate only ACTS when it can prove the poles are far apart.
+        if (!repId || !candBoardStop) return true;
+        if (repId === candBoardStop) return true;
+        const a = poleLoc.get(repId);
+        const b = poleLoc.get(candBoardStop);
+        if (!a || !b) return true;
+        return haversineM(a.lat, a.lon, b.lat, b.lon) <= ENRICH_POLE_M;
+      };
+
       for (const { slot, key } of slotRefs) {
         const cands = cache.get(key) ?? [];
         if (!cands.length) continue;
@@ -1443,6 +1493,7 @@ app.post("/", async (c) => {
         for (const c of cands) {
           if (slot.lines.length >= 5) break; // keep the glyph readable
           if (have.has(c.route_short_name)) continue;
+          if (!nearRepPole(slot, c.boarding_stop_id)) continue;
           have.add(c.route_short_name);
           slot.lines.push({
             route_short_name: c.route_short_name,
@@ -1459,25 +1510,31 @@ app.post("/", async (c) => {
     console.error("[plan/otp2] parallel-line enrichment failed:", err);
   }
 
-  // Drop same-corridor "transfers": a multi-leg card whose FIRST and LAST transit
-  // slots share a route_short_name means you'd board line L and transfer to line L
-  // (or to a parallel line that ran past your boarding stop) — i.e. a one-seat ride
-  // exists, so the transfer is pointless. Enrichment can create this by adding the
-  // same parallel line to both slots ("24/47 → 24/25/125/126"). Drop these, but
-  // never empty the list.
-  {
-    const shareLine = (c: OtpCard): boolean => {
-      const slots = c.transit_slots ?? [];
-      if (slots.length < 2) return false;
-      const first = new Set(
-        (slots[0].lines ?? []).map((l) => l.route_short_name).filter(Boolean),
+  // Clean enrichment's cross-slot pollution: enrichment adds parallel lines per slot,
+  // and a long direct line (the 24 in route 22826) gets tagged onto BOTH the board AND
+  // the egress slot of a transfer card (47->25/125 became 47/24 -> 25/125/126/24).
+  // That made the card look like a pointless 24->...->24 one-seat ride. Rather than
+  // DROP the card (which was killing legitimate 47->25/125), PRUNE the ENRICHED line
+  // that the same route_id duplicates across slots — keeping the real legs. (24 is
+  // still shown as its own 24/48 direct card.) Never empty a slot.
+  for (const c of cards) {
+    const slots = c.transit_slots ?? [];
+    if (slots.length < 2) continue;
+    const counts = new Map<string, number>();
+    for (const sl of slots)
+      for (const l of sl.lines ?? [])
+        if (l.route_id) counts.set(l.route_id, (counts.get(l.route_id) ?? 0) + 1);
+    const dup = new Set(
+      [...counts].filter(([, n]) => n > 1).map(([id]) => id),
+    );
+    if (dup.size === 0) continue;
+    for (const sl of slots) {
+      const pruned = (sl.lines ?? []).filter(
+        (l) =>
+          !(l.route_id && dup.has(l.route_id) && l.source === "enriched"),
       );
-      return (slots[slots.length - 1].lines ?? []).some(
-        (l) => l.route_short_name && first.has(l.route_short_name),
-      );
-    };
-    const kept = cards.filter((c) => !shareLine(c));
-    if (kept.length > 0) cards = kept;
+      if (pruned.length > 0) sl.lines = pruned;
+    }
   }
 
   // Post-enrichment display dedup: enrichment can add a lower-numbered parallel
