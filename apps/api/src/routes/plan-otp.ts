@@ -1087,6 +1087,18 @@ app.post("/", async (c) => {
     all = all.filter((c) => c.mode_pattern === "WALK" || depMsOf(c) <= cutoff);
   }
 
+  // Intercity flag (straight-line origin->dest >= 40 km). On a long trip the rider
+  // is choosing among DIFFERENT feeders to a far station and among the next few
+  // DEPARTURES of the same train — Moovit shows 5-7 such options (61/55->train,
+  // 90->train, 126->train, the next train 30 min later). Our urban-tuned dominance
+  // treats all of these as redundant (same far dest, "laggard" arrival) and collapses
+  // to 1-2 cards. The relaxations below (wider laggard, higher floor, departure-aware
+  // restore) are gated on this flag so urban ODs are untouched. 40 km separates
+  // metro-internal trips (Jab->Reichman 12 km) from intercity (Jab->Jlm 55 km,
+  // TLV->Haifa 80 km, RamatGan->Jlm 53 km).
+  const isIntercity =
+    haversineM(from.lat, from.lon, to.lat, to.lon) >= 40_000;
+
   // Arrival dominance: drop a transit card that another transit card beats on
   // arrival by a CLEAR margin (>=20 min) without costing more transfers or
   // materially more walking. This removes options that are simply far slower to
@@ -1116,7 +1128,10 @@ app.post("/", async (c) => {
   // best of them so the rider still sees alternatives like the apps do. "Hard" drops
   // (absurd walks) are genuine junk and never come back.
   const softDropped = new Set<OtpCard>();
-  const ALTERNATIVE_FLOOR = 4; // keep at least this many transit cards when available
+  // Keep at least this many transit cards when available. Intercity ODs get a higher
+  // floor (6) because the rider genuinely wants several feeder/next-departure options
+  // to a far station, which is what Moovit shows; urban stays at 4 (clutter control).
+  const ALTERNATIVE_FLOOR = isIntercity ? 6 : 4;
   // final transit alight coordinate of a card (the destination it actually reaches)
   const finalAlightOf = (c: OtpCard) => {
     const legs = (allItins[c.representative_idx]?.legs ?? []).filter(
@@ -1176,7 +1191,13 @@ app.post("/", async (c) => {
       `${c.transit_slots[0]?.from_parent}|${c.transit_slots[c.transit_slots.length - 1]?.to_parent}|${trunkOf(c)}`;
     const fam = new Map(transit.map((c) => [c, famKey(c)] as const));
     const IN_FAM_MS = 12 * 60 * 1000; // within a family, a >=12-min-earlier card wins
-    const LAGGARD_MS = (transit.length >= 6 ? 35 : 50) * 60 * 1000; // cross-family junk cut
+    // Cross-family laggard cut: removes genuine junk arriving far after the best with
+    // no simplicity gain. On INTERCITY ODs we disable it (set huge) — a train leaving
+    // 40-60 min later is a legitimate "next departure" the apps show, not junk, and the
+    // far-future cutoff (120 min for rail-led) already bounds the window. Urban keeps
+    // the tight cut.
+    const LAGGARD_MS =
+      (isIntercity ? 999 : transit.length >= 6 ? 35 : 50) * 60 * 1000;
     const hardDropped = new Set<OtpCard>();
     for (const c of transit) {
       const cLongWalkDirect = c.transfers === 0 && walkOf(c).max > 900;
@@ -1283,12 +1304,21 @@ app.post("/", async (c) => {
     // transfer that arrives AFTER the direct (the 24/25/125/126->47 at 10:43 vs the
     // 24/48 direct at 10:32 — strictly worse, never an "alternative"). A card to a
     // genuinely different destination is never dominated this way, so it can return.
+    // A survivor dominates a candidate only if it reaches the same destination no
+    // later with no more transfers. On INTERCITY ODs we add a DEPARTURE-proximity
+    // requirement: an earlier-arriving survivor only dominates a candidate that leaves
+    // in the same ~15-min wave. A train leaving 40 min later (90->train at 10:45 vs
+    // 61->train at 09:44) is a distinct "next departure", not a redundant copy, so it
+    // survives — exactly the option-spread Moovit shows. Urban keeps the strict guard
+    // (the 24/25/125/126->47 @10:43 vs 24/48 @10:32 dedupe, same wave, still fires).
+    const SAME_WAVE_MS = 15 * 60 * 1000;
     const dominatedBySurvivor = (c: OtpCard): boolean =>
       survivors.some(
         (d) =>
           sameDestination(c, d) &&
           arrMsOf(d) <= arrMsOf(c) &&
-          d.transfers <= c.transfers,
+          d.transfers <= c.transfers &&
+          (!isIntercity || Math.abs(depMsOf(d) - depMsOf(c)) <= SAME_WAVE_MS),
       );
     const restore = new Set<OtpCard>();
     for (const c of [...softDropped]
