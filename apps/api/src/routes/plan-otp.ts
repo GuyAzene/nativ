@@ -1117,6 +1117,14 @@ app.post("/", async (c) => {
   // (absurd walks) are genuine junk and never come back.
   const softDropped = new Set<OtpCard>();
   const ALTERNATIVE_FLOOR = 4; // keep at least this many transit cards when available
+  // final transit alight coordinate of a card (the destination it actually reaches)
+  const finalAlightOf = (c: OtpCard) => {
+    const legs = (allItins[c.representative_idx]?.legs ?? []).filter(
+      (l) => !isWalk(l.mode),
+    );
+    const last = legs[legs.length - 1];
+    return last ? { lat: last.to.lat, lon: last.to.lon } : null;
+  };
   {
     const transit = all.filter((c) => c.mode_pattern !== "WALK");
     // FAMILY-AWARE dominance. A "family" = (boarding station, dest station, trunk line
@@ -1200,14 +1208,6 @@ app.post("/", async (c) => {
   const SHADOW_CLUSTER_M = 250; // "same destination" radius (parent_station is absent in MoT, so cluster by distance)
   {
     const transit = all.filter((c) => c.mode_pattern !== "WALK");
-    // final transit alight coordinate of a card (the destination it actually reaches)
-    const finalAlightOf = (c: OtpCard) => {
-      const legs = (allItins[c.representative_idx]?.legs ?? []).filter(
-        (l) => !isWalk(l.mode),
-      );
-      const last = legs[legs.length - 1];
-      return last ? { lat: last.to.lat, lon: last.to.lon } : null;
-    };
     // accessible directs (0-transfer) and where/when they arrive
     const directs = transit
       .filter((c) => c.transfers === 0 && accessWalkSec(c) <= 600)
@@ -1241,16 +1241,37 @@ app.post("/", async (c) => {
   // first) up to the floor. The rider keeps the clean top result AND a few options,
   // matching what Moovit/busnearby/Google show. Hard junk (absurd walks) stays gone.
   {
-    const survT = all.filter(
+    const survivors = all.filter(
       (c) => c.mode_pattern !== "WALK" && !softDropped.has(c),
-    ).length;
-    const restoreN = Math.max(0, ALTERNATIVE_FLOOR - survT);
-    const restore = new Set(
-      [...softDropped]
-        .filter((c) => c.mode_pattern !== "WALK")
-        .sort((a, b) => arrMsOf(a) - arrMsOf(b))
-        .slice(0, restoreN),
     );
+    const restoreN = Math.max(0, ALTERNATIVE_FLOOR - survivors.length);
+    // A candidate is only worth restoring if NO already-shown option to the same
+    // destination already beats it on arrival with no more transfers. This is the
+    // guard that was missing: it stops the floor from resurrecting a same-station
+    // transfer that arrives AFTER the direct (the 24/25/125/126->47 at 10:43 vs the
+    // 24/48 direct at 10:32 — strictly worse, never an "alternative"). A card to a
+    // genuinely different destination is never dominated this way, so it can return.
+    const dominatedBySurvivor = (c: OtpCard): boolean => {
+      const pt = finalAlightOf(c);
+      if (!pt) return false;
+      return survivors.some((d) => {
+        const dp = finalAlightOf(d);
+        return (
+          dp !== null &&
+          haversineM(pt.lat, pt.lon, dp.lat, dp.lon) <= 250 &&
+          arrMsOf(d) <= arrMsOf(c) &&
+          d.transfers <= c.transfers
+        );
+      });
+    };
+    const restore = new Set<OtpCard>();
+    for (const c of [...softDropped]
+      .filter((c) => c.mode_pattern !== "WALK")
+      .sort((a, b) => arrMsOf(a) - arrMsOf(b))) {
+      if (restore.size >= restoreN) break;
+      if (dominatedBySurvivor(c)) continue; // strictly worse than something shown -> stays dropped
+      restore.add(c);
+    }
     all = all.filter((c) => !softDropped.has(c) || restore.has(c));
   }
 
