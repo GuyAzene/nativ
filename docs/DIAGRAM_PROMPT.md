@@ -53,12 +53,12 @@ LANE 2 — INGEST & SCHEDULED JOBS (amber):
   eta_calendar/seg_def/seg_runtime → corridor_bundles/bundle_trip/dest_lines →
   line_reliability → TLV refresh+merge → headway matview refresh → gtfs-enrich
   (parent_station+transfers) → veh_obs maintain + seg_obs extract + seg_runtime
-  rebuild → CHAIN motis refresh (load-bearing) → CHAIN otp2 refresh (if graph).
+  rebuild → CHAIN otp2 refresh (rebuild graph against the fresh feed).
 - "SIRI bridge (nativ-siri-bridge :8090)" — red — polls MoT SIRI ~30s; outputs
   GTFS-RT /gtfsrt.pb, /departures, and writes veh_obs.
 - "Reliability backfill (stride-cv.ts, manual)" — amber — Stride → line_reliability.
 
-Arrows into Lane 2: source1→cron (nightly download), source2→cron, source3→engines build,
+Arrows into Lane 2: source1→cron (nightly download), source2→cron, source3→OTP2 graph build,
 source4→SIRI bridge (~30s poll), source5→reliability backfill.
 
 LANE 3 — STORAGE (blue): one big "Postgres 16 + PostGIS (nativ-pg :5432)"
@@ -74,25 +74,23 @@ cylinder/box containing sub-items:
 Arrows: cron writes/derives everything here; SIRI bridge writes veh_obs;
 reliability backfill writes line_reliability; nightly rollup veh_obs→seg_runtime.
 
-LANE 4 — ROUTING ENGINES (purple), side by side:
-- "MOTIS (nativ-motis :8080)" — RAPTOR; inputs OSM + GTFS-enriched + TLV 2nd dataset;
-  serves /api/v1/plan and /api/v1/geocode. Mature server path.
-- "OTP2 (nativ-otp2 :8082)" — GraphQL; inputs OSM + sanitized raw GTFS;
-  serves /otp/routers/default/index/graphql. CLIENT-PRIMARY path.
-Arrows: cron rebuilds both nightly from the same GTFS. (Optional dashed:
-SIRI bridge /gtfsrt.pb → MOTIS if wired.)
+LANE 4 — ROUTING ENGINE (purple):
+- "OTP2 (nativ-otp2 :8082)" — GraphQL; THE one and only router; inputs OSM +
+  sanitized GTFS (+ gtfs-enrich parent_station/transfers, TLV merged into the
+  national feed); serves /otp/routers/default/index/graphql.
+Arrows: cron rebuilds the graph nightly from the fresh GTFS.
 
 LANE 5 — API (green): "nativ-api (Bun + Hono + Zod, :3000)" listing endpoints:
 - GET /health
 - GET /stops  → Postgres (PostGIS nearby)
 - GET /stops/:id → Postgres
 - GET /stops/:id/upcoming → Postgres static + SIRI bridge /departures + rt_board_eta/rt_orphan_eta (live overlay)
-- GET /geocode → MOTIS geocode
-- POST /plan → MOTIS + Postgres (synth → aggregate → score → tier → buffer → dominance → enrich)
-- POST /plan/otp2 → OTP2 + Postgres (aggregate → corridor-bundle recovery → headway+CV → Spiess-Florian bundle scoring → unified GC → bundle_trip → dedup → dest enrichment)
+- POST /plan → OTP2 + Postgres (aggregate → corridor-bundle recovery → headway+CV → Spiess-Florian bundle scoring → unified GC → bundle_trip → dedup → dest enrichment)
+- GET /lines/* → Postgres + SIRI (line shape/stops + live vehicle positions)
 Arrows from API: api→postgres (stops/headway/enrichment/reliability/functions),
-api→motis (/plan, /geocode), api→otp2 (/plan/otp2), api→siri-bridge (/departures).
-Label the /plan/otp2 pipeline as the journey path the app uses; /plan (MOTIS) as fallback.
+api→otp2 (/plan), api→siri-bridge (/departures).
+Label the /plan pipeline as the journey path the app uses. (There is no server
+geocoder — the iOS app geocodes on-device via Apple MapKit.)
 
 LANE 6 — EDGE (teal): "Cloudflare Tunnel (nativ-cloudflared)" → publishes
 "https://nativ.azene.co". Arrow cloudflared→api (http://nativ-api:3000).
@@ -101,8 +99,8 @@ LANE 7 — CLIENT (orange): "iOS app — native SwiftUI (Travel / Lines / You ta
 Sub-notes: one persistent Apple Map + bottom sheet (Ruter-style); NativCore pkg
 (DTOs, APIClient, scoring, OperatorBrand). It calls:
 - GET /stops, GET /stops/:id/upcoming (nearby + live departures)
-- POST /plan/otp2 (primary) → POST /plan?pipeline=v2 (fallback)
-- Apple MapKit MKLocalSearch for address search (NOT server /geocode) — dashed arrow to Apple MapKit.
+- POST /plan (OTP2) for journeys
+- Apple MapKit MKLocalSearch for address search (no server geocoder) — dashed arrow to Apple MapKit.
 Arrow client→https://nativ.azene.co (HTTPS) → tunnel → api.
 Note "Legacy Expo/React-Native app (archived)" as a small greyed box, not connected.
 
@@ -110,7 +108,8 @@ KEY NOTES to print as small callouts on the diagram:
 - All containers share Docker network "nativ-network"; talk by service name.
 - Times stored as text (GTFS 28-hour service day, e.g. 25:30:00).
 - TLV stops reconciled to national by stop_code + ≤100m, then merged into public.
-- degraded_routing flag set when MOTIS↔Postgres trip_id skew > 50%.
+- The nightly OTP2 graph rebuild is chained to the Postgres refresh so the
+  engine's trip_ids never skew from the fresh GTFS tables.
 - Secrets by env-var NAME only (POSTGRES_PASSWORD, MOT_SIRI_BASE_URL, MOT_SIRI_KEY,
   TUNNEL_TOKEN, INFISICAL_*); never shown.
 - SIRI "live" = VehicleLocation present; ghost trips (DatedVehicleJourneyRef "0") rejected.

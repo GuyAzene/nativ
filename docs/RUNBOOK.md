@@ -11,11 +11,12 @@ on Mac and deploy-host (paths inside the repo are identical):
 | ------------------- | ----------------------------------------------- |
 | `make status`       | List all running nativ containers               |
 | `make logs`         | Tail logs from all services                     |
-| `make up`           | Bring up postgres + motis + api                 |
+| `make up`           | Bring up postgres + otp2 + api                  |
 | `make down`         | Stop all nativ services                         |
 | `make restart`      | Restart all services                            |
-| `make db-refresh`   | Run the Postgres GTFS refresh                   |
-| `make motis-refresh`| Rebuild the MOTIS routing index                 |
+| `make db-refresh`   | Run the Postgres GTFS refresh (chains OTP2)     |
+| `make otp2-setup`   | Build the OTP2 routing graph (idempotent)       |
+| `make otp2-refresh` | Rebuild the OTP2 routing graph                  |
 | `make api-deploy`   | Rebuild and restart the API container           |
 | `make shell-pg`     | `psql` into Postgres                            |
 | `make shell-api`    | `sh` into the API container                     |
@@ -29,13 +30,13 @@ as a "what does make do under the hood" reference.
 Start fresh:
 ```bash
 cd /path/to/nativ
-make up           # starts postgres, motis, api
-make db-refresh   # populate Postgres from MoT feed (~90s on a laptop)
-make motis-refresh  # rebuild MOTIS index (~30s on a laptop)
+make up           # starts postgres, otp2, api
+make db-refresh   # populate Postgres from MoT feed (~90s on a laptop); chains the OTP2 graph rebuild
+make otp2-setup   # build the OTP2 graph if it doesn't exist yet
 ```
 
 Under the hood, `make up` runs `docker compose up -d` in each of
-`infra/postgres`, `infra/motis`, and `infra/api`.
+`infra/postgres`, `infra/otp2`, and `infra/api`.
 
 Connect to local DB:
 ```bash
@@ -65,42 +66,48 @@ ssh deploy-host "cd /path/to/nativ && make api-deploy"        # API code changes
 ssh deploy-host "cd /path/to/nativ/infra/postgres && docker compose up -d --build"  # Postgres image changes
 ```
 
-## MOTIS
+## OTP2 (the router)
 
-Bring up MOTIS from any state (idempotent — clean run takes ~30s on a laptop,
-~5-10 min on a small ARM server):
+Build the OTP2 graph from any state (idempotent — a clean build takes a few
+minutes on a laptop, longer on a small ARM server):
 ```bash
-cd /path/to/nativ/infra/motis   # or /path/to/nativ/infra/motis on deploy-host
-./setup.sh
+cd /path/to/nativ
+make otp2-setup
+# under the hood: infra/otp2/setup.sh — downloads the OTP shaded jar + the
+# Geofabrik OSM extract, copies the GTFS zip from infra/postgres/data/, runs
+# the GTFS sanitizer, builds the graph (`--build --save`), starts the
+# container, and health-checks the GraphQL endpoint.
 ```
 
-Wipe and rebuild the routing index from scratch:
+Wipe and rebuild the graph from scratch:
 ```bash
-cd /path/to/nativ/infra/motis
+cd /path/to/nativ/infra/otp2
 docker compose down
 rm -rf data/
-./setup.sh
+cd /path/to/nativ && make otp2-setup
 ```
 
-Geocode (sanity check the API is up):
+Sanity check the engine is up:
 ```bash
-curl -s 'http://localhost:8080/api/v1/geocode?text=Tel%20Aviv' | jq .
+curl -s 'http://localhost:8082/otp/routers/default' | jq .
 ```
 
-Plan a trip (replace coords as needed):
+Plan a trip (GraphQL):
 ```bash
-curl -s 'http://localhost:8080/api/v1/plan?fromPlace=32.0853,34.7818&toPlace=32.0668,34.7647&time=2026-05-02T08:00' | jq .
+curl -s -X POST 'http://localhost:8082/otp/routers/default/index/graphql' \
+  -H 'content-type: application/json' \
+  -d '{"query":"{ plan(from:{lat:32.0853,lon:34.7818} to:{lat:32.0668,lon:34.7647} date:\"2026-05-02\" time:\"08:00:00\") { itineraries { duration } } }"}' | jq .
 ```
 
-Open the bundled web UI: http://localhost:8080/
+In practice you query OTP2 through the API's `POST /plan` (see "TS API" below),
+not directly.
 
-Rebuild the index against the latest GTFS (cron does this nightly at 23:45;
-manual run if you've just refreshed Postgres mid-day):
+Rebuild the graph against the latest GTFS (the nightly Postgres refresh chains
+this automatically; run it manually if you've refreshed Postgres mid-day):
 ```bash
-make motis-refresh
-# under the hood: infra/motis/refresh.sh — copies fresh GTFS from
-# infra/postgres/data/, removes data/data/, runs `motis import`,
-# restarts the container, re-symlinks UI, health-checks via curl.
+make otp2-refresh
+# under the hood: infra/otp2/refresh.sh — copies fresh GTFS, sanitizes,
+# rebuilds the graph, restarts the container.
 ```
 
 ## TS API
@@ -149,13 +156,13 @@ make db-refresh
 tail -20 infra/postgres/refresh.log
 ```
 
-Cron on deploy-host handles this automatically at 23:30 Israel time, and the
-MOTIS index rebuild runs at 23:45.
+Cron on deploy-host handles this automatically at 23:30 Israel time; the same
+run chains the OTP2 graph rebuild against the fresh feed.
 
 ## Routing-quality verification protocol
 
-Every SQL shape change or filter addition in `apps/api/src/routes/plan.ts`
-or `apps/mobile/app/results.tsx` follows this protocol. Skipping caused a
+Every SQL shape change or filter addition in `apps/api/src/routes/plan-otp.ts`
+(or its `plan/` helpers) follows this protocol. Skipping caused a
 36s p50 blowout once; the protocol is now codified.
 
 1. Local deploy first (`make api-deploy` on Mac). Never deploy to
@@ -306,17 +313,19 @@ If `active` is `f`, run a fresh refresh.
 **Hebrew not rendering in psql**: Terminal Unicode issue, not a data issue.
 Data bytes are correct. Use TablePlus / DBeaver for visual inspection.
 
-**MOTIS container exits silently on Linux**: The bind-mounted `data/` is
-unwritable by the container user. Check that `infra/motis/.env` exists and
-contains `MOTIS_UID` / `MOTIS_GID` matching the host user (`id -u`, `id -g`).
-Re-run `./setup.sh` to regenerate.
+**OTP2 container can't write its graph on Linux**: The bind-mounted `data/` is
+unwritable by the container user. Check that `infra/otp2/.env` exists and
+contains `OTP2_UID` / `OTP2_GID` matching the host user (`id -u`, `id -g`).
+Re-run `make otp2-setup` to regenerate.
 
-**MOTIS returns 404 at `/api/v1/*`**: `setup.sh` likely didn't complete.
-Check `infra/motis/setup.log` for the failed step and re-run.
+**OTP2 graph build fails or the engine never becomes healthy**: re-run
+`make otp2-setup` and watch `docker compose logs` from `infra/otp2/`. The
+most common cause is the GTFS sanitizer rejecting a feed change; the build is
+chained from the nightly Postgres refresh, so also check `infra/otp2/refresh.log`.
 
-**Walking transfers feel unrealistic in MOTIS results**: confirm
-`osr_footpath: true` in `infra/motis/data/config.yml`. If it's `false`,
-re-run `setup.sh` (which fixes it as part of the config-generation step).
+**`/plan` returns empty itineraries ~10 days out**: the GTFS validity window
+expired in the built graph. Run `make db-refresh` (which rebuilds the graph
+against the fresh feed).
 
 **API container restart-loops with `TypeError` on SQL**: Bun version is
 below 1.2 in `apps/api/Dockerfile`. `bun:sql` was added in 1.2; pin

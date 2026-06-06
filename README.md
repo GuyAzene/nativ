@@ -40,9 +40,8 @@ nativ/
 ├── infra/
 │   ├── postgres/   PostGIS database + GTFS load/refresh pipeline
 │   ├── otp2/       OpenTripPlanner 2 routing engine (the router)
-│   ├── motis/      MOTIS engine — DEPRECATED, frozen comparison only
 │   ├── api/        API container deploy config
-│   ├── gtfs-enrich/ parent-station / transfer synthesis (used by both engines)
+│   ├── gtfs-enrich/ parent-station / transfer synthesis
 │   └── siri/       MoT SIRI vendored TLS cert + reference scripts
 └── docs/           architecture notes, history, runbook
 ```
@@ -51,9 +50,7 @@ The backend services (`postgres`, `otp2`, `api`) run as Docker containers on a
 shared network and talk by service name. Everything runs on a single machine; a
 separate deploy host is optional.
 
-**Routing is OTP2.** `POST /plan` is OTP2. MOTIS is demoted to a frozen,
-comparison-only route (`POST /plan/motis`) and is no longer in the app's path or
-the refresh automation.
+**Routing is OTP2.** `POST /plan` is OTP2, the one and only routing engine.
 
 **Realtime is direct.** The API queries MoT SIRI itself (no separate bridge
 service): a single background poller keeps a live-vehicle snapshot warm for
@@ -80,10 +77,11 @@ retired; only its vendored TLS cert lives on in `infra/siri/`.)
 | `GET /stops`                   | stops near a coordinate (PostGIS)             |
 | `GET /stops/:id/upcoming`      | departures board + live SIRI overlay          |
 | `POST /plan`                   | **OTP2** trip planning + curation             |
-| `POST /plan/motis`             | MOTIS (frozen, comparison only)               |
 | `GET /lines/path?trip_id=`     | a line's shape polyline + ordered stops       |
 | `GET /lines/vehicles?route_id=`| live vehicle positions on a line              |
-| `GET /geocode`                 | place search                                  |
+
+Address and place search is done on-device by the iOS app (Apple MapKit
+`MKLocalSearch`); the server has no geocoding endpoint.
 
 ## Prerequisites
 
@@ -200,7 +198,7 @@ graph against the new feed.
 | Phase | Scope                                       | State          |
 |-------|---------------------------------------------|----------------|
 | 1     | Postgres + PostGIS GTFS database            | done           |
-| 2     | Routing engine (OTP2; MOTIS deprecated)     | done           |
+| 2     | Routing engine (OTP2)                       | done           |
 | 3     | TypeScript API + OTP2 curation              | done           |
 | -     | TLV weekend feed merge + joint routing      | done           |
 | -     | SIRI-SM realtime (direct, live + ETAs)      | done           |

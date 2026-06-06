@@ -42,26 +42,19 @@ Splitting these is critical. Convex would be wrong for GTFS (millions of rows,
 spatial queries, full-text search). Postgres would be wrong for user data
 (don't want to manage migrations on user-mutable schemas while solo).
 
-## MOTIS (deployed) — and why not OTP2
+## OTP2 (deployed) — the one router
 
-MOTIS is now running on both Mac and deploy-host. Same `docker-compose.yml`,
-different `.env`. Israel-wide GTFS + OSM index built and serving routing
-queries in ~60-150ms each, evaluating 1.0M+ trip calls per query.
+OpenTripPlanner 2 is the routing engine, and the only one. It runs on both Mac
+and deploy-host (`infra/otp2/docker-compose.yml`), serving a GraphQL `plan` over
+an Israel-wide GTFS + OSM graph built by `infra/otp2/setup.sh`. The API reaches
+it by service name (`OTP2_URL=http://otp2:8080`) and exposes it at `POST /plan`.
 
-Both engines implement RAPTOR. Both eat GTFS + OSM. The difference:
-
-- MOTIS is C++, single binary, ~1-2 GB RAM for an Israel-sized graph
-- OTP2 is Java, ~4-8 GB RAM for the same graph
-- MOTIS graph builds in ~30s on a laptop and ~5-10 min on a small ARM server;
-  OTP2 takes ~10 min and ~30+ min respectively
-- MOTIS has more rigorous algorithm research backing it (the team publishes papers)
-- MOTIS powers Transitous (transitous.org), the most ambitious open-source
-  transit routing project today
-- OTP2 has 10x the Stack Overflow content
-
-For our 24 GB shared deploy-host box, MOTIS's lower memory is meaningful. OTP would
-work but would cost us headroom for everything else (Postgres, n8n, Open WebUI,
-Vaultwarden, eventually the API container).
+We previously ran MOTIS in parallel as a comparison engine; it has since been
+**fully removed** (container, `infra/motis/`, and all MOTIS client code). OTP2
+won out on operational simplicity (one engine, one graph, the curation layer
+already tuned against it), and OTP2's mature GraphQL surface + larger community
+made it the long-term bet. The whole routing pipeline (graph build, engine
+query, post-engine curation) is documented end to end in `docs/ROUTING.md`.
 
 ## TS API (deployed)
 
@@ -71,104 +64,54 @@ endpoints today:
 - `GET /health` — no backend, container liveness
 - `GET /stops?lat=&lon=&radius=&limit=` — Postgres + PostGIS spatial query
 - `GET /stops/:id` — single stop by id
-- `GET /stops/:id/upcoming?minutes=&limit=` — calendar/dow join, schedule-only
-- `POST /plan` — proxies MOTIS, transforms response shape
+- `GET /stops/:id/upcoming?minutes=&limit=` — calendar/dow join + live SIRI overlay
+- `POST /plan` — queries OTP2, runs the post-engine curation pass (see `docs/ROUTING.md`)
 
 Deliberate choices that show up in the code:
 
 - **`bun:sql` over an ORM.** Tagged template literals are good enough at our
   query complexity, parameterization is automatic, and we avoid pulling in
-  Prisma/Drizzle for a five-endpoint surface.
+  Prisma/Drizzle for a small endpoint surface.
 - **Zod at the edge.** Every endpoint validates input with a Zod schema; the
   rest of the code can assume well-typed values. Shared schemas
   (`coordSchema`, etc.) live in `src/schemas.ts`.
-- **Per-domain route modules.** `src/routes/health.ts`, `stops.ts`, `plan.ts`.
+- **Per-domain route modules.** `src/routes/health.ts`, `stops.ts`, `plan-otp.ts`.
   No "controllers" or "services" layer — just route handlers calling Postgres
-  or MOTIS directly. Easy to introduce abstractions when there are six route
-  modules; premature with three.
+  or OTP2 directly. Easy to introduce abstractions later; premature now.
 - **`realtime: false` on every relevant response.** Schema-stable surface for
   when SIRI lands; mobile and any future client read the field today and only
   the value flips later.
 
 ## Result-list curation chain (`/plan`)
 
-MOTIS V1 returns Pareto-optimal itineraries on `(arrival, transfers, dep_time)`.
-For our card-list UI that produces too many near-duplicates and too many
-dominated alternatives. The `/plan` handler in `apps/api/src/routes/plan.ts`
-runs an OTP2-shaped post-routing pipeline that synthesizes additional
-options the Pareto front prunes, then strips dominated cards.
+OTP2/RAPTOR returns Pareto-optimal itineraries on `(arrival, transfers,
+dep_time)`. For our card-list UI that produces too many near-duplicates, prunes
+the frequent parallels riders actually want bundled, and leaves dominated
+alternatives. So `POST /plan` (`apps/api/src/routes/plan-otp.ts`) runs a
+deterministic post-engine curation pass: it recovers the parallel-line bundles
+the Pareto front pruned (Spiess-Florian common lines), enriches each slot with
+substitutable lines, scores everything in one generalized-cost space, then
+dedupes/filters/ranks down to a Moovit-sized handful.
 
-The order mirrors OTP2's `ItineraryListFilterChainBuilder`:
+The full step-by-step (graph build → engine query → curation) lives in
+`docs/ROUTING.md`; it is the source of truth for the pipeline. The
+engine-agnostic principles that survive any engine choice:
 
-1. **Parallel MOTIS calls** (`maxTransfers=2` and `maxTransfers=0`), merged
-   and deduplicated by `(startTime, firstTransitLine, fromStopId)`. The
-   second call is a workaround for MOTIS V1's filter-chain dropping direct
-   options when a faster transfer combo exists for the same shape. Entur's
-   OTP2 fix is `GroupByAllSameStations` / `OtherThanSameLegsMaxGeneralizedCostFilter`;
-   we don't have those, so we just ask MOTIS for the direct option separately.
-2. **Shape itineraries** to snake_case + normalized stop IDs + threaded
-   `trip_id`. `trip_id` is the GTFS physical run identifier; we use it
-   throughout for grouping (same-trip = interchangeable; same-name = not
-   necessarily; the bus-32 issue: 24 unrelated routes share short_name "32"
-   across 11 agencies).
-3. **Per-leg alternates** via `fetchAlternateLines`: for each transit leg's
-   `(from_stop, to_stop)` pair, list every line that runs that exact segment
-   on the active service date. Used to display "47/48 → 178/89" instead of
-   four nearly-identical cards.
-4. **Earliest-trip synthesizer**: for each MOTIS itinerary, find an earlier
-   trip on the same line if one exists in window (works around Pareto's
-   dep-latest tiebreak when the earlier trip would have been dominated by
-   a competing line on the same arrival).
-5. **Bus→train line-preservation synthesizer**: per (rail corridor, train
-   trip, candidate bus line), emit the dep-latest viable bus that catches
-   that train. RAPTOR's Pareto on `(arrival, transfers, dep_time)` keeps
-   only one bus line per (arrival, transfers) cell, so siblings that all
-   feed the same train get pruned. This synthesizer re-discovers them.
-6. **Common-transfer-point synthesizer**: for any first-leg trip with ≥2
-   distinct second-line options, find a downstream stop on the first-leg
-   trip where multiple connector lines converge, emit one card "first → 
-   connector_alternates at hub". Groups candidates by `firstLineLeg.trip_id`
-   (not `route_short_name`) to prevent same-name-different-trip collisions.
-   The synth's modified first leg explicitly clears `alternate_lines` so
-   the handler's enrichment step re-fetches alts for the new
-   `(from, transfer_stop)` pair, otherwise stale alts from the exemplar's
-   original pair leak through. `FIRST_LEG_UNION_CAP=3` is a defense-in-depth
-   on the first-leg alts list.
-7. **Clean-name override**: replace MOTIS's polluted display names with
-   `stops.stop_name` from Postgres for every leg endpoint with a resolved
-   stop_id. MOTIS injects municipality prefixes the GTFS feed doesn't carry.
-8. **Intermediate-stops** lookup with ±120s tolerance for matching MOTIS's
-   minute-rounded leg times against second-precision `stop_times`.
-9. **`StrictDominanceFilter`** (this session). Drops card Y when there
-   exists card X with: same first-leg `trip_id` AND
-   `X.connectors ⊇ Y.connectors` AND `X.arrival ≤ Y.arrival` AND
-   `X.transfers ≤ Y.transfers` AND `X.walk ≤ Y.walk` AND at least one
-   strict. Pure logic, no thresholds. trip_id-strict on purpose: two
-   physical departures of the same line at 12:01 and 12:21 are independent
-   options for a rider who can't leave at 12:01.
-10. **`TransitWorseThanWalkFilter`** (this session). Port of OTP2's
-    `removeTransitWithHigherCostThanBestOnStreetOnly`. Drops transit cards
-    whose duration exceeds `1.30 × walk_baseline + 60s`. MOTIS V1 doesn't
-    return walk-only itineraries at default mode set, so the walk baseline
-    is computed from haversine × `WALK_CIRCUITY` ÷ `WALK_SPEED_MPS`. No-op
-    on long ODs (correct), fires on short urban ODs where 800m of walking
-    beats waiting 15 minutes for a bus.
-11. **`DirectVsTransferFilter`** (this session). Drops transfer-using cards
-    whose savings vs the best 0-transfer option are below
-    `max(5 min, 15% of direct duration)`. Relative-not-absolute per Trimet's
-    OTP2 issue #3309 framing: a fixed-minute threshold breaks for both
-    very-short trips (10 min IS the whole trip) and very-long trips
-    (10 min saved on a 4-hour intercity ride is irrelevant). On
-    short urban ODs this can produce visible-3 instead of visible-7,
-    which is correct: three direct options beats seven where four are
-    dominated noise (Hick-Hyman framing).
-12. Return to mobile.
+- **`trip_id` is the grouping key, never `route_short_name`.** `trip_id` is the
+  GTFS physical run identifier (same-trip = interchangeable; same-name = not
+  necessarily — the bus-32 issue: 24 unrelated routes share short_name "32"
+  across 11 agencies). It is threaded through every curation step.
+- **Synthesis + filtering, both directions.** Pure Pareto under-emits the
+  frequency bundles a rider treats as one option ("board whichever of
+  24/25/125/126 comes first"); pure post-filtering can't recover them. The
+  bundle recovery adds them back; the dominance/walk/direct-vs-transfer filters
+  strip the cards a rider can't distinguish from a better one.
 
-The synthesizers in steps 4-6 add cards the Pareto front prunes; the filters
-in steps 9-11 strip cards that the rider can't distinguish from better
-options. Both directions are needed: pure Pareto under-emits hub-flexible
-cards; pure post-filter without synthesis would still leave Pareto's
-single-bus-per-train-cell suppression unfixed.
+> A note for archaeologists: the curation chain that used to live here described
+> the **MOTIS** `/plan` handler (parallel MOTIS calls, name cleanup,
+> `StrictDominanceFilter`/`TransitWorseThanWalkFilter`/`DirectVsTransferFilter`).
+> MOTIS and that handler have been removed; `docs/ROUTING.md` describes the
+> current OTP2 pipeline.
 
 ## Mobile-side aggregation
 
@@ -240,7 +183,7 @@ Drops the slower of any two itineraries sharing a first-leg or last-leg
 It conflicts with two of our deliberate design choices:
 
 1. The common-transfer-point synth emits a card sharing a first-leg
-   `trip_id` with the corresponding MOTIS-direct card (rider boards the
+   `trip_id` with the corresponding direct card (rider boards the
    same physical bus, alights at different downstream stops). The synth
    card is always slower (transfer stop is deeper into the bus's path).
    The filter drops the synth, destroying the option-spread the synth
@@ -274,25 +217,25 @@ the broader form.
   `effective_initial_wait = clamp(actual_wait, headway/2, k × headway)`,
   `k ≈ 1.5`, to address niche-route lucky-alignment ranking. Per-route
   headway materialized view refreshed nightly is the data dependency.
-- **Time-of-day-blind alternates**. `fetchAlternateLines` returns lines
+- **Time-of-day-blind alternates**. An older enrichment returned lines
   that physically serve a segment without filtering by which lines
-  actually run in the rider's window. Surfaces as MOTIS-direct cards
-  with 5-6 alternates that are mostly non-running. Documented in memory
-  for next session.
+  actually run in the rider's window, surfacing direct cards with 5-6
+  alternates that were mostly non-running. The current OTP enrichment
+  (`enrich.ts`) gates on active service in the next hour; see `docs/ROUTING.md`.
 
 ## Container networking
 
-All three services (`postgres`, `motis`, `api`) join an external Docker
+All three services (`postgres`, `otp2`, `api`) join an external Docker
 network named `nativ-network`. They reach each other by service name:
-the API talks to `postgres:5432` and `motis:8080` directly, no host hop.
+the API talks to `postgres:5432` and `otp2:8080` directly, no host hop.
 
 Why this beats the obvious alternative (publish ports, talk via the host):
 
 - **Lower latency.** Container-to-container is one network hop; via the host
   it's two, plus the host's userland-proxy overhead per packet.
-- **Cleaner config.** `MOTIS_URL=http://motis:8080` in `infra/api/.env` reads
+- **Cleaner config.** `OTP2_URL=http://otp2:8080` in `apps/api/.env` reads
   the same on Mac and deploy-host. No `host.docker.internal` vs Linux gymnastics.
-- **Security.** Postgres and MOTIS bind only to `127.0.0.1` on the host (or
+- **Security.** Postgres and OTP2 bind only to `127.0.0.1` on the host (or
   not at all), so nothing on the LAN can reach them. The API is the single
   ingress, gated by `API_HOST_BIND`.
 - **Forward-compatible.** When we eventually split services across machines,
@@ -305,19 +248,18 @@ independently, so any one can be brought up/down without touching the others.
 
 ## Cross-platform Docker user mapping (and bind addresses)
 
-Two patterns generalize from MOTIS and the API:
+Two patterns generalize from OTP2 and the API:
 
 **UID mapping.** Any container with bind-mounted volumes hits container-UID ≠
-host-UID on Linux: the container silently fails to write. The MOTIS image
-runs as `motis` (uid 100); deploy-host's `data/` is uid 1002. On Mac, Docker
-Desktop's VirtioFS sharing papers over the mismatch, so the bug is invisible
-in dev.
+host-UID on Linux: the container silently fails to write the graph/data dir. On
+Mac, Docker Desktop's VirtioFS sharing papers over the mismatch, so the bug is
+invisible in dev.
 
 The fix is a per-machine `.env` that maps container user to host user,
 gitignored, generated on first run by `setup.sh` from `id -u` / `id -g`:
 
 ```yaml
-user: "${MOTIS_UID:-0}:${MOTIS_GID:-0}"
+user: "${OTP2_UID:-0}:${OTP2_GID:-0}"
 ```
 
 (Postgres dodged this because we extend an official image where the data
@@ -333,7 +275,7 @@ ports:
 ```
 
 Mac leaves it loopback. deploy-host sets `API_HOST_BIND=0.0.0.0` so a private network
-clients can hit the API. Postgres and MOTIS stay loopback-only on deploy-host
+clients can hit the API. Postgres and OTP2 stay loopback-only on deploy-host
 because the API is the only thing that should reach them from outside the
 Docker network.
 
@@ -374,58 +316,52 @@ management.
 ## State diagram (current + future)
 
 ```
-Mobile (Expo)              [Phase 4, future]
+iOS app (native SwiftUI)   [Phase 4, in progress]
     ↓
 TS API (Bun + Hono + Zod) ← Convex (user state)   [API: live; Convex: Phase 3.7]
-    ↓                       ↓
-MOTIS routing            (mobile will read Convex directly too)
+    ↓     ↓                  ↓
+OTP2  MoT SIRI (direct)   (app will read Convex directly too)
     ↓
 Postgres + PostGIS (GTFS data)
     ↑
-Nightly cron pulls MoT GTFS feed → also rebuilds MOTIS index 15 min later
+Nightly cron pulls MoT GTFS feed → chains the OTP2 graph rebuild against it
 ```
 
-Live today: Postgres, MOTIS, and the TS API, all on `nativ-network`. The TS
+Live today: Postgres, OTP2, and the TS API, all on `nativ-network`. The TS
 API is reachable on deploy-host via a private network at `http://deploy-host:3000`.
 
 Future: the mobile app will talk to Convex *directly* for user state (saves
 a hop), and to the TS API for everything that needs server-side compute
 (routing, search, geocoding). The TS API will also talk to Google Places.
 
-## Forward-looking: SIRI-SM live data
+## SIRI-SM live data (shipped, direct)
 
-API access to MoT's SIRI-SM feed (Service Interface for Real-time Information —
-Stop Monitoring) has been requested. Awaiting response.
+MoT's SIRI-SM feed (Service Interface for Real-time Information — Stop
+Monitoring) is now live. The API queries it **directly** (no separate bridge
+service, no GTFS-RT translation): a per-stop `StopMonitoring` board on demand
+for `GET /stops/:id/upcoming`, and a warm full-system vehicle snapshot for
+`GET /lines/vehicles`, with position-based ETAs. An earlier SIRI→GTFS-RT bridge
+design (it would have fed a routing engine's `rt:` layer) was prototyped and
+then retired; only the vendored MoT TLS intermediate cert survives in
+`infra/siri/`. See the "Realtime (SIRI, direct from the API)" section of
+`CLAUDE.md` for the operational detail.
 
-When it arrives:
-- Add `infra/siri-bridge/` — a SIRI-to-GTFS-RT translator service (something
-  like `siri-gtfs-rt-bridge`), running as its own container.
-- Add an `rt:` section to MOTIS config pointing at the bridge URL.
-- MOTIS pulls GTFS-RT on a configured interval (default ~60s).
-- Live arrivals, delays, cancellations integrated into routing automatically.
-
-Until then:
-- All routing is schedule-based only.
-- TS API response shapes (Phase 3) should include a `realtime: false` field
-  everywhere live data will eventually apply, so adding live data later is
-  a value change, not a schema change.
-- Mobile app shouldn't promise "real-time arrivals" yet.
+The `realtime` field is still on every relevant response: it reads `false`
+where the static schedule is served (e.g. `/plan`, which is schedule-based) and
+flips to `true` on the live overlay, so the client reads one stable field.
 
 ## Open questions / future decisions
 
-- **Realtime**: SIRI-SM API access requested from MoT, awaiting response.
-  See "Forward-looking: SIRI-SM live data" above for the integration plan.
-- **Atomic refresh**: Both Postgres and MOTIS have nightly downtime windows
-  now. Postgres: ~30-90s while the schema gets dropped/reloaded; MOTIS: ~30s
-  on Mac, ~78s on a small ARM server, while the container restarts to pick up the rebuilt
-  index. Upgrade paths: staging-schema swap for Postgres
-  (load into a sibling schema, then `ALTER SCHEMA ... RENAME` atomically);
-  blue-green for MOTIS (build a fresh index in a sidecar container, then
-  swap which one the API points at). Worth doing once we have real users
+- **Atomic refresh**: Both Postgres and OTP2 have nightly downtime windows
+  now. Postgres: ~30-90s while the schema gets dropped/reloaded; OTP2: a brief
+  restart to pick up the rebuilt graph. Upgrade paths: staging-schema swap for
+  Postgres (load into a sibling schema, then `ALTER SCHEMA ... RENAME`
+  atomically); blue-green for OTP2 (build a fresh graph in a sidecar container,
+  then swap which one the API points at). Worth doing once we have real users
   noticing the gap.
 - **Translations**: `translations.txt` not yet imported. Add when mobile UI
   needs EN/AR names.
 - **Walking graph quality**: Raw OSM is decent for Israel but missing some
   pedestrian shortcuts. May need crowd-sourced augmentation eventually.
-- **Result ranking**: MOTIS gives us itineraries; ranking the top 3-5 is on us.
-  This is where "matching Moovit" gets fought.
+- **Result ranking**: OTP2 gives us a candidate set; ranking the top 3-5 is on
+  us. This is where "matching Moovit" gets fought.

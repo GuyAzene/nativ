@@ -12,26 +12,25 @@ project, still in early infrastructure phase.
 ## Current status
 
 > **DIRECTION (2026-06): full OTP2 + native Swift + direct SIRI.** OTP2 is THE
-> router (`POST /plan`). MOTIS is deprecated, frozen, comparison-only
-> (`POST /plan/motis`) and out of the app path + refresh automation. The mobile
+> router and the only one (`POST /plan`). MOTIS has been fully REMOVED — its
+> container, the `infra/motis/` directory, the `POST /plan/motis` and `/geocode`
+> routes, and all MOTIS client code are gone. The mobile
 > client is native SwiftUI (`apps/ios`); the Expo app (`apps/mobile`) is
 > archived. Realtime is queried from MoT SIRI **directly by the API** — the old
-> SIRI→GTFS-RT bridge has been RETIRED. Treat MOTIS/Expo as legacy: do not build
-> on them.
+> SIRI→GTFS-RT bridge has been RETIRED. Treat Expo as legacy: do not build
+> on it.
 
 **Phase 1 — DONE.** Postgres + PostGIS database with the full GTFS feed (~12M
 stop_times rows). Nightly cron refreshes the data and rebuilds the OTP2 graph.
 Cross-platform (macOS + Linux).
 
-**Phase 2 — DONE (OTP2).** OpenTripPlanner 2 is the routing engine. Idempotent
-`infra/otp2/setup.sh` builds the graph from the current feed. MOTIS
-(`infra/motis`) still builds and serves but is comparison-only and no longer
-rebuilt by the refresh pipeline.
+**Phase 2 — DONE (OTP2).** OpenTripPlanner 2 is the routing engine, and the only
+one. Idempotent `infra/otp2/setup.sh` builds the graph from the current feed.
 
 **Phase 3 — DONE.** TypeScript API (Bun + Hono + Zod). `POST /plan` is OTP2
 (GraphQL) with a deterministic post-engine curation pass (Spiess-Florian
-common-lines bundling + parallel-line enrichment + ranking); `POST /plan/motis`
-keeps the legacy MOTIS pipeline for comparison. `GET /stops/:id/upcoming` and
+common-lines bundling + parallel-line enrichment + ranking) and is the only
+routing endpoint. `GET /stops/:id/upcoming` and
 `GET /lines/*` carry the realtime overlay. The API queries MoT SIRI directly
 (live departures + live vehicle positions) and computes position-based ETAs
 (`rt_board_eta`). Better Auth + Convex still to come.
@@ -54,15 +53,13 @@ nativ/  (this repo)
 ├── infra/
 │   ├── postgres/            → ✅ database + GTFS load/refresh (rebuilds OTP2 graph)
 │   ├── otp2/                → ✅ OpenTripPlanner 2 — THE router
-│   ├── motis/               → 🗄️ DEPRECATED, frozen comparison engine only
 │   ├── siri/                → vendored MoT TLS cert + reference scripts (bridge retired)
 │   └── api/                 → ✅ API deploy config
 └── docs/
 ```
 
 The live services share an external Docker network `nativ-network` and talk by
-service name (`postgres`, `otp2`, `api`). The `motis` container also runs on the
-network but only serves the comparison route. Realtime needs no extra service:
+service name (`postgres`, `otp2`, `api`). Realtime needs no extra service:
 the API calls MoT SIRI itself.
 
 The stack runs entirely on one machine. A separate deploy host is optional;
@@ -77,7 +74,7 @@ files directly on the deploy host.
 ## Tech stack (committed)
 
 - **Database**: Postgres 16 + PostGIS 3.6, custom Dockerfile from `postgres:16-bookworm`
-- **Routing**: OpenTripPlanner 2 (OTP2). MOTIS is deprecated/frozen (comparison only)
+- **Routing**: OpenTripPlanner 2 (OTP2) — the sole routing engine
 - **API runtime**: Bun
 - **API framework**: Hono
 - **Realtime**: MoT SIRI-SM 2.8, queried directly by the API (no bridge)
@@ -101,7 +98,7 @@ files directly on the deploy host.
 
 - **`.env` per machine, never committed.** `.env.example` is the template that IS
   committed. `.env` files hold per-machine config (`PGHOST`/`PGPORT`/`PGDATABASE`/
-  `PGUSER`, `API_HOST_BIND`, `MOTIS_UID/GID`) and, by default, the DB password.
+  `PGUSER`, `API_HOST_BIND`) and, by default, the DB password.
 
 - **Secrets: `.env` by default, optional secret manager.** Out of the box the
   one project secret (the DB password) lives in the per-machine `.env`. The stack
@@ -191,7 +188,7 @@ caused a 36s p50 blowout once; the protocol is now codified.
 - `post_import.sql` — adds geom column, spatial index, B-tree indexes, ANALYZE
 - `refresh.sh` — full pipeline: download, BOM-strip, import, index. Cross-platform
   (handles BSD/GNU stat and sed differences). Chains the TLV feed refresh
-  (non-fatal) then the MOTIS refresh.
+  (non-fatal) then the OTP2 graph rebuild.
 - `tlv-schema.sql` / `tlv-import.sql` / `tlv-post-import.sql` / `tlv-refresh.sh`
   / `tlv-merge.sql` — the Tel Aviv Busofash (weekend Shabbat-service) GTFS feed.
   Separate publisher (HopOn Mobility for the TLV municipality), Fri/Sat +
@@ -211,41 +208,14 @@ caused a 36s p50 blowout once; the protocol is now codified.
   column order differs and carries an extra `location_id` (raw temp then
   projected), trips.txt has stray unquoted `"` (QUOTE E'\b'), dates are
   YYYYMMDD. The merge is idempotent and runs in `refresh.sh` before the headway
-  matview so TLV routes get headway. MOTIS routes it jointly via a second
-  dataset (see `infra/motis/build-tlv-feed.sh`). GTFS-RT exists
+  matview so TLV routes get headway. Because the merge lands TLV into the national
+  `public` tables, the OTP2 graph (built from that feed) routes national +
+  Busofash itineraries together with no extra dataset. GTFS-RT exists
   (api.busnear.by, 10s, in-service only) but is intentionally NOT wired yet:
   the plan is to wait for the national MoT realtime feed and build the RT layer
   once for both. Caveat: the TLV snapshot's calendar window is short and has
-  expired before (ends 2026-05-31 in the first pull); with MOTIS
-  `first_day: TODAY`, TLV only routes when the current feed has future Fri/Sat
-  service days.
-
-## Files in `infra/motis/`
-
-- `docker-compose.yml` — single service from `ghcr.io/motis-project/motis:latest`,
-  `entrypoint: ["/motis"]` (image has none and the binary isn't on PATH), and
-  `user: "${MOTIS_UID:-0}:${MOTIS_GID:-0}"` so the container can write to the
-  bind-mounted `data/` on Linux hosts where host UID ≠ container UID
-- `setup.sh` — idempotent, cross-platform (macOS BSD + Linux GNU). From a clean
-  state: writes `.env` from `id -u`/`id -g`, downloads the Israel/Palestine OSM
-  extract from Geofabrik, copies the GTFS zip from `infra/postgres/data/`,
-  generates `config.yml` and applies three required fixes (absolute tile profile
-  path, `osr_footpath: true`, append a `server:` stanza), runs `motis import`,
-  starts the server, symlinks `/ui` into `/data/ui`, restarts, and health-checks
-  via curl. Re-runs skip whatever is already done.
-- `build-tlv-feed.sh` — generates `tlv-busofash.zip` (a second GTFS dataset)
-  from the reconciled Postgres data, using canonical national stop ids. `setup.sh`
-  registers it as a second dataset and sets `merge_dupes_inter_src: true` so
-  MOTIS joins co-located stops across the two feeds into one station; `refresh.sh`
-  rebuilds it each cycle (non-fatal). This is what makes a single search return
-  national + Busofash itineraries together.
-- `.env` — gitignored, per-machine. Contains `MOTIS_UID` and `MOTIS_GID`.
-- `.gitignore` — excludes `data/`, `*.log`, `.env`
-- `data/` — gitignored. Holds OSM extract, GTFS zip(s), generated config, the
-  built routing index, and the runtime database.
-
-No Dockerfile: we use the upstream `ghcr.io/motis-project/motis:latest` image
-directly.
+  expired before (ends 2026-05-31 in the first pull), so TLV only routes when the
+  current feed has future Fri/Sat service days.
 
 ## Files in `apps/api/`
 
@@ -253,29 +223,33 @@ directly.
   (the Postgres client we use) was added in 1.2.
 - `.dockerignore` — keeps `node_modules`, `.env`, etc. out of the image
 - `.env` / `.env.example` — discrete `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/
-  `PGPASSWORD` plus `MOTIS_URL`. Not `DATABASE_URL` — random base64 passwords
+  `PGPASSWORD` plus `OTP2_URL`. Not `DATABASE_URL` — random base64 passwords
   break URL parsing.
 - `package.json`, `tsconfig.json` — Bun + TypeScript
 - `src/index.ts` — bootstrap, mounts the route modules
 - `src/db.ts` — `bun:sql` client, takes the discrete env vars as an options
   object
-- `src/motis.ts` — MOTIS HTTP client (`motisPlan`, `motisGeocode`)
-- `src/motis-helpers.ts` — `extractStopId` and similar small helpers
+- `src/otp.ts` — OTP2 GraphQL client (`otpPlan`)
+- `src/headway.ts` — `route_headway` / `line_reliability` lookups
+- `src/siri.ts` — direct MoT SIRI client (departures board + vehicle snapshot)
 - `src/schemas.ts` — shared Zod schemas (e.g. `coordSchema`)
 - `src/routes/health.ts` — `GET /health` (no backend)
 - `src/routes/stops.ts` — `GET /`, `GET /:id`, `GET /:id/upcoming`
   (Postgres + PostGIS spatial query and the calendar/dow join)
-- `src/routes/plan.ts` — `POST /` (MOTIS proxy, alternate-line enrichment,
-  earlier-trip / bus→train / common-transfer-point synthesizers, then a
-  curation chain that ports OTP2's `ItineraryListFilterChainBuilder`:
-  `StrictDominanceFilter` → `TransitWorseThanWalkFilter` →
-  `DirectVsTransferFilter`)
+- `src/routes/plan-otp.ts` — `POST /plan` (the only routing endpoint): OTP2
+  GraphQL query, then the post-engine curation pass — parent backfill →
+  aggregate → Spiess-Florian corridor-bundle recovery → headway/CV →
+  unified-GC scoring → parallel-line enrichment → dedupe/filter → rank.
+  Helpers live in `src/routes/plan/` (`aggregate.ts`, `otp-aggregate.ts`,
+  `bundle.ts`, `enrich.ts`).
+- `src/routes/lines.ts` — `GET /lines/*` (shape polyline + ordered stops, live
+  vehicle positions)
 
 Conventions inside the API: every endpoint validates input with Zod, uses
 parameterized SQL via tagged template literals (`bun:sql`), and returns
 snake_case JSON with a `realtime: false` field everywhere live data will
 eventually slot in. Every transit leg in `/plan` carries `trip_id` (threaded
-from MOTIS, retained through every synthesizer) so downstream filters can
+from OTP2, retained through every step) so downstream curation can
 group by physical run, not by `route_short_name` (the bus-32 case: 24
 unrelated routes share short_name "32" across 11 agencies).
 
@@ -299,9 +273,9 @@ Six tables imported, stored counts:
 - `trips` (~173k) — individual scheduled departures
 - `stop_times` (~12M) — every stop event of every trip
 
-Files NOT imported yet: `shapes.txt` (route geometries, needed for MOTIS),
-`fare_attributes.txt`, `fare_rules.txt`, `translations.txt` (EN/AR names).
-These get added when their consumer arrives.
+Files NOT imported yet: `fare_attributes.txt`, `fare_rules.txt`,
+`translations.txt` (EN/AR names). These get added when their consumer arrives.
+(`shapes.txt` IS imported — route geometries drive the map polylines.)
 
 ## Refresh pipeline
 
@@ -311,9 +285,6 @@ headway, corridor_bundles, dest_lines, line_reliability, seg_runtime, veh_obs,
 TLV merge), and then CHAINS the **OTP2 graph rebuild** (`infra/otp2/refresh.sh`)
 against the same feed, so routing never serves a stale graph. Manual runs
 anywhere. Postgres ~90s laptop / ~3min small ARM; OTP2 rebuild a few minutes.
-
-MOTIS is **not** rebuilt by the pipeline anymore (it is comparison-only). Refresh
-its index manually with `make motis-refresh` on the rare occasion it's needed.
 
 Crontab on deploy-host:
 ```
@@ -358,9 +329,12 @@ The MoT TLS chain is incomplete; the API vendors the intermediate at
 
 ## Things to NOT do
 
-- Don't build new features on MOTIS. OTP2 is THE router (`POST /plan`); MOTIS is
-  frozen, comparison-only (`POST /plan/motis`). New routing/realtime work targets
-  OTP2 + the direct-SIRI API. (This reverses the earlier "MOTIS not OTP2" stance.)
+- OTP2 is THE router and the only one (`POST /plan`). MOTIS has been fully
+  removed (container, `infra/motis/`, the `POST /plan/motis` + `/geocode` routes,
+  and all MOTIS client code are gone). Don't reintroduce it or build a parallel
+  engine. New routing/realtime work targets OTP2 + the direct-SIRI API.
+- Don't add a server-side geocoder. The `/geocode` route was removed; the iOS
+  app geocodes on-device via Apple MapKit (`MKLocalSearch`).
 - Don't build on the Expo app (`apps/mobile`) — it's archived. The client is the
   native SwiftUI app in `apps/ios`. Keep the PlanV2 / stops / lines JSON stable so
   the Swift port stays a straight consume.
@@ -372,9 +346,10 @@ The MoT TLS chain is incomplete; the API vendors the intermediate at
 - Don't introduce new infrastructure components without checking with the maintainer first.
 - Don't directly edit `pgdata/` or anything inside it. Postgres owns those files.
 - Don't commit `.env`, `data/`, `pgdata/`, or `*.log`.
-- Don't suggest editing `infra/motis/data/config.yml` directly on running systems.
-  The `setup.sh` script regenerates it correctly. If config needs to change,
-  edit `setup.sh` and re-run.
+- Don't suggest editing the OTP2 generated config directly on running systems.
+  The `infra/otp2/setup.sh` script regenerates it correctly. If config needs to
+  change, edit `setup.sh` (or `infra/otp2/config/router-config.json`) and
+  rebuild the graph.
 - Don't downgrade Bun below 1.2 in `apps/api/Dockerfile`. `bun:sql` (our
   Postgres client) was added in 1.2; older versions break the API at startup.
 - Don't introduce a `DATABASE_URL` for the API. Random base64 passwords contain
@@ -409,21 +384,21 @@ Mac and deploy-host since the infra paths are identical:
 - `make status` — show all running nativ containers
 - `make logs` — tail logs from all services
 - `make up` / `make down` / `make restart` — control everything
-- `make db-refresh` — run the Postgres GTFS refresh
-- `make motis-refresh` — rebuild the MOTIS routing index
+- `make db-refresh` — run the Postgres GTFS refresh (chains the OTP2 rebuild)
+- `make otp2-setup` / `make otp2-refresh` — build / rebuild the OTP2 graph
 - `make api-deploy` — rebuild and restart the API container
 - `make shell-pg` — `psql` into Postgres
 - `make shell-api` — `sh` into the API container
 - `make help` — list all targets
 
 Other:
-- Read `infra/postgres/refresh.log` / `infra/motis/refresh.log` /
+- Read `infra/postgres/refresh.log` / `infra/otp2/refresh.log` /
   `apps/api/` container logs if anything fails.
 - For changes to take effect on deploy-host: `ssh deploy-host "cd /path/to/nativ && git pull"`,
   then the relevant `make` target (`api-deploy` for API code, `db-refresh` for
   schema/import changes, etc.).
-- MOTIS API health check:
-  `curl -s 'http://localhost:8080/api/v1/geocode?text=Tel%20Aviv'`
+- OTP2 health check:
+  `curl -s 'http://localhost:8082/otp/routers/default'`
 - TS API health check:
   `curl -s http://localhost:3000/health` (locally) or
   `curl -s http://deploy-host:3000/health` (over a private network).

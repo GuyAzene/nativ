@@ -24,21 +24,22 @@ app  ──POST /plan──>  plan-otp.ts  ──GraphQL──>  OTP2 serve  ─
                           └─ rank by GC, cap  → PlanV2 { cards, itineraries }
 ```
 
-MOTIS (`POST /plan/motis`) is a frozen comparison engine; this doc is OTP2 only.
+OTP2 is the one and only routing engine; `POST /plan` is it. (An earlier MOTIS
+engine + `POST /plan/motis` comparison route have been removed.)
 
 ---
 
 ## Phase 1 — Graph build  (`infra/otp2/setup.sh`, idempotent)
 
 ### Inputs
-- **OSM:** `israel-and-palestine-latest.osm.pbf` (Geofabrik). Shared with MOTIS;
-  copied (not symlinked) so the container bind-mount resolves. OTP2 builds its
-  own OSM street graph + walk transfers (it does NOT use our MOTIS-side
-  `parent_station`/`transfers.txt` enrichment).
-- **GTFS:** the **raw** national MoT feed `israel-public-transportation.zip`,
-  feedId **`IL`**.
+- **OSM:** `israel-and-palestine-latest.osm.pbf` (Geofabrik), copied (not
+  symlinked) so the container bind-mount resolves. OTP2 builds its own OSM
+  street graph + walk transfers.
+- **GTFS:** the national MoT feed `israel-public-transportation.zip`, feedId
+  **`IL`** (the `gtfs-enrich` pass adds synthetic `parent_station` +
+  `transfers.txt` so OTP clusters co-located poles).
 
-### GTFS sanitizer (OTP2's parser is stricter than MOTIS)
+### GTFS sanitizer (the MoT feed needs cleanup before OTP2's parser accepts it)
 `setup.sh` runs a small Python pass before the build:
 - backfill empty `agency_url` (required field; MoT leaves some blank)
 - drop `translations.txt` + `fare_attributes.txt` + `fare_rules.txt`
@@ -114,7 +115,7 @@ de-duplicated candidate SET; we decide what to show and in what order.
 ## Phase 3 — Post-engine curation  (`apps/api/src/routes/plan-otp.ts`)
 
 ### 3.1 Normalize → `EnrichedItinerary`
-Map OTP legs into the same shape the MOTIS path used (epoch-ms → ISO, strip feed
+Map OTP legs into the `EnrichedItinerary` shape (epoch-ms → ISO, strip feed
 ids). Then **backfill from Postgres** per leg endpoint:
 `COALESCE(parent_station, stop_id)`, clean stop name/code, and per-route
 `agency_id` + `route_type` (drive operator colours). This is where every leg
