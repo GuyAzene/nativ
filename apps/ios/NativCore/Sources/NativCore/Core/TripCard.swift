@@ -235,3 +235,32 @@ public enum TripPresentation {
         return labels
     }
 }
+
+// MARK: - Boarding group (trip-detail live arrivals)
+
+public extension TripCard {
+    /// Index of the first transit (non-walk) leg of the representative — the leg the
+    /// rider boards. nil for a walk-only journey.
+    var boardingLegIndex: Int? {
+        representative.legs.firstIndex { $0.mode.uppercased() != "WALK" }
+    }
+
+    /// The boarding pole `stop_id` where the rider catches the group's lines.
+    var boardingStopId: String? {
+        boardingLegIndex.flatMap { representative.legs[$0].from.stopId }
+    }
+
+    /// Union of GTFS `route_id`s for the boarding group — ALL lines of the boarding
+    /// slot and ALL their variant ids (a `short_name` can map to several, e.g. line
+    /// 24 = 22825 + 2362). Pass to `APIClient.upcoming(routes:)` so the live board
+    /// shows the next arrival across the whole folded group, soonest first.
+    var boardingRouteIds: [String] {
+        guard let i = boardingLegIndex, i < lineInfosByLeg.count else { return [] }
+        var seen = Set<String>()
+        var out: [String] = []
+        for info in lineInfosByLeg[i] {
+            for id in info.routeIds where seen.insert(id).inserted { out.append(id) }
+        }
+        return out
+    }
+}

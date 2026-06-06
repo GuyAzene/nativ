@@ -176,6 +176,16 @@ do {
     check(c0.linesByLeg.count == c0.representative.legs.count, "adapter c0: per-leg arrays aligned to legs")
     check(c0.lineHeadsignByLeg.count == c0.representative.legs.count, "adapter c0: headsign map aligned")
 
+    // PlanLeg now decodes trip_id + route_id (for live matching + /lines/path).
+    let firstTransit = c0.representative.legs.first { !$0.isWalk }!
+    check(firstTransit.tripId == "3035937_030626", "leg decode: trip_id (got \(firstTransit.tripId ?? "nil"))")
+    check(firstTransit.routeId == "2524", "leg decode: route_id (got \(firstTransit.routeId ?? "nil"))")
+
+    // Boarding-group accessors (trip-detail live arrivals).
+    check(c0.boardingLegIndex != nil, "boarding: leg index present")
+    check(c0.boardingStopId == "12906", "boarding: stop_id 12906 (got \(c0.boardingStopId ?? "nil"))")
+    check(c0.boardingRouteIds == ["2524"], "boarding: route_ids [2524] (got \(c0.boardingRouteIds))")
+
     // Card identity: every card has a UNIQUE id. Regression for the duplicate-card
     // bug — two distinct bundle cards ("47→25" and "47→125") can be synthesized
     // from the SAME exemplar itinerary, so they share itinerarySignature; keying

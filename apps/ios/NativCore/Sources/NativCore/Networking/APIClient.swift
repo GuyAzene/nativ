@@ -88,12 +88,22 @@ public struct APIClient: Sendable {
         ], as: NearbyStopsResponse.self).stops
     }
 
-    public func upcoming(stopId: String, minutes: Int = 60, limit: Int = 50) async throws -> [UpcomingDeparture] {
+    /// Upcoming departures at a stop. Pass `routes` (GTFS route_ids) to scope the
+    /// board to a journey's boarding group — the trip detail's "next arrival across
+    /// the group, soonest first". Pass the UNION of all route_ids per line (a
+    /// short_name can map to several), which the plan slot's lines carry.
+    public func upcoming(
+        stopId: String, minutes: Int = 60, limit: Int = 50, routes: [String] = []
+    ) async throws -> [UpcomingDeparture] {
         let encoded = stopId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? stopId
-        return try await get("/stops/\(encoded)/upcoming", [
+        var q: [URLQueryItem] = [
             .init(name: "minutes", value: String(minutes)),
             .init(name: "limit", value: String(limit)),
-        ], as: UpcomingResponse.self).departures
+        ]
+        if !routes.isEmpty {
+            q.append(.init(name: "routes", value: routes.joined(separator: ",")))
+        }
+        return try await get("/stops/\(encoded)/upcoming", q, as: UpcomingResponse.self).departures
     }
 
     public func geocode(text: String, bias: (lat: Double, lon: Double)? = nil) async throws -> [GeocodeResult] {

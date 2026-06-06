@@ -54,6 +54,8 @@ public struct PlanLeg: Codable, Sendable, Hashable {
     public let distanceM: Double?
     public let routeShortName: String?
     public let routeLongName: String?
+    public let routeId: String?          // GTFS route_id (this run's variant)
+    public let tripId: String?           // GTFS trip_id — matches live data + /lines/path
     public let headsign: String?
     public let agencyId: String?
     public let routeType: Int?
@@ -70,6 +72,7 @@ public struct PlanLeg: Codable, Sendable, Hashable {
         case startTime = "start_time", endTime = "end_time"
         case durationSeconds = "duration_seconds", distanceM = "distance_m"
         case routeShortName = "route_short_name", routeLongName = "route_long_name"
+        case routeId = "route_id", tripId = "trip_id"
         case agencyId = "agency_id", routeType = "route_type"
         case alternateLines = "alternate_lines", intermediateStops = "intermediate_stops"
         case scheduledStartTime = "scheduled_start_time", scheduledEndTime = "scheduled_end_time"
@@ -84,6 +87,7 @@ public struct PlanLeg: Codable, Sendable, Hashable {
             mode: mode, from: from, to: to, startTime: startTime, endTime: endTime,
             durationSeconds: durationSeconds, distanceM: distanceM,
             routeShortName: routeShortName, routeLongName: routeLongName,
+            routeId: routeId, tripId: tripId,
             headsign: headsign, agencyId: agencyId, routeType: routeType,
             alternateLines: lines, intermediateStops: intermediateStops, realtime: realtime,
             scheduledStartTime: scheduledStartTime, scheduledEndTime: scheduledEndTime,
