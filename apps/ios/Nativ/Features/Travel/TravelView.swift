@@ -22,6 +22,9 @@ struct TravelView: View {
     @State private var mode: HomeMode = .find
     @State private var activeParams: ResultsParams?
     @State private var selectedCard: TripCard?
+    // Owned here so the map can read the SAME live selection the trip sheet drives
+    // (selected line -> its shape + operator color on the map).
+    @State private var tripVM: TripDetailViewModel?
     @State private var searchSheetOpen = false
     @State private var selectedLine: SelectedLine?
     @State private var detent: SheetDetent = .medium
@@ -85,6 +88,7 @@ struct TravelView: View {
             searchVM.navigate = nil
             mode = .find
             selectedCard = nil
+            tripVM = nil
             activeParams = params
             detent = .large    // results stay up
             fitTrip(params)
@@ -149,17 +153,18 @@ struct TravelView: View {
     @MapContentBuilder
     private func routeContent(_ card: TripCard) -> some MapContent {
         let legs = card.representative.legs
-        ForEach(Array(legs.enumerated()), id: \.offset) { _, leg in
-            let coords = legCoordinates(leg)
+        ForEach(Array(legs.enumerated()), id: \.offset) { i, leg in
             if leg.isWalk {
                 // Follows the OSM street path; dashed.
-                MapPolyline(coordinates: coords)
+                MapPolyline(coordinates: legCoordinates(leg))
                     .stroke(.gray, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round, dash: [2, 8]))
             } else {
-                // Follows the GTFS route shape; solid, operator-colored.
-                MapPolyline(coordinates: coords)
-                    .stroke(BrandColors.background(agencyId: leg.agencyId),
-                            style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+                // The SELECTED line's ridden shape + operator color (so picking 425
+                // in a 25/125/425 group redraws 425's route and recolors it). Falls
+                // back to the planned leg's shape/color until a path loads.
+                let draw = transitLegDraw(index: i, leg: leg)
+                MapPolyline(coordinates: draw.coords)
+                    .stroke(draw.color, style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
             }
         }
         if let first = legs.first {
@@ -170,6 +175,25 @@ struct TravelView: View {
             Marker("End", systemImage: "mappin",
                    coordinate: .init(latitude: last.to.lat, longitude: last.to.lon)).tint(.red)
         }
+    }
+
+    /// What to draw for a transit leg: the rider's SELECTED line in this leg's group
+    /// (its ridden shape + operator color), or the planned leg's shape/color until a
+    /// selection's path has loaded. Reads `tripVM` so a selection change redraws.
+    private func transitLegDraw(index i: Int, leg: PlanLeg) -> (coords: [CLLocationCoordinate2D], color: Color) {
+        if let vm = tripVM,
+           let board = vm.board(forLeg: i),
+           let sel = board.selectedTripId,
+           let path = vm.path(for: sel) {
+            let ridden = path.riddenCoordinates(
+                fromLat: leg.from.lat, fromLon: leg.from.lon,
+                toLat: leg.to.lat, toLon: leg.to.lon)
+            if ridden.count >= 2 {
+                return (ridden.map { .init(latitude: $0.lat, longitude: $0.lon) },
+                        BrandColors.background(agencyId: path.agencyId))
+            }
+        }
+        return (legCoordinates(leg), BrandColors.background(agencyId: leg.agencyId))
     }
 
     /// Decoded leg path (engine geometry when present), else a straight segment.
@@ -190,8 +214,8 @@ struct TravelView: View {
     private var sheetView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if let card = selectedCard {
-                    TripDetailSheet(card: card) { closeTrip() }
+                if selectedCard != nil, let vm = tripVM {
+                    TripDetailSheet(vm: vm) { closeTrip() }
                 } else if showingResults {
                     resultsHeader
                     fromToCard
@@ -396,12 +420,14 @@ struct TravelView: View {
 
     private func select(_ card: TripCard) {
         selectedCard = card
+        tripVM = TripDetailViewModel(card: card)
         detent = .small   // drop down for the map overview
         fitRoute(card)
     }
 
     private func closeTrip() {
         selectedCard = nil
+        tripVM = nil
         detent = .large
         if let p = activeParams { fitTrip(p) }
     }
@@ -415,6 +441,7 @@ struct TravelView: View {
             timeISO: searchVM.timeISO, arriveBy: searchVM.arriveBy
         )
         selectedCard = nil
+        tripVM = nil
         activeParams = np
         Task { await resultsVM.load(np) }
     }

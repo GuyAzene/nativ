@@ -21,6 +21,23 @@ check(JerusalemTime.formatGtfsHms("08:05:00") == "08:05", "formatGtfsHms normal"
 check(JerusalemTime.etaLabel(minutes: 0, gtfs: "08:05:00") == "Now", "etaLabel now")
 check(JerusalemTime.etaLabel(minutes: 12, gtfs: "08:05:00") == "12 min", "etaLabel min")
 check(JerusalemTime.etaLabel(minutes: 73, gtfs: "08:05:00") == "08:05", "etaLabel >60 -> HH:MM")
+
+// LinePath.riddenStops clips by LOCATION (not stop_id) so a non-rep line in a group
+// still shows board->dest, not its whole route.
+do {
+    let json = """
+    {"realtime":false,"trip_id":"t","route_id":"r","stops":[
+      {"stop_sequence":1,"stop_id":"a","stop_name":"A","stop_lat":32.10,"stop_lon":34.80},
+      {"stop_sequence":2,"stop_id":"b","stop_name":"B","stop_lat":32.09,"stop_lon":34.79},
+      {"stop_sequence":3,"stop_id":"c","stop_name":"C","stop_lat":32.08,"stop_lon":34.78},
+      {"stop_sequence":4,"stop_id":"d","stop_name":"D","stop_lat":32.07,"stop_lon":34.77}
+    ]}
+    """.data(using: .utf8)!
+    let path = try! JSONDecoder().decode(LinePath.self, from: json)
+    // board near B (32.089,34.789), alight near C (32.081,34.781) -> [B,C]
+    let ride = path.riddenStops(fromLat: 32.089, fromLon: 34.789, toLat: 32.081, toLon: 34.781)
+    check(ride.map(\.stopId) == ["b", "c"], "riddenStops clips by location -> [b,c]")
+}
 check(JerusalemTime.formatDelay(0) == "On time", "delay on time")
 check(JerusalemTime.formatDelay(5) == "5 min late", "delay late")
 check(JerusalemTime.formatDelay(-2) == "2 min early", "delay early")

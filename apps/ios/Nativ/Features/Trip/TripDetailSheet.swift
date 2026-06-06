@@ -13,17 +13,15 @@ struct TripDetailSheet: View {
     /// Identifiable wrapper so a leg index can drive `.sheet(item:)`.
     private struct LegRef: Identifiable { let id: Int }
 
-    @State private var vm: TripDetailViewModel
+    /// Owned by TravelView (so the map can read the same selection); the sheet just
+    /// observes it. @Observable tracks property access through a plain reference.
+    let vm: TripDetailViewModel
     @State private var expandedLegs: Set<Int> = []
     @State private var allArrivalsLeg: LegRef?
 
-    init(card: TripCard, onClose: @escaping () -> Void) {
-        self.onClose = onClose
-        _vm = State(initialValue: TripDetailViewModel(card: card))
-    }
     init(vm: TripDetailViewModel, onClose: @escaping () -> Void) {
+        self.vm = vm
         self.onClose = onClose
-        _vm = State(initialValue: vm)
     }
 
     private var card: TripCard { vm.card }
@@ -161,7 +159,9 @@ struct TripDetailSheet: View {
     private func legStops(index i: Int, leg: PlanLeg, tripId: String?, label: String? = nil) -> some View {
         if let tripId {
             let path = vm.path(for: tripId)
-            let ride = path.map { rideRange(stops: $0.stops, boardStopId: leg.from.stopId, alightStopId: leg.to.stopId) } ?? []
+            let ride = path?.riddenStops(
+                fromLat: leg.from.lat, fromLon: leg.from.lon,
+                toLat: leg.to.lat, toLon: leg.to.lon) ?? []
             let open = expandedLegs.contains(i)
             Button {
                 if open { expandedLegs.remove(i) }
@@ -203,7 +203,7 @@ struct TripDetailSheet: View {
     /// A compact, readable stop list with a continuous rail. Board + alight bolded.
     private func stopList(_ ride: [LineStop]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(ride.enumerated()), id: \.element.stopId) { idx, s in
+            ForEach(Array(ride.enumerated()), id: \.offset) { idx, s in
                 let endpoint = idx == 0 || idx == ride.count - 1
                 HStack(alignment: .center, spacing: 9) {
                     Text(JerusalemTime.formatGtfsHms(s.departureTime ?? s.arrivalTime ?? ""))
@@ -272,15 +272,6 @@ struct TripDetailSheet: View {
     private func legColor(_ leg: PlanLeg) -> Color {
         leg.isWalk ? Color.secondary.opacity(0.5) : BrandColors.background(agencyId: leg.agencyId)
     }
-
-    /// The board→alight slice of a line's full stop list (inclusive).
-    private func rideRange(stops: [LineStop], boardStopId: String?, alightStopId: String?) -> [LineStop] {
-        guard let b = boardStopId, let a = alightStopId,
-              let bi = stops.firstIndex(where: { $0.stopId == b }),
-              let ai = stops.firstIndex(where: { $0.stopId == a }), bi <= ai
-        else { return stops }
-        return Array(stops[bi...ai])
-    }
 }
 
 /// Compact label for a departure: live runs show a "N min"/"Now" countdown, scheduled
@@ -345,7 +336,8 @@ private struct AllArrivalsSheet: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(board?.arrivals ?? []) { a in
+                    // Index-keyed: two live runs of a line can share a trip_id key.
+                    ForEach(Array((board?.arrivals ?? []).enumerated()), id: \.offset) { _, a in
                         Button {
                             onSelect(a.id); dismiss()
                         } label: {
