@@ -685,7 +685,22 @@ app.post("/", async (c) => {
     if (as !== bs) return as - bs; // multi-line bundles first
     return rideOf(a) - rideOf(b); // then fastest feeder first
   });
+  // ── Phase A: collect the bundle specs that pass all filters (sync). ──────
+  // Was: a sequential loop that AWAITED build_bundle_trip per row. On intercity
+  // ODs that meant 14+ rail/feeder schedule lookups serialized to ~21s (each scans
+  // stop_times). We now gather every spec first, fire the builds in PARALLEL, then
+  // assemble cards — wall time drops to the slowest single build.
+  type BundleSpec = {
+    r: BundleRow;
+    memberLines: SetLine[];
+    memberIds: string;
+    combinedHeadway: number | null;
+    setR: ReturnType<typeof attractiveSet>;
+  };
+  const MAX_BUNDLE_BUILDS = 16; // bound concurrency + worst-case latency
+  const specs: BundleSpec[] = [];
   for (const r of orderedRows) {
+    if (specs.length >= MAX_BUNDLE_BUILDS) break;
     if (directLines.has(r.dest_short_name)) continue; // dest is a doorstep direct ride — no transfer needed
     if (originBoardableLines.has(r.dest_short_name)) continue; // dest line is parallel to the boarding set at the origin (degenerate "25/125/126 -> 24")
     // Candidate first-leg lines for the greedy set (one per route_id; the
@@ -709,9 +724,7 @@ app.post("/", async (c) => {
     });
     if (memberLines.length === 0) continue;
     // Single feeders (90->347) are allowed but bounded; >=2-line bundles unbounded.
-    if (memberLines.length === 1) {
-      if (singleFeedersBuilt >= MAX_SINGLE_FEEDERS) continue;
-    }
+    if (memberLines.length === 1 && singleFeedersBuilt >= MAX_SINGLE_FEEDERS) continue;
 
     const sig = `${memberLines
       .map((m) => m.route_short_name)
@@ -719,34 +732,36 @@ app.post("/", async (c) => {
       .join(",")}|${r.dest_short_name}`;
     if (otpSig.has(sig) || bundleSeen.has(sig)) continue;
     bundleSeen.add(sig);
+    if (memberLines.length === 1) singleFeedersBuilt++;
 
     const F = memberLines.reduce((a, m) => a + 1 / m.headwaySec, 0);
     const combinedHeadway = F > 0 ? 1 / F : null;
+    const memberIds = memberLines.map((m) => m.route_id).filter(Boolean).join(",");
+    specs.push({ r, memberLines, memberIds, combinedHeadway, setR });
+  }
 
-    // ── Real-schedule trip (research6 Stage 1) ───────────────────────────
-    // Build the ACTUAL next journey from stop_times so the card has a real
-    // boarding stop, real board time, real headsigns, and access/egress walk
-    // legs. Falls back to the headway-median synth if no real connection found.
-    let tripRow: BundleTripRow | null = null;
-    try {
-      const memberIds = memberLines
-        .map((m) => m.route_id)
-        .filter(Boolean)
-        .join(",");
-      const rows = (await sql`
+  // ── Phase B: build every spec's ACTUAL next journey from stop_times IN
+  // PARALLEL (real board stop/time, headsigns, access/egress walk). null = no
+  // real connection in the window -> no card (never fabricate a far-future ghost).
+  const specTrips = await Promise.all(
+    specs.map((s) =>
+      sql`
         SELECT * FROM build_bundle_trip(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon},
-          ${memberIds}, ${r.transfer_stop}, ${r.dest_route_id},
+          ${s.memberIds}, ${s.r.transfer_stop}, ${s.r.dest_route_id},
           ${bundleServiceDate}::date, ${bundleAfterSec})
-      `) as BundleTripRow[];
-      tripRow = rows[0] ?? null;
-    } catch (err) {
-      console.error("[plan/otp2] build_bundle_trip failed:", err);
-    }
+      `
+        .then((rows) => (rows as BundleTripRow[])[0] ?? null)
+        .catch((err) => {
+          console.error("[plan/otp2] build_bundle_trip failed:", err);
+          return null;
+        }),
+    ),
+  );
 
-    // No real connection in the window -> DO NOT fabricate a card. The old
-    // headway-median fallback produced the "In service" + far-future ghost
-    // bundles (boards 14:01 with no headsign). If we can't build a real trip
-    // from stop_times, the bundle isn't a real near-term option — skip it.
+  // ── Phase C: assemble cards from the real trips (sync; repIdx stays correct). ──
+  for (let __si = 0; __si < specs.length; __si++) {
+    const { r, memberLines, combinedHeadway, setR } = specs[__si];
+    const tripRow = specTrips[__si];
     if (!tripRow) continue;
 
     const abs = (sec: number) => msToIso(serviceMidnightMs + sec * 1000);
@@ -813,7 +828,6 @@ app.post("/", async (c) => {
       legs,
     });
 
-    if (memberLines.length === 1) singleFeedersBuilt++;
     bundleCards.push({
       group_key: `BUNDLE:${r.board_parent}>${r.transfer_stop}>${r.dest_route_id}`,
       mode_pattern: "BUS-BUS",
