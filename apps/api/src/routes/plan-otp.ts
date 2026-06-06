@@ -838,27 +838,35 @@ app.post("/", async (c) => {
 
   let all = [...otpCards, ...bundleCards];
 
-  // ── Final-leg (egress) Spiess-Florian merge ──────────────────────────────
-  // Two+ bundle cards that share the SAME boarding station AND the SAME transfer
-  // stop, differing only in the destination line they board AT that transfer, are
-  // ONE rider choice: "transfer here, take whichever of these comes first." The
-  // per-dest-route recovery emits them as separate cards (47/48->189 and 47/48->2
-  // both transferring at שד׳ רוקח), so a rider sees redundant cards for the same
-  // transfer point. Merge each (board_parent, transfer_stop) group into one card
-  // whose final slot BUNDLES the co-attractive dest lines (24/48 -> 25/125/189),
-  // and DROP a dest line that arrives well after the earliest one in the group: it
-  // is dominated, not a parallel choice (you'd never wait for a bus arriving 17 min
-  // later when a faster one boards at the same stop). Representative = earliest
-  // arrival (you board the first to come), so its concrete times stay honest.
+  // ── Final-leg (egress) Spiess-Florian merge — ALL cards ───────────────────
+  // Two+ cards that share the SAME boarding station AND the SAME transfer stop,
+  // differing only in the destination line boarded AT that transfer, are ONE rider
+  // choice: "transfer here, take whichever of these comes first." This applies to
+  // recovered bundle cards (47/48->189 and 47/48->2 via שד׳ רוקח) AND to plain OTP
+  // cards (347->24 and 347->608 via the same stop): busnearby shows them as separate
+  // line-centric rows, but Nativ is card-centric, so we collapse them into one richer
+  // card (347 -> 24/608) with the parallel egress options visible. The board key is
+  // the parent_station, so genuinely different boarding stops (289 vs 24) never merge.
+  // DROP a dest line that arrives >EGRESS_BAND after the earliest (dominated, not a
+  // co-choice). Representative = earliest arrival, so its concrete times stay honest.
   const EGRESS_BAND_MS = 6 * 60 * 1000; // a dest line >6 min slower isn't a co-choice
   {
+    // (board parent_station > transfer stop) key, derived for BOTH card kinds.
+    const mergeKey = (c: OtpCard): string | null => {
+      if (c.transfers !== 1) return null; // single transfer point only
+      if (c.is_bundle) {
+        const p = c.group_key.slice(c.group_key.indexOf(":") + 1).split(">");
+        return p.length >= 3 ? `${c.mode_pattern}|${p[0]}>${p[1]}` : null;
+      }
+      const s0 = c.transit_slots[0];
+      const board = s0?.from_parent;
+      const transfer = s0?.to_stop_id ?? s0?.to_parent; // first-leg alight = the transfer
+      return board && transfer ? `${c.mode_pattern}|${board}>${transfer}` : null;
+    };
     const groups = new Map<string, OtpCard[]>();
     for (const c of all) {
-      if (!c.is_bundle || c.transfers !== 1) continue;
-      const p = c.group_key.slice(c.group_key.indexOf(":") + 1).split(">");
-      if (p.length < 3) continue;
-      const k = `${c.mode_pattern}|${p[0]}>${p[1]}`; // board_parent > transfer_stop
-      (groups.get(k) ?? groups.set(k, []).get(k)!).push(c);
+      const k = mergeKey(c);
+      if (k) (groups.get(k) ?? groups.set(k, []).get(k)!).push(c);
     }
     const absorbed = new Set<OtpCard>();
     const arrOf = (c: OtpCard) => new Date(c.end_time).getTime();
@@ -869,10 +877,11 @@ app.post("/", async (c) => {
       const repArr = arrOf(rep);
       const destSeen = new Map<string, OtpLineInfo>(); // by short_name
       for (const c of grp) {
-        if (arrOf(c) > repArr + EGRESS_BAND_MS) {
-          absorbed.add(c); // dominated dest line — drop it entirely
-          continue;
-        }
+        // Beyond the co-choice band: NOT a parallel egress (you wouldn't wait for
+        // it), so leave it as its own card — the dominance pass decides if it lives.
+        // (Additive merge: we combine near-ties into a richer card but never DROP a
+        // distinct slower option here, which used to thin the reference ODs.)
+        if (arrOf(c) > repArr + EGRESS_BAND_MS) continue;
         for (const l of c.transit_slots[c.transit_slots.length - 1]?.lines ?? [])
           if (l.route_short_name && !destSeen.has(l.route_short_name))
             destSeen.set(l.route_short_name, l);
@@ -886,8 +895,8 @@ app.post("/", async (c) => {
             (parseInt(b.route_short_name, 10) || 1e9),
         );
       // Stable group_key reflecting the merged dest set (client id uniqueness).
-      const p = rep.group_key.slice(rep.group_key.indexOf(":") + 1).split(">");
-      rep.group_key = `BUNDLE:${p[0]}>${p[1]}>${[...destSeen.keys()].sort().join("/")}`;
+      const kp = mergeKey(rep)!.split("|")[1];
+      rep.group_key = `${rep.is_bundle ? "BUNDLE" : "MERGE"}:${kp}>${[...destSeen.keys()].sort().join("/")}`;
     }
     all = all.filter((c) => !absorbed.has(c));
   }
@@ -1011,19 +1020,32 @@ app.post("/", async (c) => {
   }
 
   // Far-future cutoff: when near-term options exist, drop cards that don't leave
-  // for >60 min after the soonest option (kills 2h-out ghosts but keeps a good
-  // ~45-50 min option like a later 90->347). Anchor is relative, so genuinely
-  // sparse ODs (everything far) keep their cards.
+  // for too long after the soonest option (kills 2h-out ghosts). CONDITIONAL on how
+  // many distinct route FAMILIES survive: on dense ODs 60 min is plenty, but on a
+  // sparse / intercity OD (few families, long headways) the next departures are
+  // legitimate options the apps show, so widen to 90/120 min instead of starving the
+  // list (Haifa->Nahariya lost 5 of 11 cards to a flat 60-min cut). Anchor is
+  // relative, so genuinely sparse ODs keep their cards.
   const depMsOf = (c: OtpCard) => {
     const it = allItins[c.representative_idx];
     return it ? new Date(it.start_time).getTime() : Infinity;
   };
-  const transitDeps = all
-    .filter((c) => c.mode_pattern !== "WALK")
-    .map(depMsOf)
-    .filter((n) => Number.isFinite(n));
+  const transitNow = all.filter((c) => c.mode_pattern !== "WALK");
+  const transitDeps = transitNow.map(depMsOf).filter((n) => Number.isFinite(n));
   if (transitDeps.length > 0) {
-    const cutoff = Math.min(...transitDeps) + 60 * 60 * 1000;
+    const families = new Set(
+      transitNow.map(
+        (c) =>
+          `${c.transit_slots[0]?.from_parent}>${c.transit_slots[c.transit_slots.length - 1]?.to_parent}`,
+      ),
+    ).size;
+    const railLed = transitNow.some((c) =>
+      (allItins[c.representative_idx]?.legs ?? []).some(
+        (l) => l.mode.toUpperCase() === "RAIL",
+      ),
+    );
+    const windowMin = families >= 6 ? 60 : railLed ? 120 : 90;
+    const cutoff = Math.min(...transitDeps) + windowMin * 60 * 1000;
     all = all.filter((c) => c.mode_pattern === "WALK" || depMsOf(c) <= cutoff);
   }
 
@@ -1037,7 +1059,6 @@ app.post("/", async (c) => {
   // regression came from dropping sub-tolerance near-ties; this fires only on
   // cards another option clearly dominates). A simpler card (fewer transfers) is
   // never dropped for a faster busier one — the transfers<= guard protects it.
-  const ARR_DOM_MARGIN_MS = 20 * 60 * 1000;
   // Carve-out: a long-walk DIRECT (a 0-transfer card with a >15-min single walk,
   // e.g. the 48 to Reichman with a 20-min egress hike) normally keeps its
   // fewer-transfers protection. But the "fewer transfers" benefit is meant to save
@@ -1053,24 +1074,48 @@ app.post("/", async (c) => {
   };
   {
     const transit = all.filter((c) => c.mode_pattern !== "WALK");
+    // FAMILY-AWARE dominance. A "family" = (boarding station, dest station, trunk line
+    // = the longest-riding leg). Dominance is judged WITHIN a family, so distinct
+    // boardings/trunks that arrive a bit later (busnearby's 531->48, a different
+    // boarding than 347->24) are NOT globally dropped just for being slower — that is
+    // what thinned us to 2 cards. A separate CROSS-family laggard cut still removes
+    // genuine junk that arrives far after the best with no simplicity gain (572->25,
+    // +44 min). The walk-junk rules stay global (correctness, not coverage).
+    const trunkOf = (c: OtpCard): string => {
+      const legs = (allItins[c.representative_idx]?.legs ?? []).filter(
+        (l) => !isWalk(l.mode),
+      );
+      let best: EnrichedLeg | null = null;
+      let bd = -1;
+      for (const l of legs)
+        if (l.duration_seconds > bd) {
+          bd = l.duration_seconds;
+          best = l;
+        }
+      return best
+        ? best.mode.toUpperCase() === "RAIL"
+          ? "RAIL"
+          : best.route_short_name ?? ""
+        : "";
+    };
+    const famKey = (c: OtpCard) =>
+      `${c.transit_slots[0]?.from_parent}|${c.transit_slots[c.transit_slots.length - 1]?.to_parent}|${trunkOf(c)}`;
+    const fam = new Map(transit.map((c) => [c, famKey(c)] as const));
+    const IN_FAM_MS = 12 * 60 * 1000; // within a family, a >=12-min-earlier card wins
+    const LAGGARD_MS = (transit.length >= 6 ? 35 : 50) * 60 * 1000; // cross-family junk cut
     const dominated = new Set<OtpCard>();
     for (const c of transit) {
       const cLongWalkDirect = c.transfers === 0 && walkOf(c).max > 900;
-      // An ABSURD single walk (>23 min) is junk on ANY card, transfers or not (the
-      // "32 minute walk!!!!!" the rider hit on 17->rail and 1/2->rail to TLV center,
-      // where 17->rail->2 arrives 11 min EARLIER with a 6-min final bus; and the
-      // redundant 56->rail with a 23-min walk vs 56->rail->25/45 one short bus). It
-      // is dominated whenever another card arrives no later (small slack) and walks
-      // far less. The 23-min line sits just above the corpus's legitimate long-walk
-      // DIRECTS (#10/#12 cap at 22 min); the dominator gate makes it safe regardless,
-      // so a genuinely sparse OD whose only path ends in a long walk keeps it.
-      const cAbsurdWalk = walkOf(c).max > 1380;
+      const cAbsurdWalk = walkOf(c).max > 1320; // a >22-min single walk is junk on any card
       for (const d of transit) {
         if (d === c) continue;
-        const paretoDom =
-          arrMsOf(d) <= arrMsOf(c) - ARR_DOM_MARGIN_MS &&
+        const inFamDom =
+          fam.get(d) === fam.get(c) &&
+          arrMsOf(d) <= arrMsOf(c) - IN_FAM_MS &&
           d.transfers <= c.transfers &&
-          walkOf(d).total <= walkOf(c).total + 300;
+          walkOf(d).total <= walkOf(c).total + 240;
+        const laggardDom =
+          arrMsOf(d) <= arrMsOf(c) - LAGGARD_MS && d.transfers <= c.transfers;
         const longWalkDom =
           cLongWalkDirect &&
           arrMsOf(d) <= arrMsOf(c) - LONGWALK_ARR_MS &&
@@ -1079,7 +1124,7 @@ app.post("/", async (c) => {
           cAbsurdWalk &&
           arrMsOf(d) <= arrMsOf(c) + 5 * 60 * 1000 && // d arrives within +5 min
           walkOf(d).max + 900 <= walkOf(c).max; // d's longest walk >=15 min shorter
-        if (paretoDom || longWalkDom || absurdWalkDom) {
+        if (inFamDom || laggardDom || longWalkDom || absurdWalkDom) {
           dominated.add(c);
           break;
         }
