@@ -470,7 +470,6 @@ app.post("/", async (c) => {
     ),
   ].filter((id) => !railRouteIds.has(id));
 
-  const __tRecov0 = Date.now();
   // ── Corridor-bundle recovery (per-line ingredients from Postgres) ────────
   let bundleRows: BundleRow[] = [];
   try {
@@ -891,7 +890,6 @@ app.post("/", async (c) => {
     });
   }
 
-  const __tBeforeDirect = Date.now();
   // ── Direct one-seat recovery ──────────────────────────────────────────────
   // OTP's Pareto search drops a one-seat ride when some transfer arrives a few
   // minutes earlier (it keeps 24->47 and prunes the direct 24), but every app
@@ -1073,8 +1071,6 @@ app.post("/", async (c) => {
       console.error("[plan/otp2] direct one-seat recovery failed:", err);
     }
   }
-  const __recovMs = Date.now() - __tRecov0;
-  const __directMs = Date.now() - __tBeforeDirect;
 
   // ── Per-line dedupe, scoped per destination ──────────────────────────────
   // A boarding line shouldn't appear in two cards to the SAME destination —
@@ -1811,7 +1807,7 @@ app.post("/", async (c) => {
     .slice(0, OTP_MAX_CARDS);
 
   console.log(
-    `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length} otp_ms=${__otpMs} enrich_ms=${__enrichMs} recov_ms=${__recovMs} direct_ms=${__directMs} post_ms=${Date.now() - __t0 - __otpMs} total_ms=${Date.now() - __t0}`,
+    `[plan otp2] otp_itineraries=${itineraries.length} otp_cards=${otpCards.length} bundles=${bundleCards.length} shown=${cards.length} otp_ms=${__otpMs} enrich_ms=${__enrichMs} post_ms=${Date.now() - __t0 - __otpMs} total_ms=${Date.now() - __t0}`,
   );
 
   // ── Adapt to the PlanV2Response shape the mobile app consumes ────────────
