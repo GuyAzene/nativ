@@ -754,18 +754,30 @@ app.post("/", async (c) => {
   // ── Phase B: build every spec's ACTUAL next journey from stop_times IN
   // PARALLEL (real board stop/time, headsigns, access/egress walk). null = no
   // real connection in the window -> no card (never fabricate a far-future ghost).
+  // Each build is time-boxed: build_bundle_trip's dest leg scans the dest route's
+  // trips, and a long intercity route (rail, 480) makes a SINGLE build ~10-23s (the
+  // ORDER BY .. LIMIT 1 materializes the whole route). Rather than block the rider's
+  // result on that, cap each build — a slow one resolves to null (no card; OTP +
+  // direct-recovery + intercity variety still cover it) so the bundle phase never
+  // exceeds the budget. Urban builds finish in tens of ms and are unaffected.
+  const BUNDLE_BUILD_BUDGET_MS = 2500;
   const specTrips = await Promise.all(
     specs.map((s) =>
-      sql`
-        SELECT * FROM build_bundle_trip(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon},
-          ${s.memberIds}, ${s.r.transfer_stop}, ${s.r.dest_route_id},
-          ${bundleServiceDate}::date, ${bundleAfterSec})
-      `
-        .then((rows) => (rows as BundleTripRow[])[0] ?? null)
-        .catch((err) => {
-          console.error("[plan/otp2] build_bundle_trip failed:", err);
-          return null;
-        }),
+      Promise.race([
+        sql`
+          SELECT * FROM build_bundle_trip(${from.lat}, ${from.lon}, ${to.lat}, ${to.lon},
+            ${s.memberIds}, ${s.r.transfer_stop}, ${s.r.dest_route_id},
+            ${bundleServiceDate}::date, ${bundleAfterSec})
+        `
+          .then((rows) => (rows as BundleTripRow[])[0] ?? null)
+          .catch((err) => {
+            console.error("[plan/otp2] build_bundle_trip failed:", err);
+            return null;
+          }),
+        new Promise<BundleTripRow | null>((resolve) =>
+          setTimeout(() => resolve(null), BUNDLE_BUILD_BUDGET_MS),
+        ),
+      ]),
     ),
   );
 
