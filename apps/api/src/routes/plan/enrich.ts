@@ -1,21 +1,21 @@
 // Post-aggregate line enrichment from Postgres.
 //
-// MOTIS performs Pareto-routing — for any (boarding, alighting) pair it
+// OTP performs Pareto-routing — for any (boarding, alighting) pair it
 // returns the best itineraries it found, pruning slower-headway feeders
 // via RAPTOR's intra-trip dominance. That's correct for routing (return
 // the best paths), but wrong for the rider-facing line surface
 // (rider wants to see ALL lines that serve their corridor, not just the
-// fastest one MOTIS picked at search time).
+// fastest one the engine picked at search time).
 //
-// The aggregator's `buildLineUnion` only sees what MOTIS chose to
+// The aggregator's `buildLineUnion` only sees what the engine chose to
 // return. If route_id 9866 (line 126) runs every 20 min and serves the
-// same corridor as route 25 (every 4-5 min), MOTIS will Pareto-prune
+// same corridor as route 25 (every 4-5 min), the engine will Pareto-prune
 // 126 for any multi-leg journey because 25 catches the next-leg
 // connection earlier. The 126 disappears from the output even though
 // it's a perfectly valid rider option to wait 20 min for.
 //
 // This module fixes that gap. After aggregation builds slots from
-// MOTIS itineraries, we run a Postgres pass per slot:
+// engine itineraries, we run a Postgres pass per slot:
 //   For each (boarding_parent, alighting_parent) — find every route
 //   that serves a stop under boarding_parent before a stop under
 //   alighting_parent on the same trip, with active service on the
@@ -473,7 +473,7 @@ function dowAndHourInIdt(date: Date): { dow: DowBucket; hour: number } {
  * - The cap (FIRST_LEG_UNION_CAP / CONNECTOR_UNION_CAP) is NOT
  *   re-enforced after enrichment. Display layers may show a few
  *   extra lines on the rare cards where enrichment fires; that's
- *   the desired outcome (the whole point is to surface lines MOTIS
+ *   the desired outcome (the whole point is to surface lines OTP
  *   didn't return).
  */
 export async function enrichCardsFromPostgres(

@@ -23,8 +23,6 @@ services:
       # Injected at launch from Infisical (see Makefile: infisical-run.sh
       # wraps the compose command). Not sourced from any .env file.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      # MOTIS now serves only /plan/motis (comparison route); OTP2 is /plan.
-      MOTIS_URL: http://motis:8080
       # OTP2 is THE router (POST /plan). Reachable by service name on
       # nativ-network; unset elsewhere falls back to localhost:8082.
       OTP2_URL: ${OTP2_URL:-http://otp2:8080}

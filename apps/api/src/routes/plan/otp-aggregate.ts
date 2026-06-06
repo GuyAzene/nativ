@@ -1,4 +1,4 @@
-// Purpose-built aggregator for the OTP path. The MOTIS aggregator
+// Purpose-built aggregator for the OTP path. The OTP aggregator
 // (aggregate.ts) groups by a parent-station sequence that ignores the line,
 // so it OVER-merges genuinely different trips (90->347 and 90->39 folded into
 // one card) — wrong for what we want. A single stop-vs-parent granularity

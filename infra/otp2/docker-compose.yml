@@ -1,8 +1,8 @@
-# OTP2 routing engine — the v2/OTP alternative to MOTIS, evaluated side by side.
+# OTP2 routing engine — THE router (POST /plan).
 # Uses the upstream eclipse-temurin JRE directly (guaranteed ARM64), mounting the
 # pinned OTP2 shaded jar + the pre-built graph dir — same "use the upstream image"
-# philosophy as MOTIS (no custom Dockerfile). The graph is BUILT by setup.sh
-# (java --build --save, with MOTIS briefly stopped to free RAM); this service only
+# philosophy (no custom Dockerfile). The graph is BUILT by setup.sh
+# (java --build --save); this service only
 # SERVES it (java --load). Joins the shared nativ-network so the API reaches it at
 # http://otp2:8080.
 #

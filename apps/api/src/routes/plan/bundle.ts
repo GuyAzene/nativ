@@ -1,6 +1,6 @@
 // Spiess-Florian common-lines math for the corridor-bundle layer.
 //
-// THE PROBLEM: a Pareto/shortest-path router (OTP RAPTOR, MOTIS) keeps only the
+// THE PROBLEM: a Pareto/shortest-path router (OTP RAPTOR, OTP) keeps only the
 // time-fastest single trip and prunes a frequent parallel-line bundle that ties
 // it. But a rider boarding "whichever of 24/25/125/126 comes first" has a much
 // shorter EXPECTED wait and a near-risk-free first leg (one late/cancelled line

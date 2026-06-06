@@ -1,4 +1,4 @@
-.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh motis-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs shell-pg shell-api help
+.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs shell-pg shell-api help
 
 # Optional secret injection wrapper. By default it is a no-op
 # pass-through and the postgres + api containers read POSTGRES_PASSWORD
@@ -19,7 +19,7 @@ help:
 	@echo ""
 	@echo "  make db-refresh     Run Postgres GTFS refresh (national + chained TLV)"
 	@echo "  make tlv-refresh    Run only the TLV Busofash feed refresh"
-	@echo "  make motis-refresh  Run MOTIS index refresh"
+	@echo "  make otp2-refresh   Rebuild the OTP2 routing graph"
 	@echo "  make api-deploy     Rebuild and restart API"
 	@echo ""
 	@echo "  make shell-pg       psql into Postgres"
@@ -40,23 +40,23 @@ doctor:
 
 logs:
 	@docker logs -f --tail 50 nativ-pg & \
-	docker logs -f --tail 50 nativ-motis & \
+	docker logs -f --tail 50 nativ-otp2 & \
 	docker logs -f --tail 50 nativ-api & \
 	wait
 
 up:
 	$(SECRETS) docker compose -f infra/postgres/docker-compose.yml up -d
-	cd infra/motis && docker compose up -d
+	cd infra/otp2 && docker compose up -d
 	$(SECRETS) docker compose -f infra/api/docker-compose.yml up -d
 
 down:
 	cd infra/api && docker compose down
-	cd infra/motis && docker compose down
+	cd infra/otp2 && docker compose down
 	cd infra/postgres && docker compose down
 
 restart:
 	$(SECRETS) docker compose -f infra/postgres/docker-compose.yml restart
-	cd infra/motis && docker compose restart
+	cd infra/otp2 && docker compose restart
 	$(SECRETS) docker compose -f infra/api/docker-compose.yml restart
 
 db-refresh:
@@ -65,12 +65,8 @@ db-refresh:
 tlv-refresh:
 	./infra/postgres/tlv-refresh.sh
 
-motis-refresh:
-	./infra/motis/refresh.sh
-
-# OTP2 alternative routing engine (evaluated next to MOTIS). otp2-setup builds
-# the graph (briefly stops MOTIS to free RAM) and serves on :8082; the API
-# reaches it at http://otp2:8080 via /plan/otp2.
+# OTP2 is THE routing engine. otp2-setup builds the graph (idempotent) and
+# serves on :8082; the API reaches it via OTP2_URL and exposes it at POST /plan.
 otp2-setup:
 	./infra/otp2/setup.sh
 

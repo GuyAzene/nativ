@@ -1,11 +1,10 @@
-// POST /plan/otp2 — the OTP2 routing path, evaluated head-to-head with the
-// MOTIS /plan endpoint. OTP2 already ranks + filters itineraries internally
-// (generalized cost + itineraryFilters knobs), so this route does NOT run the
-// MOTIS-side score/tier/buffer/dominance passes. It only:
+// POST /plan — THE routing path (OpenTripPlanner 2). OTP2 already ranks + filters
+// itineraries internally (generalized cost + itineraryFilters knobs), so this
+// route runs a deterministic post-engine curation pass rather than a second
+// score/tier/dominance chain. It only:
 //   1. asks OTP2 for itineraries (otpPlan),
-//   2. maps them into the same EnrichedItinerary the MOTIS pipeline produces,
-//   3. backfills parent_station + route metadata from Postgres (feed-enrichment,
-//      needed by both engines),
+//   2. maps them into EnrichedItinerary,
+//   3. backfills parent_station + route metadata from Postgres (feed-enrichment),
 //   4. aggregates into cards (aggregateOtp), recovers the high-frequency
 //      parallel-line BUNDLES any Pareto router prunes (recover_corridor_bundles),
 //      and ranks OTP cards + bundles together in ONE Spiess-Florian expected-cost
@@ -217,7 +216,7 @@ function shapeOtp(itineraries: OtpItinerary[]): EnrichedItinerary[] {
       trip_id: stripFeedId(leg.trip?.gtfsId),
       route_id: stripFeedId(leg.route?.gtfsId),
       geometry: leg.legGeometry?.points ?? undefined,
-      // headway is omitted for the OTP path (the MOTIS-side scoring that
+      // headway is omitted for the OTP path (the post-engine scoring that
       // consumed it is skipped); enrichCardsFromPostgres still adds headway
       // to lines it appends. null is tolerated by aggregate/LineInfo.
       headway_seconds: null,

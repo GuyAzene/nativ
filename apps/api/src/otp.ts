@@ -1,16 +1,14 @@
-// OpenTripPlanner 2 client — the v2/OTP routing backend, evaluated next to
-// MOTIS. Queries OTP2's GTFS GraphQL API (POST .../index/graphql) and returns
-// itineraries in a normalized shape the /plan/otp2 route maps into the same
-// EnrichedItinerary the MOTIS pipeline uses.
+// OpenTripPlanner 2 client — THE routing backend. Queries OTP2's GTFS GraphQL
+// API (POST .../index/graphql) and returns itineraries in a normalized shape
+// the /plan route maps into EnrichedItinerary.
 //
-// Differences from MOTIS worth noting:
-//   * times are epoch-millis (MOTIS gives ISO strings) — converted by caller;
+// Notes:
+//   * times are epoch-millis — converted by caller;
 //   * route.gtfsId / stop.gtfsId / trip.gtfsId carry "FEED:id" — we built the
 //     graph with feedId "IL", so the GTFS id is the part after the colon and
-//     equals our national route_id / stop_id / trip_id directly (cleaner than
-//     MOTIS, where route_id is derived from a prefixed trip_id);
+//     equals our national route_id / stop_id / trip_id directly;
 //   * OTP2 ranks + filters internally (generalized cost + itineraryFilters),
-//     so this path skips the MOTIS-side score/tier/buffer/dominance passes.
+//     so this path runs only a deterministic post-engine curation pass.
 
 const otpUrl = process.env.OTP2_URL ?? "http://localhost:8082";
 const OTP_GRAPHQL = `${otpUrl}/otp/routers/default/index/graphql`;

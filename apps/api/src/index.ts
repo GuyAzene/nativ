@@ -2,9 +2,7 @@ import { Hono } from "hono";
 import { logger } from "hono/logger";
 import healthRoutes from "./routes/health";
 import stopsRoutes from "./routes/stops";
-import planRoutes from "./routes/plan";
 import planOtpRoutes from "./routes/plan-otp";
-import geocodeRoutes from "./routes/geocode";
 import linesRoutes from "./routes/lines";
 import { startSiriPoller } from "./siri";
 
@@ -24,7 +22,7 @@ app.use("*", logger());
 // To change what's public, edit PUBLIC_ALLOWLIST below (path prefixes).
 // Documented in infra/cloudflared/README.md.
 const PUBLIC_ALLOWLIST = (
-  process.env.PUBLIC_ROUTE_ALLOWLIST ?? "/health,/stops,/plan,/geocode,/lines"
+  process.env.PUBLIC_ROUTE_ALLOWLIST ?? "/health,/stops,/plan,/lines"
 )
   .split(",")
   .map((p) => p.trim())
@@ -50,12 +48,9 @@ app.use("*", async (c, next) => {
 
 app.route("/health", healthRoutes);
 app.route("/stops", stopsRoutes);
-// OTP2 is THE router. POST /plan is OTP2; MOTIS is demoted to /plan/motis
-// (kept for comparison, no longer the default). The more-specific /plan/motis
-// is registered before /plan so it can't be shadowed by the prefix.
-app.route("/plan/motis", planRoutes);
+// OTP2 is THE router: POST /plan. (The old /plan/motis + /geocode endpoints were
+// removed; the app geocodes via Apple MapKit on-device.)
 app.route("/plan", planOtpRoutes);
-app.route("/geocode", geocodeRoutes);
 app.route("/lines", linesRoutes);
 
 const port = Number(process.env.PORT ?? 3000);

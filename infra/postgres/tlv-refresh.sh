@@ -12,7 +12,7 @@
 # Chained from refresh.sh after the national Postgres refresh so the
 # nightly cron pulls both feeds in one sequence. Designed to be
 # non-fatal to the caller: a TLV failure must not block the national
-# feed or the MOTIS rebuild.
+# feed or the OTP2 graph rebuild.
 #
 # Static feed only. The GTFS-RT interface
 # (api.busnear.by/external/gtfsrt/export) is deferred to the routing/RT
@@ -59,7 +59,7 @@ log "Downloaded $SIZE bytes"
 
 mv -f gtfs.zip.new gtfs.zip
 # Extract only the files the Postgres import consumes. shapes.txt and
-# feed_info.txt stay in the zip (shapes is for MOTIS geometry when the
+# feed_info.txt stay in the zip (shapes is for route geometry when the
 # routing integration lands; feed_info is metadata) but aren't needed
 # in Postgres, matching the national feed's "import only what a consumer
 # needs" stance.

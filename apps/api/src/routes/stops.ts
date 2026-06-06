@@ -26,7 +26,7 @@ app.get("/", async (c) => {
   const { lat, lon, radius, limit } = parsed.data;
 
   // Exclude synthetic parent stations (location_type=1). The GTFS
-  // enrichment script adds those so MOTIS treats clustered poles as one
+  // enrichment script adds those so the router treats clustered poles as one
   // logical station for transfer purposes — they share their averaged
   // location with their member poles, but have NO stop_times rows. If
   // we surface them in the nearby list, the user sees a stop with zero

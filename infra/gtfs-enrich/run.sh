@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Enrich the Israeli MoT GTFS zip with synthesized parent_station rows
-# + transfers.txt so MOTIS treats clustered stop poles as one logical
+# + transfers.txt so OTP2 treats clustered stop poles as one logical
 # station. Idempotent — re-running rewrites the zip from scratch using
 # the current Postgres data.
 #

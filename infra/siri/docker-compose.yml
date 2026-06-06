@@ -1,6 +1,6 @@
 # SIRI -> GTFS-RT bridge. Runs only on a host where the MoT SIRI endpoint
 # is reachable (IP-locked + credentials). Joins the shared nativ-network
-# so MOTIS can poll it at http://siri-bridge:8090/gtfsrt.pb.
+# (legacy GTFS-RT bridge, now retired; the API queries MoT SIRI directly).
 #
 # Start with secrets injected (the SIRI creds come from .env or a secret
 # manager):

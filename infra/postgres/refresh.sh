@@ -142,14 +142,14 @@ fi
 
 # Load + merge the TLV Busofash (weekend Shabbat-service) feed. This
 # runs BEFORE the headway matview and gtfs-enrich so the merged TLV
-# routes get headway stats and ride the same MOTIS feed as national.
+# routes get headway stats and ride the same feed as national.
 # Two phases:
 #   1. tlv-refresh.sh — download + load the tlv schema (isolated).
 #   2. tlv-merge.sql  — reconcile TLV stops onto national stop_ids and
 #      append TLV routes/trips/stop_times into public so it routes and
 #      enriches exactly like the national feed.
 # NON-FATAL throughout: a TLV failure must never block the national
-# feed (already imported above) or the MOTIS rebuild. TLV_OK gates the
+# feed (already imported above) or the OTP2 graph rebuild. TLV_OK gates the
 # merge on a successful load.
 TLV_OK=0
 TLV_REFRESH="${SCRIPT_DIR}/tlv-refresh.sh"
@@ -158,7 +158,7 @@ if [ -x "$TLV_REFRESH" ]; then
   if "$TLV_REFRESH"; then
     TLV_OK=1
   else
-    log "WARNING: TLV feed load failed — continuing national + MOTIS unaffected"
+    log "WARNING: TLV feed load failed — continuing; national feed unaffected"
   fi
 else
   log "WARNING: $TLV_REFRESH not executable; skipping TLV feed"
@@ -203,10 +203,11 @@ else
   log "WARNING: corridor_bundles.sql failed (OTP bundle recovery unavailable)"
 fi
 
-# Synthesize parent_station + transfers.txt so MOTIS treats clustered
+# Synthesize parent_station + transfers.txt so OTP2 treats clustered
 # bus poles as one logical station (eliminates spurious double-transfer
 # itineraries like "66 → walk → 7 → walk → 347" where 13721 and 13722
-# are physically adjacent poles). The MoT feed never populates these.
+# are physically adjacent poles). The MoT feed never populates these, so the
+# OTP2 graph build reads this enriched zip.
 log "Enriching GTFS zip with synthetic parent_station + transfers.txt..."
 "${SCRIPT_DIR}/../gtfs-enrich/run.sh" "${DATA_DIR}/israel-public-transportation.zip" \
   >> "$LOG" 2>&1
@@ -244,10 +245,6 @@ fi
 # serving the previous feed and, once that feed's ~10-day validity expires,
 # returns empty itineraries. Gated on a built graph existing, so hosts without
 # OTP2 are unaffected and the Postgres refresh itself is never failed by OTP2.
-#
-# MOTIS is intentionally NOT rebuilt here anymore: it is a demoted, comparison-
-# only engine (POST /plan/motis), no longer in the app's path. Refresh its
-# index manually with `make motis-refresh` on the rare occasion it's needed.
 OTP2_REFRESH="${SCRIPT_DIR}/../otp2/refresh.sh"
 if [ -x "$OTP2_REFRESH" ] && [ -f "${SCRIPT_DIR}/../otp2/data/graph.obj" ]; then
   log "Chaining OTP2 graph rebuild..."

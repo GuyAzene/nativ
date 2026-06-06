@@ -1,21 +1,19 @@
 #!/usr/bin/env bash
-# Idempotent OTP2 setup — mirrors infra/motis/setup.sh. Brings the OTP2 engine
-# up from any state: download the pinned jar, prepare the data dir (OSM +
-# sanitized national GTFS + configs), BUILD the graph (with MOTIS briefly
-# stopped to free RAM), then SERVE it via docker compose.
+# Idempotent OTP2 setup. Brings the OTP2 engine up from any state: download the
+# pinned jar, prepare the data dir (OSM + sanitized national GTFS + configs),
+# BUILD the graph, then SERVE it via docker compose.
 #
 #   ./setup.sh            # full setup / rebuild
 #
-# The graph build runs in a one-off container with a large heap. MOTIS is
-# stopped only for the build and ALWAYS restarted (trap), so a failed OTP2
-# build can never leave MOTIS down. On macOS dev boxes where Docker memory is
+# The graph build runs in a one-off container with a large heap. The OTP2 serve
+# container is stopped only for the build and ALWAYS restarted (trap), so a failed
+# build can never leave routing down. On macOS dev boxes where Docker memory is
 # capped below the build heap, build natively instead (java -Xmx12g -jar
 # otp-*-shaded.jar --build --save data) and just `docker compose up -d` here.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA="${SCRIPT_DIR}/data"
-MOTIS_DIR="${SCRIPT_DIR}/../motis"
 OTP_VERSION="2.6.0"
 JAR="${SCRIPT_DIR}/otp-${OTP_VERSION}-shaded.jar"
 JAR_URL="https://repo1.maven.org/maven2/org/opentripplanner/otp/${OTP_VERSION}/otp-${OTP_VERSION}-shaded.jar"
@@ -47,25 +45,15 @@ if [ ! -f "$JAR" ]; then
   curl -fsSL -o "$JAR" "$JAR_URL"
 fi
 
-# 2. OSM extract — reuse MOTIS's copy if present (single source of truth),
-#    else download. Copied (not symlinked) so the container bind-mount resolves.
-if [ -f "${MOTIS_DIR}/data/${OSM}" ]; then
-  if [ "${MOTIS_DIR}/data/${OSM}" -ef "${DATA}/${OSM}" ]; then
-    # Same inode (a prior run hard-linked them) — macOS `cp` errors with
-    # "are identical (not copied)" and set -e would abort the whole rebuild.
-    log "OSM extract already shared with MOTIS (same file), skipping copy"
-  else
-    log "copying OSM extract from MOTIS data dir"
-    cp -f "${MOTIS_DIR}/data/${OSM}" "${DATA}/${OSM}"
-  fi
-else
+# 2. OSM extract — download from Geofabrik if not already present.
+if [ ! -f "${DATA}/${OSM}" ]; then
   log "downloading OSM extract from Geofabrik"
   curl -fsSL -o "${DATA}/${OSM}" "$OSM_URL"
 fi
 
 # 3. National GTFS — RAW from MoT (OTP2 builds its own OSM walk-transfers, so it
-#    does NOT use our MOTIS-specific parent_station/transfers enrichment). Then
-#    sanitize for OTP2's stricter GTFS parser (MOTIS silently tolerates these):
+#    uses the raw feed; OTP2 builds its own OSM walk-transfers). Then sanitize
+#    for OTP2's strict GTFS parser:
 #      - backfill empty agency_url   (required field)
 #      - drop old-format translations.txt + fare files (unparseable / unneeded)
 #      - remap route_type 8 -> 3     (sherut; 8 is not a valid GTFS type)
@@ -118,12 +106,11 @@ PY
 # 4. configs into the build dir
 cp -f "${SCRIPT_DIR}/config/"*.json "${DATA}/"
 
-# 5. build the graph with MOTIS + the OTP2 serve container stopped to free RAM;
-#    ALWAYS restart them after. The 2026-06-03 host freeze was an OOM livelock
-#    on a swapless box, with the build heap overlapping the serve heap. Guard
-#    against a repeat: skip the build (non-fatal) when RAM+swap can't hold it.
+# 5. build the graph with the OTP2 serve container stopped to free RAM; ALWAYS
+#    restart it after. The 2026-06-03 host freeze was an OOM livelock on a swapless
+#    box, with the build heap overlapping the serve heap. Guard against a repeat:
+#    skip the build (non-fatal) when RAM+swap can't hold it.
 restart_engines() {
-  ( cd "$MOTIS_DIR" && docker compose up -d ) >/dev/null 2>&1 || true
   ( cd "$SCRIPT_DIR" && docker compose up -d ) >/dev/null 2>&1 || true
 }
 
@@ -140,8 +127,7 @@ if [ -r /proc/meminfo ]; then
   log "memory ok: ${avail_mb}MB RAM+swap free, build needs ~${need_mb}MB"
 fi
 
-log "stopping MOTIS + OTP2 serve for the OTP2 graph build"
-( cd "$MOTIS_DIR" && docker compose stop ) >/dev/null 2>&1 || true
+log "stopping OTP2 serve for the OTP2 graph build"
 ( cd "$SCRIPT_DIR" && docker compose stop ) >/dev/null 2>&1 || true
 trap restart_engines EXIT
 log "building OTP2 graph (heap ${OTP2_BUILD_XMX:-12g})"
@@ -150,7 +136,7 @@ log "building OTP2 graph (heap ${OTP2_BUILD_XMX:-12g})"
     otp2 java -jar /opt/otp/otp.jar --build --save /var/opentripplanner )
 trap - EXIT
 restart_engines
-log "MOTIS + OTP2 restarted"
+log "OTP2 restarted"
 
 # 6. serve
 log "starting OTP2 server"
