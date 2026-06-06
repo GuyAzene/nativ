@@ -214,9 +214,47 @@ export function aggregateOtp(itineraries: EnrichedItinerary[]): OtpCard[] {
     pool = walkCards;
   } else {
     const minX = Math.min(...transit.map((c) => c.transfers));
+    // Keep the WHOLE minimum-transfer tier (Spiess-Florian boarding diversity:
+    // 24/25/125/126 boardings are distinct rider choices, not dominated by each
+    // other for arriving a bit later). Then admit a DEEPER-transfer card only if it
+    // EARNS its extra transfer by arriving meaningfully earlier than every simpler
+    // option already kept (>= EARN_MS sooner). This is what surfaces an intercity
+    // TRAIN (bus->rail->bus, 2-3 transfers, but ~25+ min faster than any 1-transfer
+    // bus) WITHOUT flooding the list with slow multi-transfer junk that arrives no
+    // earlier than the simple options. The old gate cut every deeper tier whenever
+    // the min tier had >=3 cards, so fast trains were dropped purely because a few
+    // slow 1-transfer buses existed.
+    const EARN_MS = 5 * 60 * 1000; // a deeper card must beat the best simpler arrival by >=5 min
     pool = transit.filter((c) => c.transfers === minX);
+    for (const c of transit
+      .filter((c) => c.transfers > minX)
+      .sort((a, b) => a.transfers - b.transfers)) {
+      const simpler = pool.filter((p) => p.transfers < c.transfers);
+      const bestSimpler = simpler.length
+        ? Math.min(...simpler.map((p) => m.get(p)!.arrival))
+        : Infinity;
+      const bestSimplerGc = simpler.length
+        ? Math.min(...simpler.map((p) => m.get(p)!.gc))
+        : Infinity;
+      // Admit a deeper-transfer card when it EITHER arrives meaningfully earlier
+      // (>=5 min) OR is no worse by generalized cost than the best simpler option.
+      // The gc test is what surfaces a comfortable multi-transfer TRAIN that arrives
+      // a bit later than a 1-transfer express bus but walks far less (TLV->Jerusalem
+      // 56->rail->25 arrives 13 min after 3->480 but has a 7-min walk vs the bus's
+      // 25-min walk — clearly better by gc). Arrival-only dropped it; multi-transfer
+      // JUNK still can't get in because the escalating-ish transfer term keeps its gc
+      // above the simple option.
+      if (
+        m.get(c)!.arrival <= bestSimpler - EARN_MS ||
+        m.get(c)!.gc <= bestSimplerGc
+      )
+        pool.push(c);
+    }
     if (pool.length < 3) {
-      pool = pool.concat(transit.filter((c) => c.transfers === minX + 1));
+      const have = new Set(pool);
+      pool = pool.concat(
+        transit.filter((c) => !have.has(c) && c.transfers === minX + 1),
+      );
     }
     pool = pool.concat(walkCards); // walk fallback ranks by gc below
   }

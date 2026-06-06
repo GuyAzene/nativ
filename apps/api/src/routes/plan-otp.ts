@@ -18,7 +18,12 @@ import { coordSchema } from "../schemas";
 import { otpPlan, stripFeedId, type OtpItinerary } from "../otp";
 import { sql } from "../db";
 import type { EnrichedItinerary, EnrichedLeg } from "./plan/aggregate";
-import { aggregateOtp, OTP_MAX_CARDS, type OtpCard } from "./plan/otp-aggregate";
+import {
+  aggregateOtp,
+  OTP_MAX_CARDS,
+  type OtpCard,
+  type OtpLineInfo,
+} from "./plan/otp-aggregate";
 import {
   attractiveSet,
   combinedWaitSec,
@@ -490,17 +495,28 @@ app.post("/", async (c) => {
   }
 
   // Lines you can BOARD near the origin in a useful direction (the FIRST transit
-  // leg of ANY card, at any access-walk distance). A bundle "X -> Y" is degenerate
-  // when its destination line Y is one of these: Y runs parallel to the boarding
-  // set X at the origin, so transferring X->Y is never better than just boarding Y
-  // — the "25/125/126 -> 24" nonsense (24 boards at the origin alongside 25/125/126,
-  // they're the same corridor). This is broader than directLines (which is only the
-  // doorstep ≤5min case) but still keeps a genuine far-destination feeder bundle
-  // like "24/25/125/126 -> 347": 347 does NOT board at the origin, so it survives.
+  // leg of a card you can reach on a REASONABLE access walk). A bundle "X -> Y" is
+  // degenerate when its destination line Y is one of these: Y runs parallel to the
+  // boarding set X at the origin, so transferring X->Y is never better than just
+  // boarding Y — the "25/125/126 -> 24" nonsense (24 boards at the origin alongside
+  // 25/125/126). But "boardable" must mean boardable WITHOUT an absurd walk: OTP
+  // routinely returns a degenerate direct (e.g. 347 after a 26-min walk to its
+  // stop) that is itself dropped as a long-walk-direct — counting it here wrongly
+  // marked 347 "origin-boardable" and SUPPRESSED the good 24/25/125/126 -> 347
+  // feeder bundle (6-min walk to board 125), leaving the rider with neither. So a
+  // line only counts as origin-boardable when its access walk is <= the cap.
+  const otpItins = sane.length > 0 ? sane : candidates;
+  const ORIGIN_BOARD_MAX_WALK_SEC = 600; // 10 min — past this it's a transfer-worthy hike, not a doorstep parallel
+  const accessWalkSec = (card: OtpCard): number => {
+    const first = otpItins[card.representative_idx]?.legs?.[0];
+    return first && isWalk(first.mode) ? first.duration_seconds : 0;
+  };
   const originBoardableLines = new Set<string>();
-  for (const card of otpCards)
+  for (const card of otpCards) {
+    if (accessWalkSec(card) > ORIGIN_BOARD_MAX_WALK_SEC) continue;
     for (const l of card.transit_slots[0]?.lines ?? [])
       if (l.route_short_name) originBoardableLines.add(l.route_short_name);
+  }
 
   // ── Build bundle cards via the greedy Spiess-Florian attractive set ──────
   // Exact-duplicate guard: skip a bundle whose (line set | dest line) already
@@ -720,6 +736,61 @@ app.post("/", async (c) => {
       .join(",");
 
   let all = [...otpCards, ...bundleCards];
+
+  // ── Final-leg (egress) Spiess-Florian merge ──────────────────────────────
+  // Two+ bundle cards that share the SAME boarding station AND the SAME transfer
+  // stop, differing only in the destination line they board AT that transfer, are
+  // ONE rider choice: "transfer here, take whichever of these comes first." The
+  // per-dest-route recovery emits them as separate cards (47/48->189 and 47/48->2
+  // both transferring at שד׳ רוקח), so a rider sees redundant cards for the same
+  // transfer point. Merge each (board_parent, transfer_stop) group into one card
+  // whose final slot BUNDLES the co-attractive dest lines (24/48 -> 25/125/189),
+  // and DROP a dest line that arrives well after the earliest one in the group: it
+  // is dominated, not a parallel choice (you'd never wait for a bus arriving 17 min
+  // later when a faster one boards at the same stop). Representative = earliest
+  // arrival (you board the first to come), so its concrete times stay honest.
+  const EGRESS_BAND_MS = 6 * 60 * 1000; // a dest line >6 min slower isn't a co-choice
+  {
+    const groups = new Map<string, OtpCard[]>();
+    for (const c of all) {
+      if (!c.is_bundle || c.transfers !== 1) continue;
+      const p = c.group_key.slice(c.group_key.indexOf(":") + 1).split(">");
+      if (p.length < 3) continue;
+      const k = `${c.mode_pattern}|${p[0]}>${p[1]}`; // board_parent > transfer_stop
+      (groups.get(k) ?? groups.set(k, []).get(k)!).push(c);
+    }
+    const absorbed = new Set<OtpCard>();
+    const arrOf = (c: OtpCard) => new Date(c.end_time).getTime();
+    for (const grp of groups.values()) {
+      if (grp.length < 2) continue;
+      grp.sort((a, b) => arrOf(a) - arrOf(b));
+      const rep = grp[0];
+      const repArr = arrOf(rep);
+      const destSeen = new Map<string, OtpLineInfo>(); // by short_name
+      for (const c of grp) {
+        if (arrOf(c) > repArr + EGRESS_BAND_MS) {
+          absorbed.add(c); // dominated dest line — drop it entirely
+          continue;
+        }
+        for (const l of c.transit_slots[c.transit_slots.length - 1]?.lines ?? [])
+          if (l.route_short_name && !destSeen.has(l.route_short_name))
+            destSeen.set(l.route_short_name, l);
+        if (c !== rep) absorbed.add(c);
+      }
+      const lastSlot = rep.transit_slots[rep.transit_slots.length - 1];
+      if (lastSlot)
+        lastSlot.lines = [...destSeen.values()].sort(
+          (a, b) =>
+            (parseInt(a.route_short_name, 10) || 1e9) -
+            (parseInt(b.route_short_name, 10) || 1e9),
+        );
+      // Stable group_key reflecting the merged dest set (client id uniqueness).
+      const p = rep.group_key.slice(rep.group_key.indexOf(":") + 1).split(">");
+      rep.group_key = `BUNDLE:${p[0]}>${p[1]}>${[...destSeen.keys()].sort().join("/")}`;
+    }
+    all = all.filter((c) => !absorbed.has(c));
+  }
+
   const byDest = new Map<string, OtpCard[]>();
   for (const card of all) {
     const k = destSig(card);
@@ -785,18 +856,28 @@ app.post("/", async (c) => {
     return true;
   });
 
-  // Mid-trip micro-transfer cleanup. A transit leg ridden <=3 min that is NOT the
-  // first (access) leg is the "ride one stop mid-journey" junk (OTP #3331, corpus
-  // #1 36→65, #3 16→76): it adds a boarding for almost no distance. A short FIRST
-  // leg (a quick bus to a station) is legitimate access and is kept (corpus #14
-  // 16→rail→10, #4 29). Drop the mid-micro cards only while >=2 clean transit
-  // cards remain, so sparse ODs that have nothing better are untouched.
+  // Mid-trip micro-transfer cleanup. A transit leg ridden <=3 min over a WALKABLE
+  // distance that is a true MIDDLE leg (not first access, not last egress) is the
+  // "ride one stop between transfers" junk (OTP #3331). Both guards matter: a short
+  // EGRESS bus — the final hop off an intercity TRAIN to the destination — is a
+  // legitimate connection (this filter was silently DROPPING every intercity train
+  // whose last 500m was a quick bus, the "where are the trains??" bug), and a
+  // short-but-FAR leg covers real ground you can't walk. Junky access/egress micros
+  // are demoted by the soft microTransferPenalty in gc + the card cap instead of
+  // dropped. Drop only while >=2 clean transit cards remain.
+  const MICRO_DIST_M = 600; // <=~8 min on foot: a leg this short you'd just walk
   const hasMidMicro = (c: OtpCard): boolean => {
     if (c.mode_pattern === "WALK") return false;
     const transit = (allItins[c.representative_idx]?.legs ?? []).filter(
       (l) => !isWalk(l.mode),
     );
-    return transit.some((l, idx) => idx > 0 && l.duration_seconds <= MICRO_RIDE_SEC);
+    return transit.some(
+      (l, idx) =>
+        idx > 0 &&
+        idx < transit.length - 1 && // MIDDLE leg only — never access or egress
+        l.duration_seconds <= MICRO_RIDE_SEC &&
+        (l.distance_m ?? Infinity) < MICRO_DIST_M,
+    );
   };
   if (all.filter((c) => c.mode_pattern !== "WALK" && !hasMidMicro(c)).length >= 2) {
     all = all.filter((c) => !hasMidMicro(c));
@@ -843,6 +924,67 @@ app.post("/", async (c) => {
   if (transitDeps.length > 0) {
     const cutoff = Math.min(...transitDeps) + 60 * 60 * 1000;
     all = all.filter((c) => c.mode_pattern === "WALK" || depMsOf(c) <= cutoff);
+  }
+
+  // Arrival dominance: drop a transit card that another transit card beats on
+  // arrival by a CLEAR margin (>=20 min) without costing more transfers or
+  // materially more walking. This removes options that are simply far slower to
+  // the same place (572->25 arriving 44 min after 24/48->25/125/189, 47/48->2 via
+  // a worse stop arriving 51 min late) — these only became visible once the
+  // egress-merge freed cap slots. The 20-min margin is deliberate: distinct
+  // parallel boardings arriving within the band are ALL kept (the V4-Pareto
+  // regression came from dropping sub-tolerance near-ties; this fires only on
+  // cards another option clearly dominates). A simpler card (fewer transfers) is
+  // never dropped for a faster busier one — the transfers<= guard protects it.
+  const ARR_DOM_MARGIN_MS = 20 * 60 * 1000;
+  // Carve-out: a long-walk DIRECT (a 0-transfer card with a >15-min single walk,
+  // e.g. the 48 to Reichman with a 20-min egress hike) normally keeps its
+  // fewer-transfers protection. But the "fewer transfers" benefit is meant to save
+  // EFFORT — when the direct is BOTH ~15 min slower AND walks far more than a
+  // transit option, the transfer-free framing is a lie (you walk 20 min instead).
+  // Such a card loses protection and is dominated. Competitive long-walk directs
+  // (corpus #10 397 @22-min access, #12 150 @19-min egress) have NO faster low-walk
+  // alternative, so this never fires on them.
+  const LONGWALK_ARR_MS = 15 * 60 * 1000;
+  const arrMsOf = (c: OtpCard) => {
+    const it = allItins[c.representative_idx];
+    return it ? new Date(it.end_time).getTime() : Infinity;
+  };
+  {
+    const transit = all.filter((c) => c.mode_pattern !== "WALK");
+    const dominated = new Set<OtpCard>();
+    for (const c of transit) {
+      const cLongWalkDirect = c.transfers === 0 && walkOf(c).max > 900;
+      // An ABSURD single walk (>23 min) is junk on ANY card, transfers or not (the
+      // "32 minute walk!!!!!" the rider hit on 17->rail and 1/2->rail to TLV center,
+      // where 17->rail->2 arrives 11 min EARLIER with a 6-min final bus; and the
+      // redundant 56->rail with a 23-min walk vs 56->rail->25/45 one short bus). It
+      // is dominated whenever another card arrives no later (small slack) and walks
+      // far less. The 23-min line sits just above the corpus's legitimate long-walk
+      // DIRECTS (#10/#12 cap at 22 min); the dominator gate makes it safe regardless,
+      // so a genuinely sparse OD whose only path ends in a long walk keeps it.
+      const cAbsurdWalk = walkOf(c).max > 1380;
+      for (const d of transit) {
+        if (d === c) continue;
+        const paretoDom =
+          arrMsOf(d) <= arrMsOf(c) - ARR_DOM_MARGIN_MS &&
+          d.transfers <= c.transfers &&
+          walkOf(d).total <= walkOf(c).total + 300;
+        const longWalkDom =
+          cLongWalkDirect &&
+          arrMsOf(d) <= arrMsOf(c) - LONGWALK_ARR_MS &&
+          walkOf(d).total + 480 <= walkOf(c).total; // d walks >=8 min less
+        const absurdWalkDom =
+          cAbsurdWalk &&
+          arrMsOf(d) <= arrMsOf(c) + 5 * 60 * 1000 && // d arrives within +5 min
+          walkOf(d).max + 900 <= walkOf(c).max; // d's longest walk >=15 min shorter
+        if (paretoDom || longWalkDom || absurdWalkDom) {
+          dominated.add(c);
+          break;
+        }
+      }
+    }
+    all = all.filter((c) => !dominated.has(c));
   }
 
   // Collapse same-label lines within a slot (several Israel Railways routes all
