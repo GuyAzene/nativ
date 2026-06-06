@@ -310,6 +310,53 @@ async function backfill(itins: EnrichedItinerary[]): Promise<void> {
     }
 }
 
+// Bundle legs are synthesized (build_bundle_trip returns sec-offsets + route_ids,
+// no trip_id or shape), so they reach the client without a `trip_id` (no per-leg
+// stop list, no live-board match) and without `geometry` (the map draws a straight
+// line, not the route's true shape — the "generic map" + "347 has no shape"
+// reports). Attach a representative trip_id + encoded shape per route_id: the same
+// direction-correct display metadata /lines/path uses. Batched — one pass over the
+// distinct bundle-leg route_ids; preferentially picks a trip that HAS a shape.
+async function attachBundleLegMeta(
+  itins: EnrichedItinerary[],
+): Promise<void> {
+  const routeIds = new Set<string>();
+  for (const it of itins)
+    for (const leg of it.legs)
+      if (!isWalk(leg.mode) && leg.route_id && (!leg.trip_id || !leg.geometry))
+        routeIds.add(leg.route_id);
+  if (routeIds.size === 0) return;
+  const meta = new Map<string, { trip_id: string; geometry?: string }>();
+  try {
+    const rows = (await sql`
+      SELECT DISTINCT ON (t.route_id)
+             t.route_id, t.trip_id,
+             ST_AsEncodedPolyline(sg.geom_geom) AS geometry
+      FROM trips t
+      LEFT JOIN shape_geom sg ON sg.shape_id = t.shape_id
+      WHERE t.route_id IN ${sql([...routeIds])}
+      ORDER BY t.route_id, (t.shape_id IS NULL), t.trip_id
+    `) as Array<{ route_id: string; trip_id: string; geometry: string | null }>;
+    for (const r of rows)
+      meta.set(r.route_id, {
+        trip_id: r.trip_id,
+        geometry: r.geometry ?? undefined,
+      });
+  } catch (err) {
+    console.error("[plan/otp2] bundle leg meta failed:", err);
+    return;
+  }
+  for (const it of itins)
+    for (const leg of it.legs)
+      if (!isWalk(leg.mode) && leg.route_id) {
+        const m = meta.get(leg.route_id);
+        if (m) {
+          if (!leg.trip_id) leg.trip_id = m.trip_id;
+          if (!leg.geometry && m.geometry) leg.geometry = m.geometry;
+        }
+      }
+}
+
 // Raw row shape returned by recover_corridor_bundles (per-line aligned arrays).
 type BundleRow = {
   dest_route_id: string;
@@ -1149,6 +1196,20 @@ app.post("/", async (c) => {
     all = all.filter((c) => !absorbed.has(c));
   }
 
+  // Bundle itineraries skipped the early backfill (built after it) — backfill them
+  // now (operator color/route_type/parent_station on their legs, the grey-347 fix)
+  // and attach a representative trip_id + shape so the trip detail and the map treat
+  // a bundle leg exactly like an OTP-native one. Both passes are independent field
+  // writes over the same legs, so run them together.
+  if (bundleItins.length > 0) {
+    await Promise.all([
+      backfill(bundleItins).catch((err) =>
+        console.error("[plan/otp2] bundle backfill failed:", err),
+      ),
+      attachBundleLegMeta(bundleItins),
+    ]);
+  }
+
   const allItins = [...candidates, ...bundleItins];
   // The line a card's representative itinerary ACTUALLY boards first — must never be
   // stripped from the badge, else the card shows a line the trip detail doesn't use
@@ -1815,15 +1876,51 @@ app.post("/", async (c) => {
   // /variants/displayed_time) is stubbed: the app is defensive and ignores them.
   // is_bundle/gc/combined_headway_sec are kept as extra fields for debugging;
   // the mobile types ignore unknown keys. (allItins computed above.)
-  const toLineInfo = (l: { route_short_name?: string; route_id?: string; route_type?: number; agency_id?: string; headsign?: string; source?: "enriched" }) => ({
+  // Bundle (and any other synthesized) slot lines carry no agency_id/route_type —
+  // backfill only touched itinerary legs, not the card's display lines. Resolve
+  // them so the results-list badge isn't grey (the 347 fix, list side). One
+  // batched query over the displayed cards' still-unresolved route_ids.
+  const slotRouteIds = new Set<string>();
+  for (const card of cards)
+    for (const s of card.transit_slots)
+      for (const l of s.lines)
+        if (l.route_id && (!l.agency_id || l.route_type == null))
+          slotRouteIds.add(l.route_id);
+  const routeMetaMap = new Map<
+    string,
+    { agency_id?: string; route_type?: number }
+  >();
+  if (slotRouteIds.size > 0) {
+    try {
+      const rows = (await sql`
+        SELECT route_id, agency_id, route_type
+        FROM routes WHERE route_id IN ${sql([...slotRouteIds])}
+      `) as Array<{
+        route_id: string;
+        agency_id: string | null;
+        route_type: number | null;
+      }>;
+      for (const r of rows)
+        routeMetaMap.set(r.route_id, {
+          agency_id: r.agency_id ?? undefined,
+          route_type: r.route_type ?? undefined,
+        });
+    } catch (err) {
+      console.error("[plan/otp2] slot route meta failed:", err);
+    }
+  }
+  const toLineInfo = (l: { route_short_name?: string; route_id?: string; route_type?: number; agency_id?: string; headsign?: string; source?: "enriched" }) => {
+    const rm = l.route_id ? routeMetaMap.get(l.route_id) : undefined;
+    return {
     route_short_name: l.route_short_name ?? "",
     route_ids: l.route_id ? [l.route_id] : [],
     headway_seconds: l.route_id ? headwayMap.get(l.route_id) ?? null : null,
-    agency_id: l.agency_id ?? "",
-    route_type: l.route_type ?? 3,
+    agency_id: l.agency_id ?? rm?.agency_id ?? "",
+    route_type: l.route_type ?? rm?.route_type ?? 3,
     headsign: l.headsign ?? null,
     ...(l.source ? { source: l.source } : {}),
-  });
+    };
+  };
   const planCards = cards.map((card) => {
     const firstId = card.transit_slots[0]?.lines?.[0]?.route_id;
     return {

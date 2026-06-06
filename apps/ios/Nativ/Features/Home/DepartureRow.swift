@@ -32,7 +32,7 @@ struct DepartureRow: View {
 
                 if let first = group.arrivals.first {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(etaText(first.min))
+                        Text(etaText(first))
                             .font(.body.weight(.semibold).monospacedDigit())
                             .foregroundStyle(first.min <= 1 ? Theme.accent : Color.primary)
                         if first.live { LiveDot(size: 6) }
@@ -57,11 +57,15 @@ struct DepartureRow: View {
         .contentShape(.rect)
     }
 
-    private func etaText(_ m: Int) -> String { m == 0 ? "Now" : "\(m) min" }
+    // A wait over an hour reads better as a clock time than "73 min" (Guy's call;
+    // same rule as the live trip-detail board).
+    private func etaText(_ a: DepartureGroup.Arrival) -> String {
+        JerusalemTime.etaLabel(minutes: a.min, gtfs: a.departureTime)
+    }
 
     private var nextSubline: String? {
         let rest = group.arrivals.dropFirst()
         guard !rest.isEmpty else { return nil }
-        return "Next " + rest.map { etaText($0.min) }.joined(separator: ", ")
+        return "Next " + rest.map { etaText($0) }.joined(separator: ", ")
     }
 }

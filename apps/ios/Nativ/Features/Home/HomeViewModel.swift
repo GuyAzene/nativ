@@ -17,6 +17,9 @@ struct DepartureGroup: Identifiable {
         let id = UUID()
         let min: Int
         let live: Bool
+        /// GTFS "HH:MM:SS" the ETA was computed from — lets a >60 min wait render
+        /// as a clock time instead of a long minute count.
+        let departureTime: String
     }
 }
 
@@ -121,8 +124,10 @@ final class HomeViewModel {
 
     private func arrival(_ d: UpcomingDeparture, now: Date) -> DepartureGroup.Arrival {
         if d.realtime == true, let p = d.predictedArrivalTime, let pd = JerusalemTime.parseISO(p) {
-            return .init(min: max(0, Int((pd.timeIntervalSince(now) / 60).rounded())), live: true)
+            return .init(min: max(0, Int((pd.timeIntervalSince(now) / 60).rounded())),
+                         live: true, departureTime: d.departureTime)
         }
-        return .init(min: JerusalemTime.minutesUntil(d.departureTime, now: now), live: false)
+        return .init(min: JerusalemTime.minutesUntil(d.departureTime, now: now),
+                     live: false, departureTime: d.departureTime)
     }
 }
