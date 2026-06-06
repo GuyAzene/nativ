@@ -1110,6 +1110,13 @@ app.post("/", async (c) => {
     const it = allItins[c.representative_idx];
     return it ? new Date(it.end_time).getTime() : Infinity;
   };
+  // "Soft" drops are REDUNDANT-but-valid alternatives (same-family near-dupes,
+  // cross-family laggards, direct-shadowed same-station transfers). They are removed
+  // for cleanliness, but if a trip would otherwise be left too sparse we restore the
+  // best of them so the rider still sees alternatives like the apps do. "Hard" drops
+  // (absurd walks) are genuine junk and never come back.
+  const softDropped = new Set<OtpCard>();
+  const ALTERNATIVE_FLOOR = 4; // keep at least this many transit cards when available
   {
     const transit = all.filter((c) => c.mode_pattern !== "WALK");
     // FAMILY-AWARE dominance. A "family" = (boarding station, dest station, trunk line
@@ -1141,16 +1148,17 @@ app.post("/", async (c) => {
     const fam = new Map(transit.map((c) => [c, famKey(c)] as const));
     const IN_FAM_MS = 12 * 60 * 1000; // within a family, a >=12-min-earlier card wins
     const LAGGARD_MS = (transit.length >= 6 ? 35 : 50) * 60 * 1000; // cross-family junk cut
-    const dominated = new Set<OtpCard>();
+    const hardDropped = new Set<OtpCard>();
     for (const c of transit) {
       const cLongWalkDirect = c.transfers === 0 && walkOf(c).max > 900;
       const cAbsurdWalk = walkOf(c).max > 1320; // a >22-min single walk is junk on any card
+      let hard = false;
+      let soft = false;
       for (const d of transit) {
         if (d === c) continue;
         // Within a family, a >=12-min-earlier card dominates a NEAR-DUPLICATE departure
         // (boards <20 min apart). A genuinely later departure (>=20 min after) survives
-        // as a distinct "next departure" the apps show — departure-spread, bounded by
-        // the laggard cut + the final card cap.
+        // as a distinct "next departure" the apps show — departure-spread.
         const inFamDom =
           fam.get(d) === fam.get(c) &&
           arrMsOf(d) <= arrMsOf(c) - IN_FAM_MS &&
@@ -1167,13 +1175,13 @@ app.post("/", async (c) => {
           cAbsurdWalk &&
           arrMsOf(d) <= arrMsOf(c) + 5 * 60 * 1000 && // d arrives within +5 min
           walkOf(d).max + 900 <= walkOf(c).max; // d's longest walk >=15 min shorter
-        if (inFamDom || laggardDom || longWalkDom || absurdWalkDom) {
-          dominated.add(c);
-          break;
-        }
+        if (longWalkDom || absurdWalkDom) hard = true; // junk walk — never restore
+        else if (inFamDom || laggardDom) soft = true; // redundant alternative
       }
+      if (hard) hardDropped.add(c);
+      else if (soft) softDropped.add(c);
     }
-    all = all.filter((c) => !dominated.has(c));
+    all = all.filter((c) => !hardDropped.has(c)); // soft drops handled by the floor below
   }
 
   // ── Direct-shadow dominance ───────────────────────────────────────────────
@@ -1222,7 +1230,28 @@ app.post("/", async (c) => {
         }
       }
     }
-    all = all.filter((c) => !shadowed.has(c));
+    for (const c of shadowed) softDropped.add(c); // redundant alternative — restorable by the floor
+  }
+
+  // ── Alternative floor ─────────────────────────────────────────────────────
+  // The dominance + direct-shadow passes are deliberately aggressive (the rider
+  // hates redundant clutter), but on a direct-dominated OD they can leave just the
+  // one direct — too sparse. So when the surviving transit cards fall below
+  // ALTERNATIVE_FLOOR, restore the best soft-dropped alternatives (earliest arrival
+  // first) up to the floor. The rider keeps the clean top result AND a few options,
+  // matching what Moovit/busnearby/Google show. Hard junk (absurd walks) stays gone.
+  {
+    const survT = all.filter(
+      (c) => c.mode_pattern !== "WALK" && !softDropped.has(c),
+    ).length;
+    const restoreN = Math.max(0, ALTERNATIVE_FLOOR - survT);
+    const restore = new Set(
+      [...softDropped]
+        .filter((c) => c.mode_pattern !== "WALK")
+        .sort((a, b) => arrMsOf(a) - arrMsOf(b))
+        .slice(0, restoreN),
+    );
+    all = all.filter((c) => !softDropped.has(c) || restore.has(c));
   }
 
   // Collapse same-label lines within a slot (several Israel Railways routes all
