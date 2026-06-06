@@ -77,6 +77,103 @@ function haversineM(aLat: number, aLon: number, bLat: number, bLon: number): num
 const walkSec = (aLat: number, aLon: number, bLat: number, bLon: number) =>
   Math.round((haversineM(aLat, aLon, bLat, bLon) * WALK_CIRCUITY) / WALK_SPEED);
 
+// ── Graph-gap micro-leg correction ──────────────────────────────────────────
+// Our OSM extract is missing some pedestrian links (proven case: the Haifa Center
+// rail crossing — walking the 454m straight line from the platform to the port
+// routes 4694m / 67min in our graph because the track crossing isn't mapped). When
+// an egress/access walk exceeds OTP's limit, OTP is FORCED to bolt on a 1-stop bus
+// (the "90 -> train -> BUS[1] -> walk" the rider keeps hitting). BOTH busnearby and
+// Moovit — the reference apps — just walk those last/first ~450m. So when a SHORT
+// transit leg sits at the very head or tail of a trip and the adjacent transit stop
+// is within GAP_SL_M straight-line of the trip endpoint (=> a real walk of ~<=12
+// min, which the reference apps confirm exists), rewrite that micro-bus + its walks
+// as one straight-line walk. This corrects for the graph gap against ground truth;
+// it does NOT touch a genuine egress/access bus that covers real distance (the SL
+// gate fails) or a longer ride (the duration gate fails). No DB / OTP call — pure
+// in-memory leg surgery on the raw itinerary before aggregation.
+const GAP_BUS_MAX_SEC = 300; // a head/tail bus ridden <=5 min is a candidate micro-hop
+const GAP_SL_M = 750; // adjacent stop within 750m straight-line of the endpoint => walkable (~<=12 min)
+function fixGraphGapMicroLegs(it: EnrichedItinerary, queryMs: number): void {
+  const recompute = () => {
+    it.start_time = it.legs[0].start_time;
+    it.end_time = it.legs[it.legs.length - 1].end_time;
+    it.duration_seconds = Math.round(
+      (new Date(it.end_time).getTime() - new Date(it.start_time).getTime()) / 1000,
+    );
+    it.transfers = Math.max(0, it.legs.filter((l) => !isWalk(l.mode)).length - 1);
+  };
+  const tIdx = () =>
+    it.legs.map((l, i) => (isWalk(l.mode) ? -1 : i)).filter((i) => i >= 0);
+
+  // EGRESS: last transit leg is a short bus DROPPING OFF a RAIL leg; the rail alight
+  // is near dest. Gating on the adjacent leg being RAIL is what makes this a
+  // graph-gap correction and NOT a general "collapse short buses" rule: the proven
+  // gaps are rail stations cut off from their surroundings by tracks/ports (Haifa
+  // Center). A bus->bus transfer (REF3 25->289) is a real routing CHOICE and is left
+  // untouched — only a bus bolted onto a rail leg over a walkable gap is rewritten.
+  let ti = tIdx();
+  if (ti.length >= 2) {
+    const L = ti[ti.length - 1];
+    const P = ti[ti.length - 2];
+    const lastLeg = it.legs[L];
+    const A = it.legs[P].to; // where the prior transit (e.g. rail) dropped you
+    const dest = it.legs[it.legs.length - 1].to;
+    if (
+      lastLeg.mode.toUpperCase() === "BUS" &&
+      it.legs[P].mode.toUpperCase() === "RAIL" &&
+      lastLeg.duration_seconds <= GAP_BUS_MAX_SEC &&
+      haversineM(A.lat, A.lon, dest.lat, dest.lon) <= GAP_SL_M
+    ) {
+      const wsec = walkSec(A.lat, A.lon, dest.lat, dest.lon);
+      const startMs = new Date(it.legs[P].end_time).getTime();
+      const walk: EnrichedLeg = {
+        mode: "WALK",
+        from: A,
+        to: dest,
+        start_time: it.legs[P].end_time,
+        end_time: msToIso(startMs + wsec * 1000),
+        duration_seconds: wsec,
+      };
+      it.legs = it.legs.slice(0, P + 1).concat([walk]);
+      recompute();
+    }
+  }
+
+  // ACCESS: first transit leg is a short bus; the next transit board is near origin,
+  // AND a walk still makes that connection (doesn't force leaving before "now").
+  ti = tIdx();
+  if (ti.length >= 2) {
+    const F = ti[0];
+    const G = ti[1];
+    const firstLeg = it.legs[F];
+    const origin = it.legs[0].from;
+    const B = it.legs[G].from; // where the next transit (e.g. rail) boards
+    if (
+      firstLeg.mode.toUpperCase() === "BUS" &&
+      it.legs[G].mode.toUpperCase() === "RAIL" && // graph-gap access ONTO a rail leg only
+      firstLeg.duration_seconds <= GAP_BUS_MAX_SEC &&
+      haversineM(origin.lat, origin.lon, B.lat, B.lon) <= GAP_SL_M
+    ) {
+      const wsec = walkSec(origin.lat, origin.lon, B.lat, B.lon);
+      const endMs = new Date(it.legs[G].start_time).getTime();
+      const startMs = endMs - wsec * 1000;
+      if (startMs >= queryMs) {
+        // walking still catches the connection without leaving before the query time
+        const walk: EnrichedLeg = {
+          mode: "WALK",
+          from: origin,
+          to: B,
+          start_time: msToIso(startMs),
+          end_time: it.legs[G].start_time,
+          duration_seconds: wsec,
+        };
+        it.legs = [walk].concat(it.legs.slice(G));
+        recompute();
+      }
+    }
+  }
+}
+
 // Row returned by build_bundle_trip (real-schedule bundle journey).
 type BundleTripRow = {
   board_route: string; board_short: string; board_headsign: string | null;
@@ -264,6 +361,10 @@ app.post("/", async (c) => {
   }
 
   const queryDate = new Date(queryIso);
+  // Correct OSM-graph-gap micro buses (the Haifa "train -> BUS[1] -> walk" the rider
+  // keeps hitting) into the straight-line walk both busnearby and Moovit show, before
+  // any aggregation so the cleaned legs flow through scoring/ranking normally.
+  for (const it of candidates) fixGraphGapMicroLegs(it, queryDate.getTime());
   // Drop pointless same-line-to-same-line itineraries; keep them only if that
   // would leave nothing (sparse late-night service).
   const sane = candidates.filter((c) => !hasRedundantSameLineTransfer(c));
