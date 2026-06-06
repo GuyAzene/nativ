@@ -110,6 +110,50 @@ chased this session were stale-container reads, not code.**
 
 ---
 
+## Deep research: OTP2 config knobs TESTED and what they ruled out
+
+Researched against OTP2 docs + the production `router-config.json` of HSL/Digitransit
+(busnearby's lineage), Entur, and Skånetrafiken, then tested empirically on our system.
+
+**Confirmed feed-data gaps (the real root of #2/#3/#4):**
+- Our GTFS feed has **no `block_id`** (`trips.txt` header lacks it) and **no
+  `transfers.txt`**. So OTP2's default-on `blockBasedInterlining` has nothing to act on:
+  busnearby's `90 BUS[347]` (same vehicle, zero-transfer, arr 10:39) is an **interline**
+  we structurally cannot produce — we model it as a separate transfer that arrives 11:00
+  and loses. Source: OTP2 BuildConfiguration (`blockBasedInterlining` default true,
+  `maxInterlineDistance` 200m); PR #4264 (re-added block interlining in 2.2).
+- `transitGroupPriority` (OTP2's "give trains a mutual advantage" feature) is
+  **Transmodel-API only** — unavailable on our GTFS `/plan`. Confirms our prior finding;
+  the post-engine bundle layer is the correct GTFS-side substitute.
+
+**Config knobs tested on our system and RULED OUT as the variety fix:**
+- `transferPenalty: 300 -> 0` (no production OTP — HSL/Entur/Skånetrafiken — uses a
+  nonzero `transferPenalty`; we triple-penalize via OTP 300 + boardCost 500 + our
+  post-engine `[350,550,800,900]`). Result: **zero change** to any test OD's cards. It is
+  a correctness cleanup, not a coverage lever. (Kept baseline 300 pending a broader test.)
+- `transitGeneralizedCostLimit "600 + 1.4x" -> "900 + 1.7x"`, `intervalRelaxFactor
+  0.4 -> 0.6` (Entur uses 0.75). Result: **raw OTP pool unchanged** (T2r stayed 7
+  itineraries, T2 stayed 10). The missing options (`347->125` early, `347->126`,
+  `531->48`) are **not** being cost-pruned — OTP simply never generates them.
+- `searchWindow` is NOT the limiter: our raw pool for T2r spans 10:30->12:34 (~2h), so
+  the window is wide; the thinness is in what RAPTOR enumerates, not the time range.
+- `numItineraries` is a post-search CROP in OTP2, not a search widener (docs); raising
+  40->more does nothing. busnearby's fuller spread comes from cursor **paging**
+  (`planConnection first/after`), not a big `numItineraries`.
+
+**Conclusion:** the Haifa `1/2` bus was a fixable graph gap (done). The *remaining*
+gaps — missing `90->347` interline, thinner pool, catching a later train — are
+**feed/graph-data bound, not OTP config**. busnearby out-covers us because its data is
+richer (block_id / transfers.txt / OSM), which its same OTP engine then exploits. The
+real remaining levers, in order of effort:
+1. **Synthesize `block_id` and/or in-seat `transfers.txt`** from the feed (detect
+   same-vehicle continuations: trip A's last stop == trip B's first stop, contiguous
+   times, same operator/shape lineage) and inject before the OTP build. Default
+   `blockBasedInterlining` then makes `90->347`-style through-services zero-transfer.
+2. **Implement `planConnection` cursor paging** in the API for a "more departures"
+   spread instead of one `numItineraries` crop.
+3. Add `block_id` to `schema.sql`/`import.sql` so we can detect continuations in Postgres.
+
 ## Our current config + processing (for reference)
 
 **OTP `router-config.json`:** `walk{speed 1.25, reluctance 2.0, boardCost 500}`,

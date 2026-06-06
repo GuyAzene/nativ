@@ -105,8 +105,21 @@ adjacent head/tail bus within 750m straight-line of the endpoint into a walk).
    them into one richer card (my product philosophy) even though busnearby shows them
    separately? How do I keep that from over-merging genuinely different-stop lines?
 
-Please give: (a) the specific OTP2 config changes (with values) to close the coverage
-and departure-spread gaps without exploding latency; (b) the principled curation rule
-that keeps variety while killing genuine junk; (c) the interlining/feeder-recovery
-approach; (d) the humanized ranking formulation. Cite OTP2 docs / Digitransit /
-HSL / Entur config where possible.
+## Already tested and RULED OUT (don't repeat these)
+- Confirmed our feed has **no `block_id`** and **no `transfers.txt`**, so OTP2's
+  default-on `blockBasedInterlining` is moot — `90->347` interline is structurally
+  impossible for us. `transitGroupPriority` is Transmodel-API-only (we use GTFS `/plan`).
+- `transferPenalty 300 -> 0`: zero effect on output (we also triple-penalize via boardCost
+  + a post-engine escalating penalty).
+- `transitGeneralizedCostLimit 600+1.4x -> 900+1.7x`, `intervalRelaxFactor 0.4 -> 0.6`:
+  raw OTP pool UNCHANGED — the missing options are not cost-pruned, OTP never generates them.
+- `searchWindow` is wide (raw pool spans ~2h); `numItineraries` is a post-crop, not a widener.
+So the remaining gap appears **feed/graph-data bound**, not an OTP config knob.
+
+Please give: (a) the best way to **synthesize `block_id` and/or in-seat `transfers.txt`**
+from a GTFS feed that lacks them (heuristics for same-vehicle continuation detection, and
+the risk of false interlines); (b) whether OTP2 cursor **paging** (`planConnection`
+first/after) is the right way to get a fuller departure spread and how to integrate it;
+(c) the principled curation rule that keeps variety while killing junk; (d) the humanized
+ranking formulation (rail wait vs transfer penalty). Cite OTP2 docs / GTFS spec /
+Digitransit / HSL / Entur where possible.
