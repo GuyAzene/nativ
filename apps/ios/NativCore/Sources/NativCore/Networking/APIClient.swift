@@ -119,15 +119,21 @@ public struct APIClient: Sendable {
         ], as: LineVehiclesResponse.self)
     }
 
-    /// OTP2 is the router: POST /plan. MOTIS (/plan/motis) is the fallback,
-    /// used only on a real failure, never on cancellation.
+    /// OTP2 is THE router: POST /plan. There is NO MOTIS fallback — MOTIS is the
+    /// deprecated comparison engine, not in the app path, and is usually down on the
+    /// server (a "/plan/motis 502" is what the old fallback surfaced). A `/plan`
+    /// failure is almost always transient (the API restarting mid-deploy returns a
+    /// brief 502), so retry once after a short pause before surfacing the error.
     public func planV2(_ request: PlanRequest) async throws -> PlanV2Response {
         do {
             return try await post("/plan", body: request, as: PlanV2Response.self)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            return try await post("/plan/motis", [.init(name: "pipeline", value: "v2")], body: request, as: PlanV2Response.self)
+            // One quiet retry for a transient 5xx / network blip. If it fails again,
+            // the real /plan error propagates (no confusing MOTIS reference).
+            try await Task.sleep(for: .milliseconds(700))
+            return try await post("/plan", body: request, as: PlanV2Response.self)
         }
     }
 }
