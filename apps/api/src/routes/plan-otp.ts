@@ -919,12 +919,21 @@ app.post("/", async (c) => {
         if (l.route_short_name) shownDirect.add(l.route_short_name);
     }
     try {
-      const directRows = (await sql`
+      // Fetch the origin/dest stop catchments FIRST, as concrete id lists. Folding the
+      // two ST_DWithin lookups into the main query made bun:sql bind the coords as
+      // params, so Postgres planned them GENERICALLY (ignored the GiST index, wrong
+      // cardinality) and the whole join blew up: 84ms in psql became 21s here. With
+      // literal stop_id arrays the main query gets an index-friendly custom plan.
+      const [oStopRows, dStopRows] = await Promise.all([
+        sql`SELECT stop_id FROM stops WHERE ST_DWithin(geom, ST_SetSRID(ST_MakePoint(${from.lon}, ${from.lat}),4326)::geography, 350)` as Promise<Array<{ stop_id: string }>>,
+        sql`SELECT stop_id FROM stops WHERE ST_DWithin(geom, ST_SetSRID(ST_MakePoint(${to.lon}, ${to.lat}),4326)::geography, 400)` as Promise<Array<{ stop_id: string }>>,
+      ]);
+      const oStopIds = oStopRows.map((r) => r.stop_id);
+      const dStopIds = dStopRows.map((r) => r.stop_id);
+      const directRows = (oStopIds.length === 0 || dStopIds.length === 0)
+        ? []
+        : ((await sql`
         WITH
-        og AS (SELECT ST_SetSRID(ST_MakePoint(${from.lon}, ${from.lat}),4326)::geography g),
-        dg AS (SELECT ST_SetSRID(ST_MakePoint(${to.lon}, ${to.lat}),4326)::geography g),
-        o_stops AS (SELECT s.stop_id FROM stops s, og WHERE ST_DWithin(s.geom, og.g, 350)),
-        d_stops AS (SELECT s.stop_id FROM stops s, dg WHERE ST_DWithin(s.geom, dg.g, 400)),
         svc AS (
           SELECT t.trip_id, t.route_id, t.trip_headsign
           FROM trips t JOIN calendar c ON c.service_id = t.service_id
@@ -941,8 +950,8 @@ app.post("/", async (c) => {
                  EXTRACT(EPOCH FROM st.departure_time::interval)::int AS dep_sec
           FROM svc s
           JOIN stop_times st ON st.trip_id = s.trip_id
-          JOIN o_stops o ON o.stop_id = st.stop_id
-          WHERE COALESCE(st.pickup_type, 0) = 0
+          WHERE st.stop_id IN ${sql(oStopIds)}
+            AND COALESCE(st.pickup_type, 0) = 0
             AND EXTRACT(EPOCH FROM st.departure_time::interval)::int >= ${bundleAfterSec}
             AND EXTRACT(EPOCH FROM st.departure_time::interval)::int <= ${directWinEnd}
         ),
@@ -952,8 +961,8 @@ app.post("/", async (c) => {
                  MIN(EXTRACT(EPOCH FROM a.arrival_time::interval)::int) AS arr_sec
           FROM board b
           JOIN stop_times a ON a.trip_id = b.trip_id AND a.stop_sequence > b.bseq
-          JOIN d_stops d ON d.stop_id = a.stop_id
-          WHERE COALESCE(a.drop_off_type, 0) = 0
+          WHERE a.stop_id IN ${sql(dStopIds)}
+            AND COALESCE(a.drop_off_type, 0) = 0
           GROUP BY b.route_id, b.trip_id, b.trip_headsign, b.board_stop, b.bseq, b.dep_sec, a.stop_id
         )
         SELECT DISTINCT ON (j.route_id)
@@ -971,7 +980,7 @@ app.post("/", async (c) => {
         route_id: string; route_short_name: string; trip_headsign: string | null;
         board_stop: string; bname: string; blat: number; blon: number; dep_sec: number;
         alight_stop: string; aname: string; alat: number; alon: number; arr_sec: number;
-      }>;
+      }>);
 
       const builtArr = [...otpCards, ...bundleCards].map((c) =>
         new Date(c.end_time).getTime(),
