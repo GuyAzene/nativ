@@ -13,10 +13,12 @@ checks. Turns the `make` targets into named, observable, gated workflows.
   its run history must survive a DB wipe. No Kafka / Elasticsearch.
 - Joins the external `nativ-network`, so flows reach `nativ-api:3000`, `otp2:8080`,
   `postgres:5432` by name.
-- **Custom image** (`Dockerfile`): stock Kestra is JVM-only, so we add
-  `docker CLI + compose + make + psql`. Flows run with the **Process task runner**
-  (in this container) + the **Docker socket** + the **repo bind-mounted at
-  `/home/guy/nativ`**, so a flow is literally `cd /home/guy/nativ && make db-refresh`.
+- **THIN — stock image, no docker socket.** Kestra carries no toolchain. Flows use
+  `io.kestra.plugin.fs.ssh.Command` to **SSH to the host** (`host.docker.internal`)
+  and run a whitelisted op via `infra/kestra/nativ-ops.sh` — the host has
+  docker/make/unzip/psql. A restricted key (forced-command) means Kestra can only
+  trigger the whitelisted ops, never an arbitrary host command. Kestra orchestrates
+  + records; the host executes.
 - **Security:** the socket = root-level control of the box, so the UI binds to
   `127.0.0.1` only (reach over Tailscale or `ssh -L 8088:localhost:8088 guy-cloud`)
   AND has basic-auth. Don't expose it publicly without an auth proxy.

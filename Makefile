@@ -119,8 +119,8 @@ cloudflared-logs:
 
 # Kestra — workflow orchestration + run-history UI for the ops routines (nightly
 # refresh, backups, deploys). Standalone + its own metadata Postgres. UI on
-# 127.0.0.1:8088 (reach over Tailscale / `ssh -L 8088:localhost:8088`). Builds a
-# custom image (docker CLI + compose + make + psql) so flows drive the host stack.
+# 127.0.0.1:8088 (reach over Tailscale / `ssh -L 8088:localhost:8088`). THIN: stock
+# image, no docker socket — flows SSH to the host and run nativ-ops.sh.
 # Needs infra/kestra/.env (see .env.example).
 kestra-up:
 	docker compose -f infra/kestra/docker-compose.yml --env-file infra/kestra/.env up -d
