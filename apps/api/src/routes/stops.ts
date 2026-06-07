@@ -349,7 +349,8 @@ app.get("/:id/upcoming", async (c) => {
       const dists = liveArrivals.map((a) => a.distanceFromStop ?? -1);
       const corrected = await sql`
         SELECT v.k,
-               EXTRACT(EPOCH FROM b.eta_ts)::bigint AS eta_sec
+               EXTRACT(EPOCH FROM b.eta_ts)::bigint AS eta_sec,
+               b.source, b.detail, b.d_remain_m, b.deviation_sec
         FROM unnest(
                ${keys}::text[], ${routeIds}::text[], ${origins}::text[],
                ${lats}::float8[], ${lons}::float8[], ${agencyEtas}::timestamptz[],
@@ -363,8 +364,15 @@ app.get("/:id/upcoming", async (c) => {
         ) b
         WHERE b.eta_ts IS NOT NULL
       `;
-      for (const row of corrected as Array<{ k: string; eta_sec: string }>) {
+      for (const row of corrected as Array<{ k: string; eta_sec: string; source: string; detail: string; d_remain_m: number | null; deviation_sec: number | null }>) {
         correctedEta.set(row.k, Number(row.eta_sec));
+        if (process.env.SIRI_DEBUG === "1") {
+          const a = liveArrivals.find((x) => `${x.lineRef}|${x.originDeparture}` === row.k);
+          const nowS = Math.floor(Date.now() / 1000);
+          console.error(
+            `[stops ETA] stop=${id} line=${a?.lineRef} src=${row.source}/${row.detail} d_remain=${row.d_remain_m == null ? "-" : Math.round(row.d_remain_m)}m dev=${row.deviation_sec == null ? "-" : Math.round(row.deviation_sec)}s posETA=+${Math.round((Number(row.eta_sec) - nowS) / 60)}min agencyETA=+${Math.round((a!.eta - nowS) / 60)}min dist=${a?.distanceFromStop ?? "-"}`,
+          );
+        }
       }
     } catch (err) {
       console.error("[stops] position-ETA (rt_board_eta) failed:", err);
