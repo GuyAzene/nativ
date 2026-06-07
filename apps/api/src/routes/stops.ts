@@ -383,11 +383,17 @@ app.get("/:id/upcoming", async (c) => {
   }
   if (process.env.SIRI_DEBUG === "1" && siriArrivals.length > 0) {
     const total = siriArrivals.length;
-    const staleN = siriArrivals.filter((a) => !fresh(a)).length;
+    const liveAll = siriArrivals.filter((a) => a.live && a.lat != null);
+    const liveStale = liveAll.filter((a) => !fresh(a));
+    const ages = liveAll
+      .filter((a) => a.recordedMs)
+      .map((a) => Math.round((Date.now() - a.recordedMs!) / 1000))
+      .sort((x, y) => x - y);
+    const med = ages.length ? ages[Math.floor(ages.length / 2)] : -1;
     const withId = siriArrivals.filter((a) => a.tripId).length;
     const withDist = siriArrivals.filter((a) => a.distanceFromStop != null).length;
     console.error(
-      `[stops DBG] stop=${id} arrivals=${total} stale=${staleN} reconstructedTripId=${withId}/${total} distanceFromStop=${withDist}/${total}`,
+      `[stops DBG] stop=${id} arrivals=${total} live=${liveAll.length} liveStale=${liveStale.length} liveAgeMedian=${med}s liveAgeMax=${ages.length ? ages[ages.length - 1] : -1}s tripId=${withId}/${total} dist=${withDist}/${total}`,
     );
   }
   const tripKeyOf = (d: Record<string, unknown>): string =>
