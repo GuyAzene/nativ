@@ -41,10 +41,15 @@ struct LineDetailView: View {
         // each bridge update rather than in chunky 12s steps.
         .task(id: vm.routeId) {
             guard vm.routeId != nil else { return }
+            var n = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(6))
                 if Task.isCancelled { break }
                 await vm.refreshVehicles()
+                n += 1
+                // Re-pull the path every other tick (~12s) so the live per-stop
+                // times re-estimate as the bus moves; vehicles refresh every 6s.
+                if n % 2 == 0 { await vm.refreshPath() }
             }
         }
     }
@@ -243,12 +248,28 @@ private struct StopListRow: View {
 
             Text(stop.stopName).font(.subheadline).lineLimit(1)
             Spacer()
-            if let t = scheduled {
-                Text(t).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-            }
+            timeLabel
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 38)
+    }
+
+    /// Live predicted arrival (green + dot) when a vehicle is behind this stop,
+    /// otherwise the scheduled clock time (grey).
+    @ViewBuilder
+    private var timeLabel: some View {
+        if stop.realtime == true, let p = stop.predictedArrivalTime {
+            let t = JerusalemTime.formatTime(p)
+            if !t.isEmpty {
+                HStack(spacing: 5) {
+                    Text(t).font(.subheadline.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Theme.liveGreen)
+                    LiveDot(size: 6)
+                }
+            }
+        } else if let t = scheduled {
+            Text(t).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        }
     }
 
     private var scheduled: String? {

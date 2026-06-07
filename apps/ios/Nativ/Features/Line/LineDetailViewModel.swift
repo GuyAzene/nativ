@@ -45,6 +45,19 @@ final class LineDetailViewModel {
         }
     }
 
+    /// Silently re-fetch the path so its live per-stop overlay tracks the moving
+    /// vehicle (no loading flicker; keeps the last good list on error).
+    func refreshPath() async {
+        guard let tid = path?.tripId else { return }
+        do {
+            let p = try await api.linePath(tripId: tid)
+            path = p
+            state = .loaded(p)
+        } catch is CancellationError {
+        } catch {
+        }
+    }
+
     func refreshVehicles() async {
         guard let routeId else { return }
         do {

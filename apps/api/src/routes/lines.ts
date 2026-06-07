@@ -3,6 +3,25 @@ import { z } from "zod";
 import { sql } from "../db";
 import { siriEnabled, getLineVehicles } from "../siri";
 
+// Straight-line metres (good enough at city scale) for snapping a vehicle to its
+// nearest stop in sequence.
+function metersBetween(la1: number, lo1: number, la2: number, lo2: number): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(la2 - la1);
+  const dLon = toRad(lo2 - lo1);
+  const x =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(x)));
+}
+
+// Seconds since service-midnight for a GTFS "HH:MM:SS" (HH may be >= 24).
+function gtfsSeconds(t: string): number {
+  const p = t.split(":");
+  return (Number(p[0]) || 0) * 3600 + (Number(p[1]) || 0) * 60 + (Number(p[2]) || 0);
+}
+
 // Line-detail endpoints backing the mobile "live line" screen:
 //   GET /lines/path?trip_id=X    -> the line's geographic path (encoded
 //                                   polyline) + its ordered stops, in the
@@ -89,8 +108,57 @@ app.get("/path", async (c) => {
     ORDER BY st.stop_sequence
   `;
 
+  // Live per-stop overlay: when SIRI has vehicles on this route, snap each to its
+  // nearest stop and propagate THIS trip's scheduled inter-stop travel times
+  // forward (now + remaining scheduled travel), so every downstream stop shows the
+  // soonest live bus's arrival. Turns the static timetable into a live board that
+  // agrees with the moving vehicle on the map. Deltas are trip-agnostic, so a bus
+  // from a different run on the same directional route_id propagates correctly.
+  let realtime = false;
+  if (siriEnabled() && stops.length > 1) {
+    try {
+      const { vehicles } = await getLineVehicles([meta.route_id]);
+      const live = vehicles.filter((v) => v.lat != null && v.lon != null);
+      if (live.length > 0) {
+        const rows = stops as Array<Record<string, unknown>>;
+        const schedSec = rows.map((s) =>
+          gtfsSeconds(String(s.departure_time ?? s.arrival_time ?? "0")),
+        );
+        const lats = rows.map((s) => Number(s.stop_lat));
+        const lons = rows.map((s) => Number(s.stop_lon));
+        const nowEpoch = Math.floor(Date.now() / 1000);
+        const bestEta = new Map<number, number>(); // index -> epoch sec
+        for (const v of live) {
+          // Nearest stop in sequence to the vehicle = roughly where it is now.
+          let j = 0;
+          let jd = Infinity;
+          for (let i = 0; i < rows.length; i++) {
+            const d = metersBetween(v.lat, v.lon, lats[i], lons[i]);
+            if (d < jd) { jd = d; j = i; }
+          }
+          // Each stop from j onward: now + scheduled travel from j to it.
+          for (let k = j; k < rows.length; k++) {
+            const eta = nowEpoch + Math.max(0, schedSec[k] - schedSec[j]);
+            const cur = bestEta.get(k);
+            if (cur == null || eta < cur) bestEta.set(k, eta);
+          }
+        }
+        for (let i = 0; i < rows.length; i++) {
+          const eta = bestEta.get(i);
+          if (eta != null) {
+            rows[i].predicted_arrival_time = new Date(eta * 1000).toISOString();
+            rows[i].realtime = true;
+            realtime = true;
+          }
+        }
+      }
+    } catch (err) {
+      console.error("[lines] live stop overlay failed:", err);
+    }
+  }
+
   return c.json({
-    realtime: false,
+    realtime,
     trip_id: meta.trip_id,
     route_id: meta.route_id,
     direction_id: meta.direction_id,

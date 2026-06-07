@@ -11,11 +11,17 @@ public struct LineStop: Codable, Sendable, Identifiable, Hashable {
     public let stopName: String
     public let stopLat: Double
     public let stopLon: Double
+    /// Live overlay (line detail): the soonest live bus's arrival at this stop,
+    /// derived from vehicle position + scheduled travel. Present only when a
+    /// vehicle is behind this stop; nil => show the scheduled time.
+    public let predictedArrivalTime: String?   // ISO
+    public let realtime: Bool?
     enum CodingKeys: String, CodingKey {
         case stopSequence = "stop_sequence"
         case arrivalTime = "arrival_time", departureTime = "departure_time"
         case stopId = "stop_id", stopCode = "stop_code", stopName = "stop_name"
         case stopLat = "stop_lat", stopLon = "stop_lon"
+        case predictedArrivalTime = "predicted_arrival_time", realtime
     }
 }
 
