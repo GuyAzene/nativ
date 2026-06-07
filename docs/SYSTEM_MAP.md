@@ -223,7 +223,7 @@ Atomicity: chaining (not two crons) avoids the trips↔graph skew window that wo
 - **App** (SwiftUI): tabs Travel / Lines / You. `TravelView` = one persistent Apple Map + draggable bottom sheet; search opens `PlaceSearchSheet` (Apple `MKLocalSearch` — there is no server geocoder); selecting a route draws polylines on the map + `TripDetailSheet` timeline.
 - **Endpoints used:** `GET /stops`, `GET /stops/:id/upcoming`, `POST /plan` (OTP2). Geocoding is on-device Apple MapKit.
 
-### Legacy (archived): Expo/React-Native `apps/mobile` — kept for reference, not built.
+### Legacy: the Expo/React-Native `apps/mobile` client was **removed 2026-06-08** (superseded by `apps/ios`).
 
 ---
 

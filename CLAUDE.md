@@ -48,8 +48,8 @@ nativ/  (this repo)
 ├── Makefile                 → unified ops shortcuts (status, logs, refresh, ...)
 ├── apps/
 │   ├── api/                 → ✅ TS API (Bun + Hono + Zod): OTP2 + Postgres + direct SIRI
-│   ├── ios/                 → 🚧 native SwiftUI app (NativCore pkg + Xcode app)
-│   └── mobile/              → 🗄️ ARCHIVED Expo/RN client (superseded by apps/ios)
+│   └── ios/                 → 🚧 native SwiftUI app (NativCore pkg + Xcode app)
+│                              (the old Expo/RN client apps/mobile was REMOVED 2026-06-08)
 ├── infra/
 │   ├── postgres/            → ✅ database + GTFS load/refresh (rebuilds OTP2 graph)
 │   ├── otp2/                → ✅ OpenTripPlanner 2 — THE router
@@ -136,11 +136,13 @@ files directly on the deploy host.
 - **Idempotent scripts.** `schema.sql` uses `DROP IF EXISTS`, `post_import.sql` uses
   `IF NOT EXISTS`. Re-running anything is always safe.
 
-## Score weights (mobile)
+## Score weights (routing)
 
-`apps/mobile/lib/api.ts` carries the generalized-cost weights used to rank
-itineraries before display. Calibrated to production OTP2 deployments
-(HSL Helsinki, Entur, Trimet), not the academic Wardman defaults.
+The generalized-cost weights that rank itineraries live in the API
+(`apps/api/src/routes/plan-otp.ts`) and the iOS app
+(`apps/ios/NativCore/.../ItineraryScoring`). (They were first prototyped in the
+now-removed Expo client `apps/mobile/lib/api.ts`.) Calibrated to production OTP2
+deployments (HSL Helsinki, Entur, Trimet), not the academic Wardman defaults.
 
 - `IN_VEHICLE = 1.0`, `WALK = 1.75`, `INITIAL_WAIT = 1.0`, `TRANSFER_WAIT = 0.7`,
   `TRANSFER_PENALTY = 0`
