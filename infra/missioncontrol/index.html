@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nativ — Mission Control</title>
+<style>
+  :root{
+    --bg:#0b1020; --panel:#111827; --panel2:#0e1526; --line:#1f2937;
+    --ink:#e5e7eb; --dim:#94a3b8; --faint:#64748b;
+    --blue:#60a5fa; --teal:#2dd4bf; --amber:#f59e0b; --purple:#a78bfa; --rose:#fb7185; --green:#34d399;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 70% -10%, #16203a 0%, var(--bg) 55%);
+    color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;padding:0 0 80px}
+  header{padding:42px 32px 10px;max-width:1180px;margin:0 auto}
+  .brand{display:flex;align-items:center;gap:12px}
+  .logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--blue),var(--purple));
+    display:grid;place-items:center;font-weight:800;color:#0b1020}
+  h1{font-size:22px;margin:0;letter-spacing:.2px}
+  .sub{color:var(--dim);margin:6px 0 0;font-size:14px}
+  main{max-width:1180px;margin:0 auto;padding:0 32px}
+  h2{font-size:13px;text-transform:uppercase;letter-spacing:.12em;color:var(--faint);
+    margin:34px 0 12px;font-weight:700}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+  a.card{display:block;text-decoration:none;color:inherit;background:linear-gradient(180deg,var(--panel),var(--panel2));
+    border:1px solid var(--line);border-radius:14px;padding:16px 16px 14px;transition:.15s;position:relative;overflow:hidden}
+  a.card:hover{border-color:#334155;transform:translateY(-2px);box-shadow:0 10px 30px -12px #000}
+  a.card[aria-disabled="true"]{opacity:.6;pointer-events:none}
+  .card .top{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+  .dot{width:9px;height:9px;border-radius:50%;flex:none;box-shadow:0 0 0 3px #ffffff10}
+  .name{font-weight:700;font-size:15px}
+  .role{margin-left:auto;font-size:11px;color:var(--faint);border:1px solid var(--line);
+    padding:2px 8px;border-radius:999px}
+  .desc{color:var(--dim);font-size:13px}
+  .url{margin-top:9px;font-size:12px;color:var(--faint);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .diagrams{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
+  .dia{background:#0c1326;border:1px solid var(--line);border-radius:14px;overflow:hidden;text-decoration:none;color:inherit}
+  .dia:hover{border-color:#334155}
+  .dia .cap{padding:11px 14px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line)}
+  .dia .cap b{font-size:14px}.dia .cap span{color:var(--faint);font-size:12px;margin-left:auto}
+  .dia .frame{background:#0b1020;height:200px;display:grid;place-items:center;overflow:hidden}
+  .dia img{width:100%;height:100%;object-fit:contain;padding:10px}
+  .ref{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);
+    border-radius:14px;padding:14px 18px}
+  .ref h3{margin:2px 0 8px;font-size:14px;color:var(--ink)}
+  .ref ul{margin:0;padding-left:18px;color:var(--dim);font-size:13px}
+  .ref li{margin:4px 0}
+  .ref code{background:#0b1020;border:1px solid var(--line);border-radius:6px;padding:1px 6px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--blue)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:760px){.two{grid-template-columns:1fr}}
+  footer{max-width:1180px;margin:40px auto 0;padding:18px 32px 0;color:var(--faint);font-size:12px;border-top:1px solid var(--line)}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;margin-top:8px;color:var(--faint);font-size:12px}
+  .legend span{display:flex;align-items:center;gap:6px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">N</div>
+    <div><h1>Nativ — Mission Control</h1>
+      <p class="sub">One front door to everything: containers · API · ops · metrics · architecture · secrets · tunnels · the app.</p>
+    </div>
+  </div>
+  <div class="legend">
+    <span><i class="dot" style="background:var(--green)"></i> live tool</span>
+    <span><i class="dot" style="background:var(--amber)"></i> needs a step</span>
+    <span><i class="dot" style="background:var(--purple)"></i> diagram / doc</span>
+    <span>All admin tools are tailnet-only (Tailscale). Public traffic = the API via Cloudflare.</span>
+  </div>
+</header>
+
+<main>
+  <h2>Live tools</h2>
+  <div class="grid">
+    <a class="card" href="https://guy-cloud.skate-bonito.ts.net:9470" target="_blank" rel="noopener" id="containerflow">
+      <div class="top"><i class="dot" style="background:var(--amber)"></i><span class="name">ContainerFlow</span><span class="role">containers</span></div>
+      <div class="desc">Live, interactive canvas of every running container — relationships, CPU/mem, logs, start/stop/exec. The Railway-style view.</div>
+      <div class="url">build the arm64 image first → then make containerflow-up</div>
+    </a>
+    <a class="card" href="https://portainer.skate-bonito.ts.net" target="_blank" rel="noopener">
+      <div class="top"><i class="dot" style="background:var(--green)"></i><span class="name">Portainer</span><span class="role">containers</span></div>
+      <div class="desc">Container management — stacks, console, image/volume/network admin. The click-to-control surface.</div>
+      <div class="url">portainer.skate-bonito.ts.net</div>
+    </a>
+    <a class="card" href="https://api.skate-bonito.ts.net/docs" target="_blank" rel="noopener" id="apidocs">
+      <div class="top"><i class="dot" style="background:var(--amber)"></i><span class="name">API explorer (Scalar)</span><span class="role">api</span></div>
+      <div class="desc">Every endpoint, params, and try-it — generated from the live Zod schemas, so it can't drift. /health · /stops · /plan · /lines.</div>
+      <div class="url">api.skate-bonito.ts.net/docs  (or ssh -L 3000:localhost:3000 → localhost:3000/docs)</div>
+    </a>
+    <a class="card" href="https://kestra.skate-bonito.ts.net" target="_blank" rel="noopener">
+      <div class="top"><i class="dot" style="background:var(--green)"></i><span class="name">Kestra</span><span class="role">ops</span></div>
+      <div class="desc">Orchestration + run history — the nightly refresh (with the validate gate), backups, OTP rebuilds, health. Thin: it SSHes to the host.</div>
+      <div class="url">kestra.skate-bonito.ts.net</div>
+    </a>
+    <a class="card" href="https://grafana.skate-bonito.ts.net" target="_blank" rel="noopener">
+      <div class="top"><i class="dot" style="background:var(--green)"></i><span class="name">Grafana</span><span class="role">metrics</span></div>
+      <div class="desc">Dashboards over the app DB (read-only). Feed counts, data quality, realtime coverage, ETA accuracy.</div>
+      <div class="url">grafana.skate-bonito.ts.net</div>
+    </a>
+    <a class="card" href="https://one.dash.cloudflare.com/" target="_blank" rel="noopener">
+      <div class="top"><i class="dot" style="background:var(--green)"></i><span class="name">Cloudflare Tunnel</span><span class="role">edge</span></div>
+      <div class="desc">The public edge — <code>nativ.azene.co</code> → nativ-api. Tunnel status + the public-hostname mapping live here (not in the repo).</div>
+      <div class="url">one.dash.cloudflare.com → Networks → Tunnels → nativ</div>
+    </a>
+  </div>
+
+  <h2>Architecture map</h2>
+  <div class="diagrams">
+    <a class="dia" href="diagrams/topology.svg" target="_blank"><div class="cap"><b>Topology</b><span>containers · who controls whom</span></div><div class="frame"><img src="diagrams/topology.svg" alt="topology"></div></a>
+    <a class="dia" href="diagrams/dataflow.svg" target="_blank"><div class="cap"><b>Data flow</b><span>sources → DB → engine → API → app</span></div><div class="frame"><img src="diagrams/dataflow.svg" alt="dataflow"></div></a>
+    <a class="dia" href="diagrams/pipeline.svg" target="_blank"><div class="cap"><b>/plan pipeline</b><span>the 14 enrichment stages</span></div><div class="frame"><img src="diagrams/pipeline.svg" alt="pipeline"></div></a>
+    <a class="dia" href="diagrams/secrets.svg" target="_blank"><div class="cap"><b>Secrets</b><span>which var lives where</span></div><div class="frame"><img src="diagrams/secrets.svg" alt="secrets"></div></a>
+  </div>
+
+  <h2>Where things live</h2>
+  <div class="two">
+    <div class="ref">
+      <h3>Data sources (ingest)</h3>
+      <ul>
+        <li><b>MoT national GTFS</b> — <code>gtfs.mot.gov.il</code> · ~12M stop_times, 10-day window · nightly</li>
+        <li><b>TLV Busofash GTFS</b> — <code>opendatasource.tel-aviv.gov.il</code> · weekend/Shabbat · nightly (non-fatal)</li>
+        <li><b>Geofabrik OSM</b> — street network → OTP2 graph</li>
+        <li><b>MoT SIRI-SM</b> — live positions/ETAs, queried directly by the API (<code>siri.ts</code>)</li>
+        <li><b>Hasadna Stride</b> — historic crossings → headway CV</li>
+      </ul>
+    </div>
+    <div class="ref">
+      <h3>Secrets &amp; config</h3>
+      <ul>
+        <li>Default: per-service <code>.env</code> (gitignored). Optional: Infisical via <code>secrets-run.sh</code>.</li>
+        <li>Public hostname: <b>Cloudflare dashboard</b> only — not in the repo. Change domains there + one iOS constant.</li>
+        <li>Names &amp; consumers: see the <a href="diagrams/secrets.svg" style="color:var(--blue)">secrets diagram</a>. Values are never shown anywhere.</li>
+        <li>Kestra → host: a <b>restricted</b> SSH key forced to <code>nativ-ops.sh</code> (whitelisted ops only).</li>
+      </ul>
+    </div>
+    <div class="ref">
+      <h3>The app (iOS)</h3>
+      <ul>
+        <li>Native SwiftUI (iOS 26) — <code>apps/ios</code>. Calls <code>/plan · /stops · /lines</code>; geocodes on-device (Apple MapKit).</li>
+        <li>Base URL default in <code>AppConfig.swift</code> (override via <code>NATIV_API_BASE</code>).</li>
+        <li>App-level monitoring (Sentry/analytics): deferred until the first real user — see <code>docs/RUNBOOK.md</code>.</li>
+      </ul>
+    </div>
+    <div class="ref">
+      <h3>The written map</h3>
+      <ul>
+        <li><b>docs/SYSTEM_MAP.md</b> — every source, container, DB object, endpoint, routine (kept in step with these diagrams).</li>
+        <li><b>infra/diagrams/</b> — D2 source for the four views above. <code>make diagrams</code> re-renders.</li>
+        <li><b>docs/RUNBOOK.md</b> — ops + the "I bought a new domain" runbook.</li>
+      </ul>
+    </div>
+  </div>
+</main>
+
+<footer>
+  Served on the tailnet from a tiny nginx container. Diagrams are rendered from <code>infra/diagrams/*.d2</code> — edit the source + <code>make diagrams</code>, they refresh here. Admin tools are Tailscale-only; the public API is the Cloudflare tunnel.
+</footer>
+</body>
+</html>
