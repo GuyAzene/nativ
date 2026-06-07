@@ -1,0 +1,48 @@
+# ContainerFlow — live, interactive canvas of the running Docker stack (containers,
+# their relationships, CPU/mem, logs, start/stop/exec). The "Railway-style" view.
+# https://github.com/RGJorge/ContainerFlow  (Bun + Hono + React, ~80MB, MIT/AGPL)
+#
+# SECURITY (this is hardened vs the upstream default compose):
+#  - Docker socket = root-level host access -> UI bound to 127.0.0.1 only; reach it
+#    over Tailscale / SSH tunnel, NEVER public. AUTH_TOKEN adds a login gate.
+#  - Upstream mounts /home /opt /srv /root :ro to read compose files. We mount ONLY
+#    the repo (/home/guy/nativ:ro) so it can't read other users' homes / .ssh / etc.
+#    (Container env is still visible via the socket — that's inherent to any such tool.)
+#  - ALLOWED_PATHS left empty on purpose: VIEW + logs + start/stop work for ALL
+#    containers (the full picture); rebuild/remove only for repo-tracked stacks.
+#
+# Bring up:  make containerflow-up
+name: nativ-containerflow
+
+services:
+  containerflow:
+    image: ghcr.io/rgjorge/containerflow:latest
+    container_name: nativ-containerflow
+    environment:
+      PORT: "9470"
+      # Login gate (also makes the app bind so the port mapping can reach it).
+      AUTH_TOKEN: ${CONTAINERFLOW_AUTH_TOKEN:?set CONTAINERFLOW_AUTH_TOKEN in infra/containerflow/.env}
+      DATA_DIR: /app/data
+      # Where to read compose files for rebuild/remove (scoped to the repo).
+      HOST_PROJECTS_DIR: ${NATIV_REPO_PATH:-/home/guy/nativ}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - containerflow-data:/app/data
+      - ${NATIV_REPO_PATH:-/home/guy/nativ}:${NATIV_REPO_PATH:-/home/guy/nativ}:ro
+    ports:
+      - "127.0.0.1:9470:9470"   # localhost only — reach via Tailscale / SSH tunnel
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+    restart: unless-stopped
+    networks: [nativ]
+
+volumes:
+  containerflow-data:
+
+networks:
+  nativ:
+    external: true
+    name: nativ-network
