@@ -19,11 +19,17 @@ services:
       NATIV_PG_RO_PASSWORD: ${NATIV_PG_RO_PASSWORD:?set NATIV_PG_RO_PASSWORD in infra/grafana/.env}
     volumes:
       - ./provisioning:/etc/grafana/provisioning:ro
-      - ./grafana-data:/var/lib/grafana
+      # Named volume (not a bind-mount): Docker initializes it with the right
+      # ownership for Grafana's uid 472, avoiding the "/var/lib/grafana not
+      # writable" permission crash a root-owned host dir causes.
+      - grafana-data:/var/lib/grafana
     ports:
       - "127.0.0.1:3001:3000"   # host 3000 is reserved for nativ-api
     restart: unless-stopped
     networks: [nativ]
+
+volumes:
+  grafana-data:
 
 networks:
   nativ:
