@@ -1,21 +1,21 @@
 id: refresh-gtfs-db
 namespace: nativ.gtfs
 description: |
-  Download + import the MoT national GTFS (and the TLV weekend feed) into Postgres
-  and rebuild the SQL sidecars — but WITHOUT the chained OTP graph rebuild. The
-  nightly orchestrator validates the freshly-imported feed first, then rebuilds
-  OTP separately, so a broken feed never reaches the router. Runnable on its own
-  as a manual "Refresh GTFS now" button.
+  Download + import the MoT GTFS (+ TLV) into Postgres + rebuild SQL sidecars,
+  WITHOUT the OTP rebuild (the nightly validates first). Runs on the HOST via SSH
+  (nativ-ops.sh `refresh-db` -> SKIP_OTP_REBUILD=1 make db-refresh).
+
+pluginDefaults:
+  - type: io.kestra.plugin.fs.ssh.Command
+    values:
+      host: host.docker.internal
+      port: "22"
+      username: guy
+      authMethod: PUBLIC_KEY
+      privateKey: "{{ secret('HOST_SSH_KEY') }}"
+      strictHostKeyChecking: false
 
 tasks:
-  - id: refresh
-    type: io.kestra.plugin.scripts.shell.Commands
-    taskRunner:
-      type: io.kestra.plugin.core.runner.Process
-    commands:
-      - |
-        set -eu
-        cd /home/guy/nativ
-        # SKIP_OTP_REBUILD makes refresh.sh stop after the DB + sidecars (see
-        # infra/postgres/refresh.sh). make db-refresh -> infra/postgres/refresh.sh.
-        SKIP_OTP_REBUILD=1 make db-refresh
+  - id: refresh_db
+    type: io.kestra.plugin.fs.ssh.Command
+    commands: ["refresh-db"]

@@ -30,19 +30,20 @@ services:
     networks: [nativ]
 
   kestra:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: nativ-kestra:latest
+    # THIN: stock Kestra image — no docker CLI / compose / make / psql / unzip.
+    # Flows SSH to the host (host.docker.internal) and run the whitelisted ops in
+    # infra/kestra/nativ-ops.sh; the HOST has the toolchain. Kestra is now purely
+    # an orchestrator + run-history UI. No docker socket, no repo bind-mount.
+    image: kestra/kestra:latest
     container_name: nativ-kestra
-    # Root + the Docker socket so flows can run docker/compose/make against the
-    # host stack. The repo is bind-mounted at the SAME path it lives at on the
-    # host so `cd /home/guy/nativ && make ...` works verbatim.
     user: "root"
     command: server standalone
     environment:
       # Cap the JVM so Kestra never competes with OTP for memory on the box.
       JAVA_OPTS: "-Xmx1g -XX:+UseG1GC"
+      # Restricted SSH key (base64) the flows use to run host ops. Forced to
+      # nativ-ops.sh on the host, so it can only trigger the whitelisted ops.
+      SECRET_HOST_SSH_KEY: ${SECRET_HOST_SSH_KEY:?set SECRET_HOST_SSH_KEY in infra/kestra/.env (base64 of the kestra_host private key)}
       KESTRA_CONFIGURATION: |
         datasources:
           postgres:
@@ -69,11 +70,10 @@ services:
           url: ${KESTRA_URL:-http://localhost:8088/}
     volumes:
       - ./kestra-storage:/app/storage
-      - /var/run/docker.sock:/var/run/docker.sock
       - /tmp/kestra-wd:/tmp/kestra-wd
-      # The Nativ repo (so flows run the existing make targets). Adjust the host
-      # path if the repo lives elsewhere on your box.
-      - ${NATIV_REPO_PATH:-/home/guy/nativ}:/home/guy/nativ
+    # Reach the host's sshd (where nativ-ops.sh + the toolchain live).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8088:8080"   # UI — localhost only (Tailscale/SSH to reach)
     depends_on:

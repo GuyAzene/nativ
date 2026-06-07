@@ -1,62 +1,43 @@
 id: nightly-full-refresh
 namespace: nativ
 description: |
-  The chained nightly pipeline, replacing the OS cron. Each step is visible with
-  its own timing + logs, and the VALIDATION GATE aborts before promoting a broken
-  feed to the router:
+  The nightly pipeline (23:30 Asia/Jerusalem). Kestra ORCHESTRATES; the host EXECUTES.
+  Each task SSHes to the host and runs one whitelisted op via infra/kestra/nativ-ops.sh
+  (the host has docker/make/unzip/psql — Kestra's image does not). The chain is:
 
-    backup -> GTFS DB refresh -> VALIDATE -> OTP rebuild -> warmup -> health check
+    backup -> refresh-db -> VALIDATE gate -> rebuild-otp -> health
 
-  If `validate` fails (e.g. stop_times collapsed 12M -> 2M), the run stops there:
-  OTP is NOT rebuilt, the old graph keeps serving, and the run shows red.
+  If `validate` fails (e.g. stop_times collapsed), it exits non-zero and the run stops
+  there: OTP is NOT rebuilt, the old graph keeps serving, the run shows red.
+
+# Connect-once: every fs.ssh.Command task inherits these (the restricted key is
+# forced to nativ-ops.sh on the host, so it can only run the whitelisted ops).
+pluginDefaults:
+  - type: io.kestra.plugin.fs.ssh.Command
+    values:
+      host: host.docker.internal
+      port: "22"
+      username: guy
+      authMethod: PUBLIC_KEY
+      privateKey: "{{ secret('HOST_SSH_KEY') }}"
+      strictHostKeyChecking: false
 
 tasks:
   - id: backup
-    type: io.kestra.plugin.core.flow.Subflow
-    namespace: nativ.db
-    flowId: backup-postgres
-    wait: true
-
+    type: io.kestra.plugin.fs.ssh.Command
+    commands: ["backup"]
   - id: refresh_db
-    type: io.kestra.plugin.core.flow.Subflow
-    namespace: nativ.gtfs
-    flowId: refresh-gtfs-db
-    wait: true
-
+    type: io.kestra.plugin.fs.ssh.Command
+    commands: ["refresh-db"]
   - id: validate
-    type: io.kestra.plugin.scripts.shell.Commands
-    taskRunner:
-      type: io.kestra.plugin.core.runner.Process
-    commands:
-      - |
-        set -eu
-        q() { docker exec nativ-pg psql -U nativ -d nativ -tA -c "$1"; }
-        STOPS=$(q "SELECT count(*) FROM stops")
-        ROUTES=$(q "SELECT count(*) FROM routes")
-        TRIPS=$(q "SELECT count(*) FROM trips")
-        ST=$(q "SELECT count(*) FROM stop_times")
-        TOMORROW=$(q "SELECT count(*) FROM calendar WHERE (CURRENT_DATE + 1) BETWEEN start_date AND end_date")
-        echo "stops=$STOPS routes=$ROUTES trips=$TRIPS stop_times=$ST tomorrow_services=$TOMORROW"
-        # Absolute floors catch a catastrophic feed (the 2M-stop_times disaster is
-        # < 5M -> abort). Tomorrow-service check catches an expired calendar window.
-        test "$STOPS"    -gt 10000
-        test "$ROUTES"   -gt 1000
-        test "$TRIPS"    -gt 50000
-        test "$ST"       -gt 5000000
-        test "$TOMORROW" -gt 0
-        echo "feed validated — safe to rebuild OTP"
-
+    type: io.kestra.plugin.fs.ssh.Command
+    commands: ["validate"]
   - id: rebuild_otp
-    type: io.kestra.plugin.core.flow.Subflow
-    namespace: nativ.otp
-    flowId: rebuild-otp
-    wait: true
-
+    type: io.kestra.plugin.fs.ssh.Command
+    commands: ["rebuild-otp"]
   - id: health
-    type: io.kestra.plugin.core.flow.Subflow
-    namespace: nativ.health
-    flowId: health-check
-    wait: true
+    type: io.kestra.plugin.fs.ssh.Command
+    commands: ["health"]
 
 triggers:
   - id: nightly
@@ -64,10 +45,10 @@ triggers:
     cron: "30 23 * * *"
     timezone: Asia/Jerusalem
 
-# When this flow is live + verified, retire the OS cron so it doesn't double-run:
-#   crontab -e   # comment the `30 23 * * * .../infra/postgres/refresh.sh` line
-#
-# errors:  (notifications — later phase)
-#   - id: notify_fail
-#     type: io.kestra.plugin.notifications.telegram.TelegramSend
-#     ...
+# Failure alerts (B4): provide a Discord webhook or Telegram bot token, then
+# uncomment. Fires on any failed task (e.g. the validate gate).
+# errors:
+#   - id: alert
+#     type: io.kestra.plugin.notifications.discord.DiscordExecution
+#     url: "{{ secret('DISCORD_WEBHOOK') }}"
+#     content: "nightly-full-refresh FAILED at {{ taskrun.taskId }} (execution {{ execution.id }})"

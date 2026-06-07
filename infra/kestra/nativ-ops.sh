@@ -57,12 +57,14 @@ case "$op" in
     ;;
   health)
     log "stack health"
-    curl -fsS http://localhost:3000/health >/dev/null && log "api: ok"
-    curl -fsS http://localhost:8082/otp/routers/default >/dev/null && log "otp: ok"
+    curl -fsS http://localhost:3000/health >/dev/null || { log "api /health FAILED"; exit 1; }
+    log "api: ok"
+    # A real /plan exercises the whole chain (API -> OTP -> Postgres), so a 200
+    # here is the OTP + DB liveness signal too — no separate (host-404-ing) probe.
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
       -X POST http://localhost:3000/plan -H 'content-type: application/json' \
       -d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":31.78,"lon":35.21}}')
-    log "plan: http $code"; [ "$code" = "200" ] || { log "plan check failed"; exit 1; }
+    log "plan (exercises OTP+DB): http $code"; [ "$code" = "200" ] || { log "plan FAILED"; exit 1; }
     log "ALL HEALTHY"
     ;;
   *)

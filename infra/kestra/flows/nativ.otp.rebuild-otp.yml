@@ -1,26 +1,20 @@
 id: rebuild-otp
 namespace: nativ.otp
 description: |
-  Rebuild the OTP2 graph from the current feed and warm it up. Runnable on its own
-  as a manual "Rebuild OTP graph now" button; also called by the nightly flow AFTER
-  the GTFS validation gate passes.
+  Rebuild the OTP2 graph from the current feed + warm it. Runs on the HOST via SSH
+  (nativ-ops.sh `rebuild-otp` -> make otp2-refresh + warmup.sh).
+
+pluginDefaults:
+  - type: io.kestra.plugin.fs.ssh.Command
+    values:
+      host: host.docker.internal
+      port: "22"
+      username: guy
+      authMethod: PUBLIC_KEY
+      privateKey: "{{ secret('HOST_SSH_KEY') }}"
+      strictHostKeyChecking: false
 
 tasks:
-  - id: rebuild
-    type: io.kestra.plugin.scripts.shell.Commands
-    taskRunner:
-      type: io.kestra.plugin.core.runner.Process
-    commands:
-      - |
-        set -eu
-        cd /home/guy/nativ
-        make otp2-refresh
-  - id: warmup
-    type: io.kestra.plugin.scripts.shell.Commands
-    taskRunner:
-      type: io.kestra.plugin.core.runner.Process
-    commands:
-      - |
-        set -eu
-        cd /home/guy/nativ
-        bash infra/api/warmup.sh
+  - id: rebuild_otp
+    type: io.kestra.plugin.fs.ssh.Command
+    commands: ["rebuild-otp"]

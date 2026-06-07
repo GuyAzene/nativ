@@ -121,7 +121,7 @@ cloudflared-logs:
 # custom image (docker CLI + compose + make + psql) so flows drive the host stack.
 # Needs infra/kestra/.env (see .env.example).
 kestra-up:
-	docker compose -f infra/kestra/docker-compose.yml --env-file infra/kestra/.env up -d --build
+	docker compose -f infra/kestra/docker-compose.yml --env-file infra/kestra/.env up -d
 
 kestra-down:
 	docker compose -f infra/kestra/docker-compose.yml down
