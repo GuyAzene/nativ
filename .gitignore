@@ -6,3 +6,6 @@ node_modules/
 .infisical-auth.env
 .infisical.json
 infra/investigations/
+
+# Claude Code plugin skills (global, not project state)
+.claude/skills/
