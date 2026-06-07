@@ -29,7 +29,7 @@ tasks:
       type: io.kestra.plugin.core.runner.Process
     commands:
       - |
-        set -euo pipefail
+        set -eu
         q() { docker exec nativ-pg psql -U nativ -d nativ -tA -c "$1"; }
         STOPS=$(q "SELECT count(*) FROM stops")
         ROUTES=$(q "SELECT count(*) FROM routes")

@@ -12,7 +12,7 @@ tasks:
       type: io.kestra.plugin.core.runner.Process
     commands:
       - |
-        set -euo pipefail
+        set -eu
         cd /home/guy/nativ
         make otp2-refresh
   - id: warmup
@@ -21,6 +21,6 @@ tasks:
       type: io.kestra.plugin.core.runner.Process
     commands:
       - |
-        set -euo pipefail
+        set -eu
         cd /home/guy/nativ
         bash infra/api/warmup.sh

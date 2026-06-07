@@ -12,7 +12,7 @@ tasks:
       type: io.kestra.plugin.core.runner.Process
     commands:
       - |
-        set -euo pipefail
+        set -eu
         mkdir -p /home/guy/nativ/backups
         TS=$(date +%Y%m%d_%H%M%S)
         OUT=/home/guy/nativ/backups/nativ_${TS}.sql.gz

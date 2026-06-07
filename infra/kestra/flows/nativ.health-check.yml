@@ -13,7 +13,7 @@ tasks:
       type: io.kestra.plugin.core.runner.Process
     commands:
       - |
-        set -euo pipefail
+        set -eu
         echo "== API /health =="
         curl -fsS http://nativ-api:3000/health > /dev/null && echo "api: ok"
         echo "== OTP router =="

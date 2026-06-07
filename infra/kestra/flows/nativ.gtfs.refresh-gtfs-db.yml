@@ -14,7 +14,7 @@ tasks:
       type: io.kestra.plugin.core.runner.Process
     commands:
       - |
-        set -euo pipefail
+        set -eu
         cd /home/guy/nativ
         # SKIP_OTP_REBUILD makes refresh.sh stop after the DB + sidecars (see
         # infra/postgres/refresh.sh). make db-refresh -> infra/postgres/refresh.sh.
