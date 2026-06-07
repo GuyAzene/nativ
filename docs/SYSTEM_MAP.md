@@ -4,6 +4,13 @@ A full description of every data source, container, datastore object, API endpoi
 pre/post-process, and scheduled routine. Layered top (external inputs) → bottom
 (clients). Secrets are referred to by env-var NAME only.
 
+> **Visual map:** `infra/diagrams/` (rendered with `make diagrams`) —
+> [topology](../infra/diagrams/topology.svg) · [dataflow](../infra/diagrams/dataflow.svg) ·
+> [pipeline](../infra/diagrams/pipeline.svg) · [secrets](../infra/diagrams/secrets.svg).
+> This prose doc and the diagrams describe the same system; keep both in step.
+>
+> _Verified against commit `cbf5e1a` (2026-06-08)._
+
 ---
 
 ## 0. One-paragraph overview
@@ -29,7 +36,7 @@ address search via Apple MapKit.
 | 1 | **MoT national GTFS** | `https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip` | National schedule: agency, routes, stops, calendar, trips, stop_times, shapes (~12M stop_times). 10-day validity. | Nightly download | Postgres import + OTP2 |
 | 2 | **TLV Busofash GTFS** | `https://opendatasource.tel-aviv.gov.il/.../gtfs.zip` | Tel Aviv weekend (Fri/Sat + holidays) Shabbat service, ~37 routes / ~1k stops. Publisher: HopOn for TLV municipality. | Nightly (non-fatal) | Postgres `tlv` schema → merged into public (so OTP2 routes it jointly) |
 | 3 | **Geofabrik OSM** | `https://download.geofabrik.de/asia/israel-and-palestine-latest.osm.pbf` (~121 MB) | Street network for realistic walking/transfers. | On setup / refresh | OTP2 graph build |
-| 4 | **MoT SIRI-SM realtime** | `MOT_SIRI_BASE_URL` + `MOT_SIRI_KEY` (IP-locked) | Live vehicle positions + ETAs (StopMonitoring). | Polled every ~30s | SIRI bridge → GTFS-RT, `/departures`, `veh_obs` archive |
+| 4 | **MoT SIRI-SM realtime** | `MOT_SIRI_BASE_URL` + `MOT_SIRI_KEY` (IP-locked) | Live vehicle positions + ETAs (StopMonitoring + AllActiveTrips). | Queried directly by the API; snapshot poll ~15s (`SIRI_POLL_INTERVAL_MS`) | **`apps/api/src/siri.ts`** (the SIRI→GTFS-RT bridge is RETIRED) → live overlay on `/stops/:id/upcoming` + `/lines/vehicles` + `veh_obs` archive |
 | 5 | **Hasadna Open Bus Stride** | Stride historical SIRI archive API | Historical vehicle crossings → per-line headway CV backfill. | Manual / periodic | `infra/reliability/stride-cv.ts` → `line_reliability` |
 | 6 | **Apple MapKit** | `MKLocalSearchCompleter` / `MKLocalSearch` (on-device) | Address/POI geocoding for the app's search. Not a server source. | Per keystroke (client) | iOS app only |
 
@@ -42,15 +49,20 @@ address search via Apple MapKit.
 | `nativ-pg` | `postgres:16-bookworm` + PostGIS (custom Dockerfile) | `infra/postgres/docker-compose.yml` | `127.0.0.1:5432:5432` | Database + PostGIS + all derived objects | Yes |
 | `nativ-otp2` | `eclipse-temurin:21-jre` + OTP 2.6 jar | `infra/otp2/docker-compose.yml` | `127.0.0.1:8082:8080` | Routing engine (GraphQL), the only router. `/otp/routers/default/index/graphql` | Yes |
 | `nativ-api` | `oven/bun:1.2-alpine` (built from `apps/api`) | `infra/api/docker-compose.yml` | `${API_HOST_BIND:-127.0.0.1}:3000:3000` | TS API (Bun + Hono + Zod) | Yes |
-| `nativ-siri-bridge` | built from `infra/siri/bridge/Dockerfile` | `infra/siri/docker-compose.yml` | internal `8090` | SIRI poller → GTFS-RT + `/departures` + `veh_obs` writer | Optional (realtime; deploy-host only) |
 | `nativ-cloudflared` | `cloudflare/cloudflared:latest` | `infra/cloudflared/docker-compose.yml` | outbound tunnel | Publishes API at `https://nativ.azene.co` (`TUNNEL_TOKEN`) | Optional (public ingress) |
+| `nativ-kestra` (+ `nativ-kestra-pg`) | custom (`infra/kestra/Dockerfile`) + `postgres:16-alpine` | `infra/kestra/docker-compose.yml` | `127.0.0.1:8088` | Ops orchestration + run history (nightly refresh, backups, health). Its own metadata DB. | Optional (ops) |
+| `nativ-grafana` | `grafana/grafana:latest` | `infra/grafana/docker-compose.yml` | `127.0.0.1:3001` | Dashboards over the app DB via read-only `grafana_ro`. | Optional (ops) |
+
+> **Retired:** `nativ-siri-bridge` (`infra/siri/`). The SIRI→GTFS-RT bridge is gone — the
+> API queries MoT SIRI directly (`apps/api/src/siri.ts`). The compose file remains only as
+> reference; do not build on it.
 
 **Service-to-service (by DNS name on `nativ-network`):**
 - api → postgres `postgres:5432` (env `PGHOST/PGPORT/PGDATABASE/PGUSER` + `POSTGRES_PASSWORD`)
 - api → otp2 `OTP2_URL=http://otp2:8080`
-- api → siri bridge `SIRI_BRIDGE_URL=http://siri-bridge:8090` (only where set)
-- siri-bridge → postgres (writes `veh_obs`, only if `ARCHIVE_POSITIONS=true`)
+- api → MoT SIRI **directly** (`MOT_SIRI_BASE_URL`/`_KEY`); writes `veh_obs` if `ARCHIVE_POSITIONS=true`
 - cloudflared → api `http://nativ-api:3000`
+- kestra → host (drives `make` targets); grafana → postgres (read-only)
 
 ---
 
@@ -76,7 +88,7 @@ address search via Apple MapKit.
 | `seg_def` | table | `seg_def.sql` | Stop-pair segment defs + scheduled_sec (rebuilt each refresh) |
 | `seg_obs` | table (30-day) | `seg_runtime.sql` `eta_extract_seg_obs()` | Raw observed segment crossings from `veh_obs` |
 | `seg_runtime` | table | `eta_rebuild_seg_runtime()` | p15/p50/p85 observed travel time per (stop-pair, day_type, 15-min bucket) |
-| `veh_obs` | partitioned table (30-day) | SIRI bridge | Archived vehicle positions (~16M rows/day) |
+| `veh_obs` | partitioned table (30-day) | API `siri.ts` (`ARCHIVE_POSITIONS`) | Archived vehicle positions (~16M rows/day) |
 | `line_reliability` | table | `stride-cv.ts` (+ future veh_obs) | Per-line headway CV by dow_bucket; source `stride`/`veh_obs` |
 | `il_holidays` | table | `eta_calendar.sql` | Israeli holiday → day-type override |
 
@@ -115,8 +127,8 @@ client code, and both routes). The iOS app calls `POST /plan` (OTP2) only.
 
 (There is no server geocoder: the iOS app geocodes on-device via Apple MapKit.)
 
-### 5a. `POST /plan` pipeline (OTP2)
-1. **OTP2 GraphQL** → 12 itineraries (`otp.ts`).
+### 5a. `POST /plan` pipeline (OTP2) — see [`pipeline.d2`](../infra/diagrams/pipeline.svg) for the full 14-stage view
+1. **OTP2 GraphQL** → 24 itineraries (`otp.ts`, `OTP_NUM_ITINERARIES=24`).
 2. **Shape + backfill** from Postgres: clean stop names, `parent_station`, `agency_id`, `route_type`.
 3. **aggregateOtp** → group by (boarding_parent, alighting_parent, mode_pattern) → cards.
 4. **Corridor-bundle recovery** (`recover_corridor_bundles`) — rebuild parallel-line bundles OTP's Pareto front pruned.
@@ -148,24 +160,32 @@ client code, and both routes). The iOS app calls `POST /plan` (OTP2) only.
 ```
 
 ### 5c. Realtime overlay (`/stops/:id/upcoming`)
-static stop_times → fetch SIRI bridge `/departures?stop_code=` → per arrival `rt_board_eta()` (agency vs position-snapped ETA gate) → orphans via `rt_orphan_eta()` → dedupe grey vs live within ±150s.
+static stop_times → **API queries MoT SIRI directly** (`siri.ts` `getStopArrivals(stop_code)`, ~10s cache) → canonical trip join via `DatedVehicleJourneyRef` → per arrival `rt_board_eta()` (agency vs position-snapped ETA gate, `DistanceFromStop` odometer) → staleness gate (`RecordedAtTime`, `SIRI_STALE_MS`) → dedupe grey vs live.
 
 ---
 
-## 6. SIRI bridge (`nativ-siri-bridge`, :8090) — continuous, deploy-host only
-- Polls `MOT_SIRI_BASE_URL` every `SIRI_POLL_INTERVAL_MS` (~30s).
-- **Data-quality filters** (`siri.ts`): reject ghost `DatedVehicleJourneyRef="0"`; "live" iff `VehicleLocation` present (not the `Monitored` flag); not-departed iff `AimedArrivalTime` present; stale-ETA plausibility gating in `rt_board_eta`.
-- Trip identity key: `(LineRef, OriginAimedDepartureTime)` ↔ GTFS `(route_id, first-stop-departure)` — durable across feed republications.
-- Outputs: `GET /departures?stop_code=` (for API), writes `veh_obs` (if `ARCHIVE_POSITIONS=true`).
+## 6. Realtime (SIRI) — queried directly by the API (`apps/api/src/siri.ts`)
+The standalone SIRI→GTFS-RT bridge is **retired**; the API talks to MoT SIRI itself (deploy-host
+only, IP-locked creds). Two access patterns: per-stop `StopMonitoring` (board, ~10s cache) and an
+`AllActiveTrips` snapshot (vehicle map, background poll `SIRI_POLL_INTERVAL_MS` ~15s).
+- **Data-quality filters** (`siri.ts`): reject ghost `DatedVehicleJourneyRef="0"`; "live" iff
+  `VehicleLocation` present (not the `Monitored` flag); not-departed iff `AimedArrivalTime` present;
+  staleness gate on `RecordedAtTime` (`SIRI_STALE_MS`); stale-ETA plausibility gating in `rt_board_eta`.
+- **Canonical trip join:** `FramedVehicleJourneyRef.DatedVehicleJourneyRef` (+ `DataFrameRef`) →
+  GTFS `trip_id`; fallback `(route_id, OriginAimedDeparture HH:MM)` — durable across republications.
+- Writes `veh_obs` (if `ARCHIVE_POSITIONS=true`) → nightly `seg_runtime` rollup.
 - GTFS-RT from busnearby (`api.busnear.by`) is intentionally NOT wired (own SIRI feed is primary).
 
 ---
 
 ## 7. Scheduled routines
 
-### Nightly cron — deploy-host, 23:30 Asia/Jerusalem
-`30 23 * * * infra/postgres/refresh.sh >> infra/postgres/refresh-cron.log 2>&1`
-Ordered chain in `refresh.sh` (most steps non-fatal; the OTP2 rebuild keeps routing fresh):
+### Nightly refresh — orchestrated by **Kestra**, 23:30 Asia/Jerusalem
+Flow `nativ.nightly-full-refresh` (`infra/kestra/flows/`): backup → GTFS DB refresh →
+**validation gate** → OTP rebuild → health. The gate aborts before the OTP rebuild if the
+freshly-imported feed is broken (count floors + tomorrow-service check). The old OS cron
+(`30 23 * * * infra/postgres/refresh.sh`) was **retired 2026-06-08** — Kestra is the sole
+scheduler now. Ordered chain in `refresh.sh` (most steps non-fatal; OTP2 rebuild keeps routing fresh):
 1. Download MoT GTFS → `schema.sql` → `import.sql` → `post_import.sql`.
 2. `shapes_post.sql` (shape geometry).
 3. ETA layer: `eta_calendar.sql`, `seg_def.sql`, `seg_runtime.sql`, `eta_benchmark.sql`.
@@ -181,7 +201,7 @@ Ordered chain in `refresh.sh` (most steps non-fatal; the OTP2 rebuild keeps rout
 Atomicity: chaining (not two crons) avoids the trips↔graph skew window that would otherwise serve stale or empty itineraries.
 
 ### Continuous
-- SIRI bridge poll loop (~30s) → GTFS-RT + `/departures` + `veh_obs`.
+- API SIRI poller (`siri.ts`, ~15s) keeps the vehicle snapshot warm → `/lines/vehicles` + `veh_obs`.
 
 ### Manual / periodic
 - `infra/reliability/stride-cv.ts` → SQL upserts into `line_reliability`.
@@ -211,7 +231,7 @@ Atomicity: chaining (not two crons) avoids the trips↔graph skew window that wo
 
 ```
 EXTERNAL:   MoT GTFS · TLV GTFS · Geofabrik OSM · MoT SIRI · Hasadna Stride        (+ Apple MapKit on client)
-INGEST/CRON: refresh.sh (nightly 23:30) → sanitize/import/derive ; SIRI bridge (30s) ; stride-cv (manual)
+INGEST:     refresh.sh (Kestra nightly 23:30) → sanitize/import/derive ; API SIRI poller (~15s) ; stride-cv (manual)
 STORAGE:    Postgres+PostGIS  (GTFS tables · matviews · seg_runtime · veh_obs · line_reliability · functions)
 ENGINE:     OTP2 (:8082) — the only router
 API:        nativ-api (:3000)  /health /stops /stops/:id/upcoming /plan /lines/*
