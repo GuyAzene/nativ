@@ -16,7 +16,7 @@ USER root
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl gnupg make postgresql-client gzip; \
+      ca-certificates curl gnupg make postgresql-client gzip unzip; \
     install -m 0755 -d /etc/apt/keyrings; \
     . /etc/os-release; \
     curl -fsSL "https://download.docker.com/linux/${ID}/gpg" \
