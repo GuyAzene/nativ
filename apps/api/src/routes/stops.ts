@@ -263,12 +263,14 @@ app.get("/:id/upcoming", async (c) => {
     recordedMs?: number;
     distanceFromStop?: number;
   };
-  // A position fix older than this no longer backs a live "Now". MoT regenerates
-  // the snapshot ~30s and StopMonitoring is real-time, so >75s means the feed lost
-  // the vehicle (a stuck-in-traffic bus keeps pinging its frozen position, so it
-  // stays fresh — only a genuinely-gone vehicle ages out). Unknown recordedMs
-  // (e.g. legacy bridge) counts as fresh so we never regress those paths.
-  const STALE_MS = Number(process.env.SIRI_STALE_MS ?? 75_000);
+  // A position fix older than this no longer backs a live "Now". The MoT feed's
+  // RecordedAtTime is bursty (median seen 26s..112s), and a fix even ~90s old still
+  // yields a USEFUL, slightly-pessimistic position ETA (the bus moved closer, so
+  // "now + remaining" overestimates — the safe direction). So we age out only a
+  // genuinely FROZEN vehicle (stuck for minutes), not a feed-lagged one: 120s.
+  // A truly frozen fix grows unboundedly past this; a lagged one stays ~90s.
+  // Unknown recordedMs (e.g. legacy bridge) counts as fresh so we never regress.
+  const STALE_MS = Number(process.env.SIRI_STALE_MS ?? 120_000);
   const fresh = (a: TripArrival): boolean =>
     !a.recordedMs || Date.now() - a.recordedMs <= STALE_MS;
   let realtime = false;
