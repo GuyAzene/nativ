@@ -244,21 +244,33 @@ app.get("/:id/upcoming", async (c) => {
   // stop. Best-effort and gated — if the bridge isn't configured or the
   // call fails, we ship the static schedule.
   //
-  // The join is EXACT: each SIRI arrival carries lineRef (== GTFS route_id)
-  // and originDeparture (== the trip's first-stop departure, "HH:MM"), and
-  // (route_id, origin-departure-minute) is unique per route per day — so it
-  // identifies the exact physical run. This is stable across feed
-  // publications, unlike SIRI's DatedVehicleJourneyRef (line 66's dvjr
-  // `499336` exists in no feed version) and unlike a date-suffixed trip_id.
+  // The join is CANONICAL when possible: SIRI's FramedVehicleJourneyRef
+  // reconstructs the exact GTFS trip_id (`<DatedVehicleJourneyRef>_<DDMMYY of
+  // DataFrameRef>`), which we match against the schedule row's trip_id. When the
+  // id can't be reconstructed we fall back to the documented pair (lineRef ==
+  // route_id, originDeparture "HH:MM"). Staleness: each arrival carries the
+  // vehicle's RecordedAtTime; a fix older than STALE_MS no longer counts as live
+  // (kills the "frozen Now" — a quiet vehicle stops claiming a position ETA).
   type TripArrival = {
     lineRef: string;
     originDeparture: string;
+    tripId?: string;
     eta: number;          // agency ExpectedArrivalTime (epoch sec)
     live: boolean;
     departed?: boolean;
     lat?: number;
     lon?: number;
+    recordedMs?: number;
+    distanceFromStop?: number;
   };
+  // A position fix older than this no longer backs a live "Now". MoT regenerates
+  // the snapshot ~30s and StopMonitoring is real-time, so >75s means the feed lost
+  // the vehicle (a stuck-in-traffic bus keeps pinging its frozen position, so it
+  // stays fresh — only a genuinely-gone vehicle ages out). Unknown recordedMs
+  // (e.g. legacy bridge) counts as fresh so we never regress those paths.
+  const STALE_MS = Number(process.env.SIRI_STALE_MS ?? 75_000);
+  const fresh = (a: TripArrival): boolean =>
+    !a.recordedMs || Date.now() - a.recordedMs <= STALE_MS;
   let realtime = false;
   let siriArrivals: TripArrival[] = [];
   let stopLat: number | null = null;
@@ -313,7 +325,7 @@ app.get("/:id/upcoming", async (c) => {
   // route_type, agency_eta) through the function; map result back by trip key.
   const correctedEta = new Map<string, number>(); // "route_id|origin" -> epoch sec
   const liveArrivals = siriArrivals.filter(
-    (a) => a.live && a.lat != null && a.lon != null,
+    (a) => a.live && a.lat != null && a.lon != null && fresh(a),
   );
   if (liveArrivals.length > 0) {
     try {
@@ -353,20 +365,40 @@ app.get("/:id/upcoming", async (c) => {
     }
   }
 
-  // Index SIRI arrivals by exact trip identity "<route_id>|<origin HH:MM>",
-  // applying the position-corrected ETA where rt_board_eta produced one.
+  // Index FRESH SIRI arrivals two ways: by the exact reconstructed trip_id
+  // (canonical, primary) and by "<route_id>|<origin HH:MM>" (fallback), applying
+  // the position-corrected ETA where rt_board_eta produced one. STALE arrivals are
+  // excluded entirely — they no longer override the schedule, so a vehicle that
+  // went quiet degrades to its GTFS time (and is dropped downstream if already
+  // past = "assume it passed") instead of a frozen live "Now".
   const siriByTrip = new Map<string, TripArrival>();
+  const siriByTripId = new Map<string, TripArrival>();
   for (const a of siriArrivals) {
+    if (!fresh(a)) continue;
     const key = `${a.lineRef}|${a.originDeparture}`;
     const corrected = correctedEta.get(key);
-    siriByTrip.set(key, corrected != null ? { ...a, eta: corrected } : a);
+    const row = corrected != null ? { ...a, eta: corrected } : a;
+    siriByTrip.set(key, row);
+    if (a.tripId) siriByTripId.set(a.tripId, row);
+  }
+  if (process.env.SIRI_DEBUG === "1" && siriArrivals.length > 0) {
+    const total = siriArrivals.length;
+    const staleN = siriArrivals.filter((a) => !fresh(a)).length;
+    const withId = siriArrivals.filter((a) => a.tripId).length;
+    const withDist = siriArrivals.filter((a) => a.distanceFromStop != null).length;
+    console.error(
+      `[stops DBG] stop=${id} arrivals=${total} stale=${staleN} reconstructedTripId=${withId}/${total} distanceFromStop=${withDist}/${total}`,
+    );
   }
   const tripKeyOf = (d: Record<string, unknown>): string =>
     `${String(d.route_id ?? "")}|${String(d.origin_departure ?? "")}`;
 
   const staticRows = (departures as Array<Record<string, unknown>>).map((d) => {
     const scheduledEpoch = Number(d.scheduled_epoch);
-    const match = siriByTrip.get(tripKeyOf(d));
+    // Canonical join on the exact trip_id first; fall back to (route_id, HH:MM).
+    const tid = d.trip_id != null ? String(d.trip_id) : undefined;
+    const match =
+      (tid ? siriByTripId.get(tid) : undefined) ?? siriByTrip.get(tripKeyOf(d));
     if (match) {
       if (match.live) {
         realtime = true;
@@ -403,19 +435,28 @@ app.get("/:id/upcoming", async (c) => {
   const matchedKeys = new Set(
     (departures as Array<Record<string, unknown>>).map(tripKeyOf),
   );
+  const matchedTripIds = new Set(
+    (departures as Array<Record<string, unknown>>)
+      .map((d) => (d.trip_id != null ? String(d.trip_id) : ""))
+      .filter(Boolean),
+  );
   const routeTemplate: Record<string, Record<string, unknown>> = {};
   for (const d of departures as Array<Record<string, unknown>>) {
     const rid = String(d.route_id ?? "");
     if (!routeTemplate[rid]) routeTemplate[rid] = d;
   }
-  // Candidate orphans: live arrivals we couldn't match to a scheduled trip
-  // (e.g. SIRI's OriginAimedDepartureTime is inconsistent with our GTFS).
+  // Candidate orphans: FRESH live arrivals we couldn't match to a scheduled trip
+  // by EITHER key (canonical trip_id or route_id|origin) — e.g. SIRI's
+  // OriginAimedDepartureTime is inconsistent with our GTFS and the id didn't
+  // reconstruct. Stale fixes are excluded (no phantom orphan "Now").
   const orphanCandidates = siriArrivals.filter(
     (a) =>
       a.live &&
+      fresh(a) &&
       a.lat != null &&
       a.lon != null &&
       !matchedKeys.has(`${a.lineRef}|${a.originDeparture}`) &&
+      !(a.tripId && matchedTripIds.has(a.tripId)) &&
       routeTemplate[a.lineRef],
   );
 

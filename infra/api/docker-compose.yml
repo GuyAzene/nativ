@@ -45,6 +45,12 @@ services:
       # Legacy SIRI->GTFS-RT bridge proxy (the bridge is retired). Only used as
       # a fallback if the direct MOT_SIRI_* creds are NOT set. Leave unset.
       SIRI_BRIDGE_URL: ${SIRI_BRIDGE_URL:-}
+      # Staleness ceiling (ms) for a SIRI position fix to still back a live "Now";
+      # a vehicle quieter than this degrades to its schedule. Default 75000.
+      SIRI_STALE_MS: ${SIRI_STALE_MS:-75000}
+      # Off by default. 1 => log the SIRI->GTFS join diagnostic per /upcoming
+      # (canonical trip_id hit rate, stale count, DistanceFromStop presence).
+      SIRI_DEBUG: ${SIRI_DEBUG:-}
     networks:
       - nativ
 

@@ -40,16 +40,37 @@ export function siriEnabled(): boolean {
 
 // ── Shared shapes (match what the route handlers consume) ──
 
-// One predicted arrival at a stop, identified by its exact GTFS run via
-// (lineRef == route_id) + (originDeparture == trip's first-stop departure).
+// One predicted arrival at a stop. Joined to GTFS by the CANONICAL key when
+// possible — tripId, reconstructed from SIRI FramedVehicleJourneyRef
+// (DatedVehicleJourneyRef + DataFrameRef) as the MoT GTFS `trips.trip_id` is
+// literally `<DatedVehicleJourneyRef>_<DDMMYY of DataFrameRef>` (ICD §4.4). The
+// (lineRef == route_id, originDeparture "HH:MM") pair is the documented FALLBACK
+// when the exact id can't be reconstructed.
 export interface TripArrival {
   lineRef: string;
   originDeparture: string;
+  tripId?: string;      // exact GTFS trip_id (canonical join); undefined => fallback
   eta: number;          // agency ExpectedArrivalTime, epoch sec
   live: boolean;        // true only when a tracked vehicle (GPS) backs it
   departed?: boolean;   // false = vehicle has not started its journey
   lat?: number;
   lon?: number;
+  recordedMs: number;   // RecordedAtTime epoch ms — staleness of this fix (0 = unknown)
+  distanceFromStop?: number; // MonitoredCall.DistanceFromStop: cumulative metres
+                             // travelled from journey start (MoT redefinition of
+                             // LinkDistance) — an exact along-shape position.
+}
+
+// MoT GTFS trip_id == `<DatedVehicleJourneyRef>_<DDMMYY>` where the date is the
+// SIRI DataFrameRef (the authoritative service date, correct even for after-
+// midnight service days). Returns undefined for ghosts / missing parts so the
+// caller falls back to the (route_id, origin-departure) match.
+function reconstructTripId(datedRef?: string, dataFrameRef?: string): string | undefined {
+  if (!datedRef || datedRef === "0" || !dataFrameRef) return undefined;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dataFrameRef);
+  if (!m) return undefined;
+  const [, yyyy, mm, dd] = m;
+  return `${datedRef}_${dd}${mm}${yyyy.slice(2)}`;
 }
 
 export interface LineVehicle {
@@ -155,6 +176,8 @@ async function fetchStopArrivals(stopCode: string): Promise<TripArrival[]> {
       const lineRef: string | undefined = j.LineRef;
       if (!lineRef || !originDeparture) continue;
 
+      const tripId = reconstructTripId(fvjr.DatedVehicleJourneyRef, fvjr.DataFrameRef);
+      const distanceFromStop = num(j.MonitoredCall?.DistanceFromStop);
       const recordedMs = visit.RecordedAtTime
         ? Date.parse(visit.RecordedAtTime)
         : 0;
@@ -168,19 +191,19 @@ async function fetchStopArrivals(stopCode: string): Promise<TripArrival[]> {
         byTrip.set(key, {
           lineRef,
           originDeparture,
+          tripId,
           eta: Math.floor(ms / 1000),
           live: hasLocation,
           departed,
           lat: hasLocation ? num(loc.Latitude) : undefined,
           lon: hasLocation ? num(loc.Longitude) : undefined,
           recordedMs,
+          distanceFromStop: distanceFromStop ?? undefined,
         });
       }
     }
   }
-  return [...byTrip.values()]
-    .map(({ recordedMs, ...a }) => a)
-    .sort((a, b) => a.eta - b.eta);
+  return [...byTrip.values()].sort((a, b) => a.eta - b.eta);
 }
 
 // ── System snapshot -> per-line vehicles (line-detail map source) ──
