@@ -408,7 +408,7 @@ app.get("/:id/upcoming", async (c) => {
     const withId = siriArrivals.filter((a) => a.tripId).length;
     const withDist = siriArrivals.filter((a) => a.distanceFromStop != null).length;
     console.error(
-      `[stops DBG] stop=${id} arrivals=${total} live=${liveAll.length} liveStale=${liveStale.length} liveAgeMedian=${med}s liveAgeMax=${ages.length ? ages[ages.length - 1] : -1}s tripId=${withId}/${total} dist=${withDist}/${total}`,
+      `[stops DBG] stop=${id} arrivals=${total} live=${liveAll.length} liveStale=${liveStale.length} liveAgeMedian=${med}s liveAgeMax=${ages.length ? ages[ages.length - 1] : -1}s liveArrivalsUsed=${liveArrivals.length} positionETAs=${correctedEta.size} tripId=${withId}/${total} dist=${withDist}/${total}`,
     );
   }
   const tripKeyOf = (d: Record<string, unknown>): string =>
