@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@scalar/hono-api-reference": "^0.10.20",
     "hono": "^4.6.0",
     "zod": "^4.4.2"
   },

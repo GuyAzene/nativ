@@ -12,8 +12,7 @@
 //      single time-fastest line instead of being dominated by it.
 
 import { Hono } from "hono";
-import { z } from "zod";
-import { coordSchema } from "../schemas";
+import { planRequest } from "../schemas";
 import { otpPlan, stripFeedId, type OtpItinerary } from "../otp";
 import { sql } from "../db";
 import type { EnrichedItinerary, EnrichedLeg } from "./plan/aggregate";
@@ -38,12 +37,7 @@ import {
 
 const app = new Hono();
 
-const planRequest = z.object({
-  from: coordSchema,
-  to: coordSchema,
-  time: z.string().datetime().optional(),
-  arriveBy: z.boolean().optional(),
-});
+// planRequest is defined in ../schemas (shared with the OpenAPI doc in openapi.ts).
 
 const isWalk = (mode: string) => mode.toUpperCase() === "WALK";
 const msToIso = (ms: number) => new Date(ms).toISOString();

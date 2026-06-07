@@ -1,9 +1,11 @@
 import { Hono } from "hono";
 import { logger } from "hono/logger";
+import { Scalar } from "@scalar/hono-api-reference";
 import healthRoutes from "./routes/health";
 import stopsRoutes from "./routes/stops";
 import planOtpRoutes from "./routes/plan-otp";
 import linesRoutes from "./routes/lines";
+import { openapiDoc } from "./openapi";
 import { startSiriPoller } from "./siri";
 
 const app = new Hono();
@@ -45,6 +47,12 @@ app.use("*", async (c, next) => {
   }
   return next();
 });
+
+// Interactive API explorer (admin; tailnet/direct only — not in the public
+// allowlist, so 403 over the Cloudflare tunnel). /openapi serves the generated
+// spec; /docs renders Scalar against it.
+app.get("/openapi", (c) => c.json(openapiDoc));
+app.get("/docs", Scalar({ url: "/openapi" }));
 
 app.route("/health", healthRoutes);
 app.route("/stops", stopsRoutes);
