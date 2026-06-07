@@ -255,6 +255,15 @@ fi
 # serving the previous feed and, once that feed's ~10-day validity expires,
 # returns empty itineraries. Gated on a built graph existing, so hosts without
 # OTP2 are unaffected and the Postgres refresh itself is never failed by OTP2.
+#
+# SKIP_OTP_REBUILD=1 stops here after the DB + sidecars. Kestra's nightly flow
+# sets this so it can VALIDATE the freshly-imported feed (the 12M->2M stop_times
+# guard) BEFORE rebuilding OTP, then runs infra/otp2/refresh.sh as its own step.
+# The OS cron leaves it unset, so the chained behaviour is unchanged there.
+if [ "${SKIP_OTP_REBUILD:-0}" = "1" ]; then
+  log "SKIP_OTP_REBUILD=1 — DB refresh done; OTP rebuild deferred to the orchestrator"
+  exit 0
+fi
 OTP2_REFRESH="${SCRIPT_DIR}/../otp2/refresh.sh"
 if [ -x "$OTP2_REFRESH" ] && [ -f "${SCRIPT_DIR}/../otp2/data/graph.obj" ]; then
   log "Chaining OTP2 graph rebuild..."

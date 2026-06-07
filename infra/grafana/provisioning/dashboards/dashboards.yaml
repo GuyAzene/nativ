@@ -1,0 +1,16 @@
+apiVersion: 1
+
+# Auto-load any dashboard JSON dropped into ./dashboards (build a panel in the UI,
+# then "Share -> Export -> Save to file" into infra/grafana/provisioning/dashboards/
+# so the repo stays the source of truth). Starter panel SQL is in the README.
+providers:
+  - name: nativ
+    orgId: 1
+    folder: Nativ
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards
+      foldersFromFilesStructure: false

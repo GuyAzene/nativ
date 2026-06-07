@@ -1,0 +1,73 @@
+id: nightly-full-refresh
+namespace: nativ
+description: |
+  The chained nightly pipeline, replacing the OS cron. Each step is visible with
+  its own timing + logs, and the VALIDATION GATE aborts before promoting a broken
+  feed to the router:
+
+    backup -> GTFS DB refresh -> VALIDATE -> OTP rebuild -> warmup -> health check
+
+  If `validate` fails (e.g. stop_times collapsed 12M -> 2M), the run stops there:
+  OTP is NOT rebuilt, the old graph keeps serving, and the run shows red.
+
+tasks:
+  - id: backup
+    type: io.kestra.plugin.core.flow.Subflow
+    namespace: nativ.db
+    flowId: backup-postgres
+    wait: true
+
+  - id: refresh_db
+    type: io.kestra.plugin.core.flow.Subflow
+    namespace: nativ.gtfs
+    flowId: refresh-gtfs-db
+    wait: true
+
+  - id: validate
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.core.runner.Process
+    commands:
+      - |
+        set -euo pipefail
+        q() { docker exec nativ-pg psql -U nativ -d nativ -tA -c "$1"; }
+        STOPS=$(q "SELECT count(*) FROM stops")
+        ROUTES=$(q "SELECT count(*) FROM routes")
+        TRIPS=$(q "SELECT count(*) FROM trips")
+        ST=$(q "SELECT count(*) FROM stop_times")
+        TOMORROW=$(q "SELECT count(*) FROM calendar WHERE (CURRENT_DATE + 1) BETWEEN start_date AND end_date")
+        echo "stops=$STOPS routes=$ROUTES trips=$TRIPS stop_times=$ST tomorrow_services=$TOMORROW"
+        # Absolute floors catch a catastrophic feed (the 2M-stop_times disaster is
+        # < 5M -> abort). Tomorrow-service check catches an expired calendar window.
+        test "$STOPS"    -gt 10000
+        test "$ROUTES"   -gt 1000
+        test "$TRIPS"    -gt 50000
+        test "$ST"       -gt 5000000
+        test "$TOMORROW" -gt 0
+        echo "feed validated — safe to rebuild OTP"
+
+  - id: rebuild_otp
+    type: io.kestra.plugin.core.flow.Subflow
+    namespace: nativ.otp
+    flowId: rebuild-otp
+    wait: true
+
+  - id: health
+    type: io.kestra.plugin.core.flow.Subflow
+    namespace: nativ.health
+    flowId: health-check
+    wait: true
+
+triggers:
+  - id: nightly
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "30 23 * * *"
+    timezone: Asia/Jerusalem
+
+# When this flow is live + verified, retire the OS cron so it doesn't double-run:
+#   crontab -e   # comment the `30 23 * * * .../infra/postgres/refresh.sh` line
+#
+# errors:  (notifications — later phase)
+#   - id: notify_fail
+#     type: io.kestra.plugin.notifications.telegram.TelegramSend
+#     ...

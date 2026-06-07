@@ -1,0 +1,26 @@
+id: rebuild-otp
+namespace: nativ.otp
+description: |
+  Rebuild the OTP2 graph from the current feed and warm it up. Runnable on its own
+  as a manual "Rebuild OTP graph now" button; also called by the nightly flow AFTER
+  the GTFS validation gate passes.
+
+tasks:
+  - id: rebuild
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.core.runner.Process
+    commands:
+      - |
+        set -euo pipefail
+        cd /home/guy/nativ
+        make otp2-refresh
+  - id: warmup
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.core.runner.Process
+    commands:
+      - |
+        set -euo pipefail
+        cd /home/guy/nativ
+        bash infra/api/warmup.sh

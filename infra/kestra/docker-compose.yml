@@ -1,0 +1,89 @@
+# Kestra (workflow orchestration + run-history UI) for the Nativ ops routines.
+#
+# Standalone single-node deployment: one Kestra server backed by its OWN small
+# Postgres (NOT the app DB — Kestra orchestrates app-DB rebuilds, so its run
+# history must not live in the database it might wipe). No Kafka / Elasticsearch.
+#
+# Access: UI is bound to 127.0.0.1 only (reach it over Tailscale or an SSH tunnel:
+#   ssh -L 8088:localhost:8088 guy-cloud  ). Basic-auth is on as a second gate
+# because this container has the Docker socket = root-equivalent control of the box.
+#
+# Bring up:  make kestra-up   (builds the custom image, see Dockerfile)
+name: nativ-kestra
+
+services:
+  kestra-postgres:
+    image: postgres:16-alpine
+    container_name: nativ-kestra-pg
+    environment:
+      POSTGRES_DB: kestra
+      POSTGRES_USER: kestra
+      POSTGRES_PASSWORD: ${KESTRA_PG_PASSWORD:?set KESTRA_PG_PASSWORD in infra/kestra/.env}
+    volumes:
+      - ./kestra-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kestra -d kestra"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks: [nativ]
+
+  kestra:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nativ-kestra:latest
+    container_name: nativ-kestra
+    # Root + the Docker socket so flows can run docker/compose/make against the
+    # host stack. The repo is bind-mounted at the SAME path it lives at on the
+    # host so `cd /home/guy/nativ && make ...` works verbatim.
+    user: "root"
+    command: server standalone
+    environment:
+      # Cap the JVM so Kestra never competes with OTP for memory on the box.
+      JAVA_OPTS: "-Xmx1g -XX:+UseG1GC"
+      KESTRA_CONFIGURATION: |
+        datasources:
+          postgres:
+            url: jdbc:postgresql://kestra-postgres:5432/kestra
+            driverClassName: org.postgresql.Driver
+            username: kestra
+            password: ${KESTRA_PG_PASSWORD}
+        kestra:
+          server:
+            basic-auth:
+              enabled: true
+              username: "${KESTRA_ADMIN_USER:-admin@nativ.local}"
+              password: "${KESTRA_ADMIN_PASSWORD:?set KESTRA_ADMIN_PASSWORD in infra/kestra/.env}"
+          repository:
+            type: postgres
+          storage:
+            type: local
+            local:
+              base-path: "/app/storage"
+          queue:
+            type: postgres
+          tasks:
+            tmp-dir:
+              path: /tmp/kestra-wd/tmp
+          url: http://localhost:8088/
+    volumes:
+      - ./kestra-storage:/app/storage
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/kestra-wd:/tmp/kestra-wd
+      # The Nativ repo (so flows run the existing make targets). Adjust the host
+      # path if the repo lives elsewhere on your box.
+      - ${NATIV_REPO_PATH:-/home/guy/nativ}:/home/guy/nativ
+    ports:
+      - "127.0.0.1:8088:8080"   # UI — localhost only (Tailscale/SSH to reach)
+    depends_on:
+      kestra-postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [nativ]
+
+networks:
+  nativ:
+    external: true
+    name: nativ-network

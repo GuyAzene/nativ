@@ -1,0 +1,28 @@
+id: health-check
+namespace: nativ.health
+description: |
+  Smoke-test the live stack: API /health, OTP router, a real /plan, and a stop
+  board. Runs inside the Kestra container on nativ-network, so it reaches services
+  by name. Fails (red run) if any check fails — a manual "Run health check" button
+  and the final step of the nightly refresh.
+
+tasks:
+  - id: checks
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.core.runner.Process
+    commands:
+      - |
+        set -euo pipefail
+        echo "== API /health =="
+        curl -fsS http://nativ-api:3000/health > /dev/null && echo "api: ok"
+        echo "== OTP router =="
+        curl -fsS http://otp2:8080/otp/routers/default > /dev/null && echo "otp: ok"
+        echo "== /plan (TLV -> Jerusalem) =="
+        CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+          -X POST http://nativ-api:3000/plan -H 'content-type: application/json' \
+          -d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":31.78,"lon":35.21}}')
+        echo "plan: http ${CODE}"; test "${CODE}" = "200"
+        echo "== /stops upcoming =="
+        curl -fsS --max-time 12 "http://nativ-api:3000/stops/13685/upcoming?limit=1" > /dev/null && echo "stops: ok"
+        echo "ALL HEALTHY"

@@ -1,0 +1,30 @@
+id: backup-postgres
+namespace: nativ.db
+description: |
+  pg_dump the app database, gzip it to the host backups dir, verify the file is
+  non-trivial, and prune dumps older than 14 days. Runs in the Kestra container
+  (Process runner) which has the Docker socket + the repo bind-mounted.
+
+tasks:
+  - id: dump
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.core.runner.Process
+    commands:
+      - |
+        set -euo pipefail
+        mkdir -p /home/guy/nativ/backups
+        TS=$(date +%Y%m%d_%H%M%S)
+        OUT=/home/guy/nativ/backups/nativ_${TS}.sql.gz
+        docker exec nativ-pg pg_dump -U nativ nativ | gzip > "$OUT"
+        SIZE=$(stat -c%s "$OUT")
+        echo "backup $OUT size=${SIZE} bytes"
+        # A real dump of this feed is hundreds of MB; <1MB means it failed.
+        test "$SIZE" -gt 1000000
+        find /home/guy/nativ/backups -name 'nativ_*.sql.gz' -mtime +14 -delete
+        echo "::{\"outputs\":{\"path\":\"${OUT}\",\"size\":${SIZE}}}::"
+
+# errors:  (notifications wired in a later phase)
+#   - id: notify_fail
+#     type: io.kestra.plugin.notifications.telegram.TelegramSend
+#     ...
