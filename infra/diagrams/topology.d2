@@ -1,0 +1,59 @@
+# Nativ — container topology: who runs, where, and who drives whom.
+# Render: `make diagrams` -> infra/diagrams/topology.svg
+# SOURCE OF TRUTH: update this when an infra/*/docker-compose.yml changes.
+# Legend: solid = request path · dashed amber = control/ops · dotted = nightly ingest.
+
+direction: right
+
+classes: {
+  core:   { style: { fill: "#1d4ed8"; font-color: "#ffffff"; stroke: "#1e3a8a" } }
+  store:  { style: { fill: "#1e3a8a"; font-color: "#ffffff"; stroke: "#1e293b" } }
+  ops:    { style: { fill: "#0f766e"; font-color: "#ffffff"; stroke: "#134e4a" } }
+  edge:   { style: { fill: "#b45309"; font-color: "#ffffff"; stroke: "#78350f" } }
+  ext:    { style: { fill: "#475569"; font-color: "#ffffff"; stroke: "#334155"; stroke-dash: 3 } }
+  client: { style: { fill: "#7c3aed"; font-color: "#ffffff"; stroke: "#5b21b6" } }
+}
+
+ext_sources: External sources {
+  style: { fill: "#0b1020"; font-color: "#94a3b8"; stroke: "#334155" }
+  mot: "MoT GTFS + SIRI\ngtfs.mot.gov.il" { class: ext }
+  tlv: "TLV Busofash GTFS\nopendatasource.tel-aviv" { class: ext }
+  osm: "Geofabrik OSM\nisrael-and-palestine" { class: ext }
+}
+
+host: "guy-cloud  (24 GB ARM64 · Docker)" {
+  style: { fill: "#0b1020"; font-color: "#cbd5e1"; stroke: "#475569" }
+
+  net: "nativ-network  (docker bridge)" {
+    style: { fill: "#111827"; font-color: "#93c5fd"; stroke: "#1f2937"; stroke-dash: 4 }
+
+    pg:  "nativ-pg\npostgres 16 + PostGIS\n127.0.0.1:5432" { class: store; shape: cylinder }
+    otp: "nativ-otp2\nOTP2 2.6 — the router\n127.0.0.1:8082" { class: core }
+    api: "nativ-api\nBun + Hono + Zod\n:3000" { class: core }
+    cf:  "nativ-cloudflared\noutbound tunnel" { class: edge }
+
+    kestra: "nativ-kestra\norchestrator + UI\n127.0.0.1:8088" { class: ops }
+    kpg:    "nativ-kestra-pg\nmetadata DB" { class: ops; shape: cylinder }
+    graf:   "nativ-grafana\ndashboards\n127.0.0.1:3001" { class: ops }
+  }
+}
+
+app: "iOS app\nSwiftUI (native)" { class: client }
+
+# --- request path (solid) ---
+app -> host.net.cf: "HTTPS nativ.azene.co"
+host.net.cf -> host.net.api: "nativ-api:3000"
+host.net.api -> host.net.otp: "OTP2_URL /index/graphql"
+host.net.api -> host.net.pg: "PGHOST=postgres"
+host.net.api -> ext_sources.mot: "SIRI live (MOT_SIRI_*)" { style.stroke: "#60a5fa" }
+
+# --- control / ops (dashed amber) ---
+host.net.kestra -> host.net.kpg: "run history" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
+host.net.kestra -> host.net.pg: "nightly refresh (make db-refresh)" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
+host.net.kestra -> host.net.otp: "rebuild graph (make otp2-refresh)" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
+host.net.graf -> host.net.pg: "read-only (grafana_ro)" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
+
+# --- nightly ingest (dotted) ---
+ext_sources.mot -> host.net.pg: "nightly import" { style.stroke-dash: 2; style.stroke: "#64748b" }
+ext_sources.tlv -> host.net.pg: "nightly (non-fatal)" { style.stroke-dash: 2; style.stroke: "#64748b" }
+ext_sources.osm -> host.net.otp: "graph build" { style.stroke-dash: 2; style.stroke: "#64748b" }

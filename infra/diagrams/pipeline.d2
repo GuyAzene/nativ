@@ -1,0 +1,37 @@
+# Nativ — the POST /plan curation pipeline (the part you most wanted to see).
+# Render: `make diagrams` -> infra/diagrams/pipeline.svg
+# Source: apps/api/src/routes/plan-otp.ts + plan/{aggregate,otp-aggregate,bundle,enrich}.ts
+# Each box = one ordered stage. Cylinders = Postgres-backed stages. Blue = OTP/engine.
+
+direction: down
+
+classes: {
+  ts:    { style: { fill: "#0f766e"; font-color: "#ffffff"; stroke: "#134e4a" } }   # in-process TS
+  sql:   { style: { fill: "#1e3a8a"; font-color: "#ffffff"; stroke: "#1e293b" } }   # hits Postgres
+  eng:   { style: { fill: "#1d4ed8"; font-color: "#ffffff"; stroke: "#1e3a8a" } }   # OTP engine
+  out:   { style: { fill: "#7c3aed"; font-color: "#ffffff"; stroke: "#5b21b6" } }
+}
+
+otp:  "OTP2 GraphQL\n24 raw itineraries  (otp.ts)" { class: eng }
+
+s1:  "1 · shapeOtp\nmap GraphQL -> EnrichedItinerary" { class: ts }
+s2:  "2 · backfill\nparent_station + agency_id + route_type" { class: sql; shape: cylinder }
+s3:  "3 · fixGraphGapMicroLegs\nmicro-bus+walk -> walk (OSM gaps)" { class: ts }
+s4:  "4 · same-line transfer filter\ndrop pointless 24->24" { class: ts }
+s5:  "5 · aggregateOtp\ngroup into cards (board parent | alight stop)" { class: ts }
+s6:  "6 · recover_corridor_bundles\nrebuild Pareto-pruned parallel-line bundles" { class: sql; shape: cylinder }
+s7:  "7 · route_headway\nmedian headway per route/dow/hour" { class: sql; shape: cylinder }
+s8:  "8 · line_reliability\nheadway CV (Spiess-Florian variance)" { class: sql; shape: cylinder }
+s9:  "9 · unified generalized-cost scoring\nwait + in-veh + walk + transfer penalties" { class: ts }
+s10: "10 · attractiveSet (bundle.ts)\ngreedy Spiess-Florian boarding set" { class: ts }
+s11: "11 · dedup + rank\nmerge bundles, exclude degenerate, rank in GC" { class: ts }
+s12: "12 · findEnrichmentLines\nadd parallel lines OTP pruned (pole <=50m)" { class: sql; shape: cylinder }
+s13: "13 · attachBundleLegMeta\ntrip_id + clipped shape per bundle leg" { class: sql; shape: cylinder }
+s14: "14 · top 6 cards -> PlanV2Response" { class: out }
+
+otp -> s1 -> s2 -> s3 -> s4 -> s5 -> s6 -> s7 -> s8 -> s9 -> s10 -> s11 -> s12 -> s13 -> s14
+
+note: "Tuning: OTP_NUM_ITINERARIES=24 · OTP_MAX_CARDS=6 · FIRST_LEG_UNION_CAP=3\nDEFAULT_CV=0.4 · transfer penalties [350,550,800,900] GC-sec" {
+  style: { fill: "#0b1020"; font-color: "#94a3b8"; stroke: "#334155"; stroke-dash: 3 }
+  near: bottom-center
+}

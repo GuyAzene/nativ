@@ -1,0 +1,66 @@
+# Nativ — data flow: where data comes from, how it's processed, where it lands.
+# Render: `make diagrams` -> infra/diagrams/dataflow.svg
+# The /plan curation is summarized here as one node; see pipeline.d2 for its 14 stages.
+
+direction: down
+
+classes: {
+  ext:    { style: { fill: "#475569"; font-color: "#ffffff"; stroke: "#334155"; stroke-dash: 3 } }
+  step:   { style: { fill: "#0f766e"; font-color: "#ffffff"; stroke: "#134e4a" } }
+  store:  { style: { fill: "#1e3a8a"; font-color: "#ffffff"; stroke: "#1e293b" } }
+  core:   { style: { fill: "#1d4ed8"; font-color: "#ffffff"; stroke: "#1e3a8a" } }
+  client: { style: { fill: "#7c3aed"; font-color: "#ffffff"; stroke: "#5b21b6" } }
+}
+
+sources: "1 · External sources" {
+  style.fill: "#0b1020"; style.font-color: "#94a3b8"; style.stroke: "#334155"
+  mot:    "MoT national GTFS\n~12M stop_times · 10-day window" { class: ext }
+  tlv:    "TLV Busofash GTFS\nweekend / Shabbat service" { class: ext }
+  osm:    "Geofabrik OSM\nstreet network for walking" { class: ext }
+  siri:   "MoT SIRI-SM\nlive positions + ETAs (IP-locked)" { class: ext }
+  stride: "Hasadna Open Bus Stride\nhistoric crossings" { class: ext }
+}
+
+ingest: "2 · Ingest" {
+  style.fill: "#0b1020"; style.font-color: "#94a3b8"; style.stroke: "#334155"
+  refresh: "refresh.sh  (nightly, via Kestra)\ndownload -> unzip -> BOM-strip ->\nschema / import / post_import -> sidecars" { class: step }
+  siricli: "api/siri.ts  (live)\nStopMonitoring board + AllActiveTrips\nsnapshot, ~15 s poll" { class: step }
+  cv:      "stride-cv.ts  (manual)\nper-line headway CV" { class: step }
+}
+
+pg: "3 · Postgres + PostGIS" {
+  style.fill: "#0b1020"; style.font-color: "#93c5fd"; style.stroke: "#1e293b"
+  core:     "GTFS core\nstops · routes · trips · stop_times · calendar · shapes" { class: store; shape: cylinder }
+  sidecars: "derived\nroute_headway · line_reliability · seg_runtime\nveh_obs · corridor bundles · rt_eta fns · parent_station idx" { class: store; shape: cylinder }
+}
+
+otp: "4 · OTP2 — the router\nOSM + GTFS -> graph · /index/graphql -> 24 itineraries" { class: core }
+
+api: "5 · nativ-api  (Bun + Hono)" {
+  style.fill: "#0b1020"; style.font-color: "#cbd5e1"; style.stroke: "#1e293b"
+  plan:  "POST /plan\nOTP2 + 14-stage curation (see pipeline.d2)" { class: core }
+  stops: "GET /stops · /stops/:id/upcoming\nPostgres + live SIRI overlay" { class: step }
+  lines: "GET /lines/*\nshape + live vehicle positions" { class: step }
+}
+
+app: "6 · iOS app (SwiftUI)\n/plan · /stops · /lines · Apple MapKit search" { class: client }
+
+# ingest wiring
+sources.mot -> ingest.refresh
+sources.tlv -> ingest.refresh: "non-fatal"
+sources.osm -> otp: "graph build" { style.stroke-dash: 2 }
+sources.siri -> ingest.siricli
+sources.stride -> ingest.cv
+ingest.refresh -> pg.core
+ingest.refresh -> pg.sidecars
+ingest.cv -> pg.sidecars
+ingest.siricli -> api.stops
+
+# serve wiring
+pg.core -> otp: "nightly graph"
+pg.sidecars -> api.plan: "enrichment SQL"
+pg.core -> api.stops
+otp -> api.plan: "24 itineraries"
+api.plan -> app
+api.stops -> app
+api.lines -> app
