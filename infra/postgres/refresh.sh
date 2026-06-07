@@ -95,6 +95,16 @@ if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
 else
   log "WARNING: seg_runtime.sql failed (observed-time rollup unavailable)"
 fi
+# Position-ETA functions (rt_position_eta + rt_board_eta): the live board's
+# snap-to-shape + canonical-trip + odometer ETA. Depends on shape_geom, seg_def,
+# seg_runtime, and the eta_calendar helpers above, so it must run AFTER them.
+# (Previously applied only by hand — wiring it here keeps the box in sync.)
+if docker exec -i nativ-pg psql -U nativ -d nativ -q -v ON_ERROR_STOP=1 \
+     -f - < rt_eta.sql > /dev/null 2>&1; then
+  log "rt_eta position-ETA functions ready"
+else
+  log "WARNING: rt_eta.sql failed (position-based ETA unavailable)"
+fi
 # ETA accuracy benchmark functions (read-only; run on demand via
 # SELECT * FROM eta_benchmark(<day>)). Created here only so the box's
 # functions stay in sync with the repo.

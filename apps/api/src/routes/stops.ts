@@ -341,18 +341,25 @@ app.get("/:id/upcoming", async (c) => {
         new Date(a.eta * 1000).toISOString(),
       );
       const departedFlags = liveArrivals.map((a) => a.departed !== false);
+      // Canonical trip_id + the operator odometer (DistanceFromStop), passed so
+      // rt_board_eta resolves the exact trip and uses the exact along-shape
+      // position. Empty string / -1 => "not provided" (the function treats them
+      // as NULL and falls back to the snap + tolerance match).
+      const tripIds = liveArrivals.map((a) => a.tripId ?? "");
+      const dists = liveArrivals.map((a) => a.distanceFromStop ?? -1);
       const corrected = await sql`
         SELECT v.k,
                EXTRACT(EPOCH FROM b.eta_ts)::bigint AS eta_sec
         FROM unnest(
                ${keys}::text[], ${routeIds}::text[], ${origins}::text[],
                ${lats}::float8[], ${lons}::float8[], ${agencyEtas}::timestamptz[],
-               ${departedFlags}::boolean[]
-             ) AS v(k, route_id, origin, lat, lon, agency_eta, departed)
+               ${departedFlags}::boolean[], ${tripIds}::text[], ${dists}::float8[]
+             ) AS v(k, route_id, origin, lat, lon, agency_eta, departed, trip_id, dist)
         JOIN routes r ON r.route_id = v.route_id
         CROSS JOIN LATERAL rt_board_eta(
           v.route_id, v.origin, v.lat, v.lon,
-          ${id}, COALESCE(r.route_type, 3), v.agency_eta, v.departed
+          ${id}, COALESCE(r.route_type, 3), v.agency_eta, v.departed,
+          p_trip_id => NULLIF(v.trip_id, ''), p_dist => NULLIF(v.dist, -1)
         ) b
         WHERE b.eta_ts IS NOT NULL
       `;

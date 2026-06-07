@@ -31,15 +31,24 @@
 
 DROP FUNCTION IF EXISTS rt_position_eta(text, text, double precision, double precision, text, timestamptz);
 DROP FUNCTION IF EXISTS rt_position_eta(text, text, double precision, double precision, text, boolean, timestamptz);
+DROP FUNCTION IF EXISTS rt_position_eta(text, text, double precision, double precision, text, boolean, timestamptz, text, double precision);
 
 CREATE FUNCTION rt_position_eta(
   p_route_id    text,
-  p_origin_dep  text,               -- trip origin departure "HH:MM" (SIRI join key)
+  p_origin_dep  text,               -- trip origin departure "HH:MM" (SIRI fallback key)
   p_lat         double precision,
   p_lon         double precision,
   p_target_stop text,               -- monitored stop_id
   p_departed    boolean DEFAULT true, -- false => vehicle has not started journey
-  p_now         timestamptz DEFAULT now()
+  p_now         timestamptz DEFAULT now(),
+  p_trip_id     text DEFAULT NULL,    -- exact GTFS trip_id (canonical; skips the
+                                      -- (route_id, origin±tol) re-match when given)
+  p_dist        double precision DEFAULT NULL  -- SIRI DistanceFromStop: cumulative
+                                      -- metres from journey start. Same metric as
+                                      -- shape_dist_traveled (verified ratio 1.000),
+                                      -- so it IS the along-shape position — exact,
+                                      -- and immune to GPS-snap error on self-
+                                      -- crossing routes. Preferred over the snap.
 ) RETURNS TABLE(
   trip_id       text,
   s_veh         double precision,   -- meters along shape (snapped)
@@ -89,6 +98,15 @@ BEGIN
   -- the drift but tight enough not to grab the next/previous run on a
   -- high-frequency line. Only trips that actually serve the target stop are
   -- considered, so a near origin on a different branch can't win.
+  -- Canonical resolution: when the exact trip_id is given (reconstructed from
+  -- SIRI FramedVehicleJourneyRef), use it directly — no (route_id, origin±tol)
+  -- ambiguity. Falls back to the tolerance match when absent or not found.
+  IF p_trip_id IS NOT NULL THEN
+    SELECT t.trip_id, t.shape_id INTO v_trip, v_shape
+    FROM trips t WHERE t.trip_id = p_trip_id;
+  END IF;
+
+  IF v_trip IS NULL THEN
   DECLARE
     ORIGIN_TOL_SEC constant int := 180;
     v_target_sec   int := SPLIT_PART(p_origin_dep,':',1)::int*3600
@@ -116,6 +134,7 @@ BEGIN
     ORDER BY ABS(cand.origin_sec - v_target_sec) ASC
     LIMIT 1;
   END;
+  END IF;
 
   IF v_trip IS NULL THEN
     reason := 'no_trip'; RETURN NEXT; RETURN;
@@ -171,6 +190,26 @@ BEGIN
   FROM shape_geom sg WHERE sg.shape_id = v_shape;
 
   v_s_veh := v_frac * v_len;
+
+  -- Prefer the operator odometer (SIRI DistanceFromStop) as the along-shape
+  -- position when it's present and in range. It's an exact cumulative-distance
+  -- measure in the same metric as the shape, so it (a) avoids GPS-snap error and
+  -- (b) RESCUES a vehicle whose GPS snapped off-route (self-crossing route / noisy
+  -- fix) but reports a valid distance — which would otherwise return 'off_route'
+  -- and fall back to the agency ETA. Guard: only override when the GPS is itself
+  -- off-route OR the two agree within ODO_TOL, so a good on-route snap is never
+  -- second-guessed by a bad odometer reading.
+  IF p_dist IS NOT NULL AND p_dist >= 0 AND p_dist <= v_len THEN
+    DECLARE
+      ODO_TOL constant double precision := 500;  -- metres
+    BEGIN
+      IF v_off > MAX_OFFROUTE_M OR ABS(p_dist - v_s_veh) <= ODO_TOL THEN
+        v_s_veh := p_dist;
+        v_off   := 0;       -- odometer is on-route by construction
+        v_reason := 'odometer';
+      END IF;
+    END;
+  END IF;
 
   IF v_off > MAX_OFFROUTE_M THEN
     trip_id:=v_trip; s_veh:=v_s_veh; off_route_m:=v_off; s_stop:=v_s_stop;
@@ -260,6 +299,7 @@ $$;
 
 DROP FUNCTION IF EXISTS rt_board_eta(text, text, double precision, double precision, text, int, timestamptz, timestamptz);
 DROP FUNCTION IF EXISTS rt_board_eta(text, text, double precision, double precision, text, int, timestamptz, boolean, timestamptz);
+DROP FUNCTION IF EXISTS rt_board_eta(text, text, double precision, double precision, text, int, timestamptz, boolean, timestamptz, text, double precision);
 
 CREATE FUNCTION rt_board_eta(
   p_route_id    text,
@@ -270,7 +310,9 @@ CREATE FUNCTION rt_board_eta(
   p_route_type  int,
   p_agency_eta  timestamptz,        -- SIRI ExpectedArrivalTime (may be NULL)
   p_departed    boolean DEFAULT true,
-  p_now         timestamptz DEFAULT now()
+  p_now         timestamptz DEFAULT now(),
+  p_trip_id     text DEFAULT NULL,             -- exact GTFS trip_id (canonical)
+  p_dist        double precision DEFAULT NULL  -- SIRI DistanceFromStop (metres)
 ) RETURNS TABLE(
   eta_ts        timestamptz,
   source        text,               -- 'agency' | 'position' | 'schedule'
@@ -292,7 +334,8 @@ BEGIN
   END IF;
 
   SELECT * INTO r
-  FROM rt_position_eta(p_route_id, p_origin_dep, p_lat, p_lon, p_target_stop, p_departed, p_now);
+  FROM rt_position_eta(p_route_id, p_origin_dep, p_lat, p_lon, p_target_stop,
+                       p_departed, p_now, p_trip_id, p_dist);
 
   d_remain_m    := r.s_stop - r.s_veh;
   deviation_sec := r.deviation_sec;
