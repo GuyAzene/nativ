@@ -346,6 +346,26 @@ can't reach it.
 is reserved for `nativ-api`; move the other service. (Open WebUI was the
 recurring offender.)
 
+## Changing the public domain (e.g. you buy `natic.com`)
+
+The public hostname is **not hardcoded in the repo** — it's a Cloudflare-dashboard
+mapping. The tunnel (`nativ-cloudflared`) dials out with a token; Cloudflare decides
+which hostname routes to it. So changing domains is mostly a dashboard task:
+
+1. **Cloudflare dashboard** — add the new zone (`natic.com`) to your account (point its
+   registrar nameservers at Cloudflare). Then **Zero Trust → Networks → Tunnels →** your
+   `nativ` tunnel **→ Public Hostname**: change the hostname to `api.natic.com` (service
+   stays `http://nativ-api:3000`). Cloudflare creates the DNS record automatically. **No
+   container restart, no `TUNNEL_TOKEN` change** — the token is domain-agnostic.
+2. **iOS app** — the only code reference is the default base URL in
+   `apps/ios/Nativ/App/AppConfig.swift` (overridable at launch via `NATIV_API_BASE`).
+   Update that one constant and rebuild. NativCore's `APIClient` reads it from there.
+3. **Docs** — update the hostname in `docs/SYSTEM_MAP.md` + `infra/diagrams/*.d2`
+   (then `make diagrams`). Grep `grep -rn nativ.azene.co --include=*.md --include=*.d2 --include=*.swift`
+   to find every mention.
+
+That's it — no env var or secret stores the public hostname; it lives in Cloudflare.
+
 ## When to upgrade infrastructure
 
 These are decisions that should happen when triggered, not preemptively:
