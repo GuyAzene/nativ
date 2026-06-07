@@ -66,7 +66,7 @@ services:
           tasks:
             tmp-dir:
               path: /tmp/kestra-wd/tmp
-          url: http://localhost:8088/
+          url: ${KESTRA_URL:-http://localhost:8088/}
     volumes:
       - ./kestra-storage:/app/storage
       - /var/run/docker.sock:/var/run/docker.sock
