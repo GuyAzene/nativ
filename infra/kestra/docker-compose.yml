@@ -53,7 +53,6 @@ services:
         kestra:
           server:
             basic-auth:
-              enabled: true
               username: "${KESTRA_ADMIN_USER:-admin@nativ.local}"
               password: "${KESTRA_ADMIN_PASSWORD:?set KESTRA_ADMIN_PASSWORD in infra/kestra/.env}"
           repository:
