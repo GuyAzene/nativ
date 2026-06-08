@@ -27,7 +27,7 @@ log() { echo "[rebuild-otp $(date '+%H:%M:%S')] $*"; }
 [ -n "$VOL" ] || { log "ERROR: Dokploy otp2 volume not found"; exit 1; }
 
 log "prep: download + sanitize the fresh feed (no build)"
-OTP_PREP_ONLY=1 sh "$OTP/setup.sh"
+OTP_PREP_ONLY=1 bash "$OTP/setup.sh"   # setup.sh is bash (BASH_SOURCE-based dir + bashisms)
 
 log "syncing fresh build inputs (GTFS + OSM + configs) into the volume ($VOL)"
 docker run --rm -v "$VOL":/v -v "$HOST_REPO/infra/otp2/data":/d:ro alpine sh -c \
