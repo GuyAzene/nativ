@@ -1,4 +1,4 @@
-.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs kestra-up kestra-down kestra-logs grafana-up grafana-down grafana-logs containerflow-up containerflow-down containerflow-logs missioncontrol-up missioncontrol-down missioncontrol-logs diagrams shell-pg shell-api help
+.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs kestra-up kestra-down kestra-logs grafana-up grafana-down grafana-logs missioncontrol-up missioncontrol-down missioncontrol-logs diagrams shell-pg shell-api help
 
 # Optional secret injection wrapper. By default it is a no-op
 # pass-through and the postgres + api containers read POSTGRES_PASSWORD
@@ -24,7 +24,6 @@ help:
 	@echo ""
 	@echo "  make kestra-up      Start Kestra (orchestration UI, 127.0.0.1:8088)"
 	@echo "  make grafana-up     Start Grafana (dashboards, 127.0.0.1:3001)"
-	@echo "  make containerflow-up  Start ContainerFlow (live canvas, 127.0.0.1:9470)"
 	@echo "  make missioncontrol-up Start Mission Control front-door (127.0.0.1:8089)"
 	@echo "  make diagrams       Render the architecture map (infra/diagrams/*.d2 -> svg)"
 	@echo ""
@@ -142,18 +141,6 @@ grafana-down:
 
 grafana-logs:
 	docker logs -f --tail 50 nativ-grafana
-
-# ContainerFlow — live interactive canvas of the running stack (127.0.0.1:9470).
-# Docker socket = root-level; localhost-only, reach via Tailscale/SSH. Needs
-# infra/containerflow/.env (CONTAINERFLOW_AUTH_TOKEN).
-containerflow-up:
-	docker compose -f infra/containerflow/docker-compose.yml --env-file infra/containerflow/.env up -d
-
-containerflow-down:
-	docker compose -f infra/containerflow/docker-compose.yml down
-
-containerflow-logs:
-	docker logs -f --tail 50 nativ-containerflow
 
 # Mission Control — one static front-door page (127.0.0.1:8089) linking every view
 # (containers / API / ops / metrics / architecture / secrets / tunnels / app).
