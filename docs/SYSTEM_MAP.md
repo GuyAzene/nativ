@@ -22,7 +22,7 @@ rebuilds the **OTP2** routing engine (the one and only router; an earlier MOTIS
 engine has been fully removed). A **Bun/Hono TypeScript API**
 sits in front: it answers stop/departure queries from Postgres (+ a live SIRI
 overlay) and journey queries by calling OTP2 and running a long
-curation/scoring/bundle pipeline. The API is published at `https://nativ.azene.co`
+curation/scoring/bundle pipeline. The API is published at `https://api.nativ-app.com`
 via a Cloudflare tunnel. The **native SwiftUI iOS app** is the client; it calls
 `POST /plan` (OTP2), reads nearby stops + live departures, and does its own
 address search via Apple MapKit.
@@ -229,7 +229,7 @@ Atomicity: chaining (not two crons) avoids the trips↔graph skew window that wo
 ## 9. Clients
 
 ### iOS app (`apps/ios`) — native SwiftUI, iOS 26, dark, map-first (Ruter-inspired)
-- **NativCore** (Foundation pkg): DTOs (Plan/Stop/Geocode), `APIClient` (base `https://nativ.azene.co`, 10s), Core logic (JerusalemTime, ItineraryScoring [WALK 1.75/INITIAL_WAIT 1.0/TRANSFER_WAIT 0.7], Headsign, Geo, TripPresentation: cardToTripCard/sortByMode/computeLabels/legGlyph), OperatorBrand catalog.
+- **NativCore** (Foundation pkg): DTOs (Plan/Stop/Geocode), `APIClient` (base `https://api.nativ-app.com`, 10s), Core logic (JerusalemTime, ItineraryScoring [WALK 1.75/INITIAL_WAIT 1.0/TRANSFER_WAIT 0.7], Headsign, Geo, TripPresentation: cardToTripCard/sortByMode/computeLabels/legGlyph), OperatorBrand catalog.
 - **App** (SwiftUI): tabs Travel / Lines / You. `TravelView` = one persistent Apple Map + draggable bottom sheet; search opens `PlaceSearchSheet` (Apple `MKLocalSearch` — there is no server geocoder); selecting a route draws polylines on the map + `TripDetailSheet` timeline.
 - **Endpoints used:** `GET /stops`, `GET /stops/:id/upcoming`, `POST /plan` (OTP2). Geocoding is on-device Apple MapKit.
 
@@ -245,6 +245,6 @@ INGEST:     refresh.sh (Dokploy nightly 23:30) → sanitize/import/derive ; API 
 STORAGE:    Postgres+PostGIS  (GTFS tables · matviews · seg_runtime · veh_obs · line_reliability · functions)
 ENGINE:     OTP2 (:8082) — the only router
 API:        nativ-api (:3000)  /health /stops /stops/:id/upcoming /plan /lines/*
-EDGE:       cloudflared → https://nativ.azene.co
+EDGE:       cloudflared → https://api.nativ-app.com
 CLIENT:     iOS SwiftUI app (Travel/Lines/You)
 ```

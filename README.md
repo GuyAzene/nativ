@@ -194,8 +194,8 @@ serves an incomplete TLS chain; the API vendors the intermediate cert
 The same stack runs on a remote host (e.g. an ARM64 cloud VM): push to GitHub,
 `git pull` on the host, and run the same `make` targets. Set
 `API_HOST_BIND=0.0.0.0` in `infra/api/.env` to reach the API over a private
-network. A nightly refresh (`infra/postgres/refresh.sh`, orchestrated by Kestra —
-`make kestra-up`) keeps the data fresh (the MoT feed has a ~10-day validity
+network. A nightly refresh (`infra/postgres/refresh.sh`, orchestrated by a Dokploy
+Scheduled Task) keeps the data fresh (the MoT feed has a ~10-day validity
 window) and rebuilds the OTP2 graph against the new feed. For the full ops +
 secrets story see `docs/RUNBOOK.md` and `docs/SECRETS.md`.
 

@@ -21,7 +21,7 @@ project, still in early infrastructure phase.
 > on it.
 
 **Phase 1 — DONE.** Postgres + PostGIS database with the full GTFS feed (~12M
-stop_times rows). A nightly refresh (Kestra-orchestrated) reloads the data + rebuilds the OTP2 graph.
+stop_times rows). A nightly refresh (Dokploy Scheduled Task) reloads the data + rebuilds the OTP2 graph.
 Cross-platform (macOS + Linux).
 
 **Phase 2 — DONE (OTP2).** OpenTripPlanner 2 is the routing engine, and the only
@@ -107,7 +107,7 @@ files directly on the deploy host.
   configured (then everything reads `.env`); when it is, the injected shell env
   **overrides** `.env`, so `.env` only fills any secret not yet migrated — no
   breakage mid-migration. Every secret-bearing make target is wrapped in
-  `$(SECRETS)`: `up`/`restart`/`api-deploy`/`cloudflared-up`/`kestra-up`/`grafana-up`.
+  `$(SECRETS)`: `up`/`restart`/`api-deploy`/`cloudflared-up`.
   Infisical auth lives in `infra/.infisical-auth.env` (gitignored; template
   `.infisical-auth.env.example`; machine-identity `INFISICAL_CLIENT_ID`/`SECRET`/
   `PROJECT_ID` + `INFISICAL_ENV`). The `.env.example` files are split into
@@ -285,13 +285,13 @@ Files NOT imported yet: `fare_attributes.txt`, `fare_rules.txt`,
 
 ## Refresh pipeline
 
-`infra/postgres/refresh.sh` runs nightly (23:30 Israel time), **orchestrated by
-Kestra** (flow `nativ.nightly-full-refresh`: backup → refresh → validation gate →
+`infra/postgres/refresh.sh` runs nightly (23:30 Israel time), **orchestrated by a
+Dokploy Scheduled Task** (`infra/dokploy/nightly.sh`: backup → refresh → validation gate →
 OTP rebuild → health). The OS cron that used to run it is retired. The script loads
 the fresh GTFS feed, applies all the SQL sidecars (shapes, headway, corridor_bundles,
 dest_lines, line_reliability, seg_runtime, veh_obs, TLV merge), and then CHAINS the
 **OTP2 graph rebuild** (`infra/otp2/refresh.sh`) against the same feed, so routing
-never serves a stale graph (with `SKIP_OTP_REBUILD=1` the chain stops so Kestra can
+never serves a stale graph (with `SKIP_OTP_REBUILD=1` the chain stops so the task can
 validate first). Manual runs anywhere. Postgres ~90s laptop / ~3min small ARM; OTP2
 rebuild a few minutes.
 

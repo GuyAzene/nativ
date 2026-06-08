@@ -361,7 +361,7 @@ which hostname routes to it. So changing domains is mostly a dashboard task:
    `apps/ios/Nativ/App/AppConfig.swift` (overridable at launch via `NATIV_API_BASE`).
    Update that one constant and rebuild. NativCore's `APIClient` reads it from there.
 3. **Docs** — update the hostname in `docs/SYSTEM_MAP.md` + `infra/diagrams/*.d2`
-   (then `make diagrams`). Grep `grep -rn nativ.azene.co --include=*.md --include=*.d2 --include=*.swift`
+   (then `make diagrams`). Grep `grep -rn api.nativ-app.com --include=*.md --include=*.d2 --include=*.swift`
    to find every mention.
 
 That's it — no env var or secret stores the public hostname; it lives in Cloudflare.

@@ -23,5 +23,5 @@ Update the relevant `.d2` and re-run `make diagrams` whenever you:
 - add/reorder a `/plan` stage in `plan-otp.ts` (`pipeline`)
 - add a secret or move where it lives (`secrets`)
 
-CI / a Kestra "docs" flow re-renders and fails if the committed SVG drifts from
-the `.d2` source, so the map can't silently go stale (see Workstream A1/B).
+Re-render with `make diagrams` after any infra change and commit the SVGs, so the map
+can't silently go stale.

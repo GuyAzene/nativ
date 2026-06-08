@@ -44,7 +44,7 @@ targets:
         UILaunchScreen: {}
         NSLocationWhenInUseUsageDescription: "Nativ uses your location to find nearby stops and plan trips."
         # Allow plain-HTTP only to local hosts (dev stack at http://localhost:3000).
-        # Production uses https://nativ.azene.co; this exception does not weaken it.
+        # Production uses https://api.nativ-app.com; this exception does not weaken it.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:

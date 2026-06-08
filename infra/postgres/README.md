@@ -2,7 +2,7 @@
 
 The data layer: the national MoT GTFS (+ the Tel Aviv weekend feed, merged in),
 ~12M `stop_times`, plus all derived objects (headway, reliability, ETA, vehicle
-archive). Refreshed nightly (orchestrated by Kestra → `refresh.sh`).
+archive). Refreshed nightly (orchestrated by a Dokploy Scheduled Task → `refresh.sh`).
 
 - **`Dockerfile`** — `postgres:16-bookworm` + PostGIS apt packages (no native ARM
   `postgis/postgis` image exists, so we extend the official one).

@@ -1,6 +1,6 @@
 name: nativ-cloudflared
 
-# Cloudflare Tunnel — exposes the API publicly at https://nativ.azene.co
+# Cloudflare Tunnel — exposes the API publicly at https://api.nativ-app.com
 # WITHOUT opening any inbound port on the host or OCI. cloudflared makes an
 # OUTBOUND connection to Cloudflare's edge; Cloudflare terminates TLS, fronts
 # DDoS / rate-limiting, and forwards requests through the tunnel to the API
@@ -11,7 +11,7 @@ name: nativ-cloudflared
 # Cloudflare Zero Trust dashboard (see README.md). It is a SECRET — kept in
 # this folder's gitignored .env (TUNNEL_TOKEN=...), never committed.
 #
-# Public hostname -> service mapping (nativ.azene.co -> nativ-api:3000) is
+# Public hostname -> service mapping (api.nativ-app.com -> nativ-api:3000) is
 # configured in the Cloudflare dashboard for the tunnel, NOT here. See README.
 
 services:

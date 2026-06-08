@@ -94,7 +94,7 @@ Label the /plan pipeline as the journey path the app uses. (There is no server
 geocoder — the iOS app geocodes on-device via Apple MapKit.)
 
 LANE 6 — EDGE (teal): "Cloudflare Tunnel (nativ-cloudflared)" → publishes
-"https://nativ.azene.co". Arrow cloudflared→api (http://nativ-api:3000).
+"https://api.nativ-app.com". Arrow cloudflared→api (http://nativ-api:3000).
 
 LANE 7 — CLIENT (orange): "iOS app — native SwiftUI (Travel / Lines / You tabs)".
 Sub-notes: one persistent Apple Map + bottom sheet (Ruter-style); NativCore pkg
@@ -102,7 +102,7 @@ Sub-notes: one persistent Apple Map + bottom sheet (Ruter-style); NativCore pkg
 - GET /stops, GET /stops/:id/upcoming (nearby + live departures)
 - POST /plan (OTP2) for journeys
 - Apple MapKit MKLocalSearch for address search (no server geocoder) — dashed arrow to Apple MapKit.
-Arrow client→https://nativ.azene.co (HTTPS) → tunnel → api.
+Arrow client→https://api.nativ-app.com (HTTPS) → tunnel → api.
 Note "Legacy Expo/React-Native app (archived)" as a small greyed box, not connected.
 
 KEY NOTES to print as small callouts on the diagram:

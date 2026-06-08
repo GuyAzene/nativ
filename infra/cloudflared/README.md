@@ -1,6 +1,6 @@
 # Public API access via Cloudflare Tunnel
 
-Exposes the Nativ API at **https://nativ.azene.co** to the public internet
+Exposes the Nativ API at **https://api.nativ-app.com** to the public internet
 **without opening any inbound port** on the host or in the OCI security list.
 `cloudflared` dials OUT to Cloudflare; Cloudflare fronts TLS, DDoS protection,
 and rate-limiting, then forwards requests through the tunnel to the API over
@@ -43,7 +43,7 @@ Better Auth is wired.
    - Add a **Public Hostname**:
      - Subdomain `nativ`, Domain `azene.co`
      - Service: **HTTP**, URL `nativ-api:3000`
-   - (Cloudflare auto-creates the `nativ.azene.co` DNS record.)
+   - (Cloudflare auto-creates the `api.nativ-app.com` DNS record.)
 
 2. **Provide the token** on the box: create `infra/cloudflared/.env` with
    `TUNNEL_TOKEN=<value>` (gitignored), or add it to Infisical as
@@ -53,7 +53,7 @@ Better Auth is wired.
    `docker compose -f infra/cloudflared/docker-compose.yml up -d`).
 
 4. **Verify** from OFF the tailnet (e.g. phone on cellular):
-   `curl https://nativ.azene.co/health` → 200. A non-allowlisted path
+   `curl https://api.nativ-app.com/health` → 200. A non-allowlisted path
    (e.g. `/geocode`) → 403.
 
 ## To change the public hostname → service mapping
@@ -64,11 +64,11 @@ repo. Edit it there; no redeploy needed.
 ## Rate limiting / WAF
 
 Configure in the Cloudflare dashboard (Security → WAF / Rate limiting rules)
-for `nativ.azene.co`. Recommended: a basic rate limit per IP on `/plan` and
+for `api.nativ-app.com`. Recommended: a basic rate limit per IP on `/plan` and
 `/stops` to deter scraping/DoS.
 
 ## Tear down (revert to Tailscale-only)
 
 `make cloudflared-down` (or `docker compose ... down`). With cloudflared
-stopped, `nativ.azene.co` returns a Cloudflare error and the box is reachable
+stopped, `api.nativ-app.com` returns a Cloudflare error and the box is reachable
 only via Tailscale again. Nothing else to undo — no ports were ever opened.

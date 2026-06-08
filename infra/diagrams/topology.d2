@@ -1,6 +1,6 @@
 # Nativ — container topology: who runs, where, and who drives whom.
 # Render: `make diagrams` -> infra/diagrams/topology.svg
-# SOURCE OF TRUTH: update this when an infra/*/docker-compose.yml changes.
+# SOURCE OF TRUTH: update this when the infra changes. See docs/DOKPLOY.md.
 # Legend: solid = request path · dashed amber = control/ops · dotted = nightly ingest.
 
 direction: right
@@ -27,43 +27,46 @@ platform: Platform services {
   convex: "Convex\nauth + user data (to-be-implemented)" { class: ext }
 }
 
-host: "deploy host  (ARM64 · Docker)" {
+host: "Oracle VPS  (ARM64 · Dokploy / Swarm)" {
   style: { fill: "#0b1020"; font-color: "#cbd5e1"; stroke: "#475569" }
 
-  net: "nativ-network  (docker bridge)" {
+  net: "dokploy-network  (Swarm overlay — every app joins it)" {
     style: { fill: "#111827"; font-color: "#93c5fd"; stroke: "#1f2937"; stroke-dash: 4 }
 
-    pg:  "nativ-pg\npostgres 16 + PostGIS\n127.0.0.1:5432" { class: store; shape: cylinder }
-    otp: "nativ-otp2\nOTP2 2.6 — the router\n127.0.0.1:8082" { class: core }
-    api: "nativ-api\nBun + Hono + Zod\n:3000" { class: core }
-    cf:  "nativ-cloudflared\noutbound tunnel" { class: edge }
+    dataapp: "Dokploy app: nativ  (DATA layer — stateful, rarely redeployed)" {
+      style: { fill: "#0f172a"; font-color: "#93c5fd"; stroke: "#1e293b" }
+      pg:  "nativ-pg\npostgres 16 + PostGIS\nvol _pgdata" { class: store; shape: cylinder }
+      otp: "nativ-otp2\nOTP2 2.6 — the router\nvol _otp2-data" { class: core }
+    }
 
-    kestra: "nativ-kestra\norchestrator + UI\n127.0.0.1:8088" { class: ops }
-    kpg:    "nativ-kestra-pg\nmetadata DB" { class: ops; shape: cylinder }
-    graf:   "nativ-grafana\ndashboards\n127.0.0.1:3001" { class: ops }
+    apiapp: "Dokploy app: nativ-api  (stateless — own lifecycle, CI auto-deploy)" {
+      style: { fill: "#0f172a"; font-color: "#93c5fd"; stroke: "#1e293b" }
+      api: "nativ-api\nBun + Hono + Zod\n:3000" { class: core }
+    }
+
+    cf:  "Dokploy app: nativ-cloudflared\noutbound tunnel" { class: edge }
+    ops: "nightly ops container\n(Dokploy Scheduled Task)" { class: ops }
   }
 }
 
 app: "iOS app\nSwiftUI (native)" { class: client }
 
 # --- request path (solid) ---
-app -> host.net.cf: "HTTPS nativ.azene.co"
-host.net.cf -> host.net.api: "nativ-api:3000"
-host.net.api -> host.net.otp: "OTP2_URL /index/graphql"
-host.net.api -> host.net.pg: "PGHOST=postgres"
-host.net.api -> ext_sources.mot: "SIRI live (MOT_SIRI_*)" { style.stroke: "#60a5fa" }
+app -> host.net.cf: "HTTPS api.nativ-app.com"
+host.net.cf -> host.net.apiapp.api: "nativ-api:3000"
+host.net.apiapp.api -> host.net.dataapp.otp: "OTP2_URL nativ-otp2:8080"
+host.net.apiapp.api -> host.net.dataapp.pg: "PGHOST=nativ-pg"
+host.net.apiapp.api -> ext_sources.mot: "SIRI live (MOT_SIRI_*)" { style.stroke: "#60a5fa" }
 
 # --- control / ops (dashed amber) ---
-host.net.kestra -> host.net.kpg: "run history" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
-host.net.kestra -> host.net.pg: "nightly refresh (make db-refresh)" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
-host.net.kestra -> host.net.otp: "rebuild graph (make otp2-refresh)" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
-host.net.graf -> host.net.pg: "read-only (grafana_ro)" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
+host.net.ops -> host.net.dataapp.pg: "nightly refresh + backup" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
+host.net.ops -> host.net.dataapp.otp: "rebuild graph (in-volume)" { style.stroke-dash: 4; style.stroke: "#f59e0b" }
 
 # --- nightly ingest (dotted) ---
-ext_sources.mot -> host.net.pg: "nightly import" { style.stroke-dash: 2; style.stroke: "#64748b" }
-ext_sources.tlv -> host.net.pg: "nightly (non-fatal)" { style.stroke-dash: 2; style.stroke: "#64748b" }
-ext_sources.osm -> host.net.otp: "graph build" { style.stroke-dash: 2; style.stroke: "#64748b" }
+ext_sources.mot -> host.net.dataapp.pg: "nightly import" { style.stroke-dash: 2; style.stroke: "#64748b" }
+ext_sources.tlv -> host.net.dataapp.pg: "nightly (non-fatal)" { style.stroke-dash: 2; style.stroke: "#64748b" }
+ext_sources.osm -> host.net.dataapp.otp: "graph build" { style.stroke-dash: 2; style.stroke: "#64748b" }
 
 # --- platform services ---
-platform.infisical -> host: "injects secrets at launch" { style.stroke-dash: 3; style.stroke: "#b45309" }
+platform.infisical -> host: "secrets -> Dokploy env" { style.stroke-dash: 3; style.stroke: "#b45309" }
 app -> platform.convex: "auth + user data (planned)" { style.stroke-dash: 3; style.stroke: "#7c3aed" }

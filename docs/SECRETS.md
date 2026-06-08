@@ -4,10 +4,10 @@ Two kinds of values, two homes:
 
 | | Where it lives | Examples |
 |---|---|---|
-| **Secrets** (passwords, tokens, keys) | **Infisical** in production; a per-machine `.env` is the **local-dev fallback** | `POSTGRES_PASSWORD`, `MOT_SIRI_BASE_URL`/`_KEY`, `TUNNEL_TOKEN`, `KESTRA_PG_PASSWORD`, `KESTRA_ADMIN_PASSWORD`, `SECRET_HOST_SSH_KEY`, `GF_ADMIN_PASSWORD`, `NATIV_PG_RO_PASSWORD` |
+| **Secrets** (passwords, tokens, keys) | **Infisical** in production; a per-machine `.env` is the **local-dev fallback** | `POSTGRES_PASSWORD`, `MOT_SIRI_BASE_URL`/`_KEY`, `TUNNEL_TOKEN` |
 | **Config** (non-secret per-machine settings) | always the per-service `.env` | `PGHOST/PORT/DB/USER`, `API_HOST_BIND/PORT`, `OTP2_URL`, ports, heap sizes, poll intervals, `*_URL` |
 
-The public hostname (`nativ.azene.co`) is **not** a repo secret — it's mapped in the
+The public hostname (`api.nativ-app.com`) is **not** a repo secret — it's mapped in the
 Cloudflare dashboard.
 
 ## How injection works
@@ -20,7 +20,7 @@ Cloudflare dashboard.
   `.env`), so the `.env` only fills any secret you haven't migrated yet — no breakage mid-migration.
 
 Every secret-bearing `make` target is wrapped in `$(SECRETS)`: `up`, `restart`, `api-deploy`,
-`cloudflared-up`, `kestra-up`, `grafana-up`.
+`cloudflared-up`.
 
 ## Set up Infisical (production)
 

@@ -23,7 +23,7 @@ sources: "1 · External sources" {
 
 ingest: "2 · Ingest" {
   style.fill: "#0b1020"; style.font-color: "#94a3b8"; style.stroke: "#334155"
-  refresh: "refresh.sh  (nightly, via Kestra)\ndownload -> unzip -> BOM-strip ->\nschema / import / post_import -> sidecars" { class: step }
+  refresh: "refresh.sh  (nightly, Dokploy Scheduled Task)\ndownload -> unzip -> BOM-strip ->\nschema / import / post_import -> sidecars" { class: step }
   siricli: "api/siri.ts  (live)\nStopMonitoring board + AllActiveTrips\nsnapshot, ~15 s poll" { class: step }
   cv:      "stride-cv.ts  (manual)\nper-line headway CV" { class: step }
 }
