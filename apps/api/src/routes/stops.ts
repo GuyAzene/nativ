@@ -5,11 +5,9 @@ import { siriEnabled, getStopArrivals, type TripArrival as SiriTripArrival } fro
 
 const app = new Hono();
 
-// Realtime overlay for departures. Preferred path: the API queries MoT SIRI
-// directly (siriEnabled() — MOT_SIRI_* present, on the allowlisted host).
-// Transitional fallback: an external SIRI->GTFS-RT bridge at SIRI_BRIDGE_URL.
-// Neither available (e.g. local dev) => static schedule only.
-const SIRI_BRIDGE_URL = process.env.SIRI_BRIDGE_URL;
+// Realtime overlay for departures: the API queries MoT SIRI directly
+// (siriEnabled() — MOT_SIRI_* present, on the allowlisted host). Unavailable
+// (e.g. local dev) => static schedule only.
 
 const stopsNearbyQuery = z.object({
   lat: z.coerce.number().min(-90).max(90),
@@ -277,7 +275,7 @@ app.get("/:id/upcoming", async (c) => {
   let siriArrivals: TripArrival[] = [];
   let stopLat: number | null = null;
   let stopLon: number | null = null;
-  if ((siriEnabled() || SIRI_BRIDGE_URL) && departures.length > 0 && liveMode) {
+  if (siriEnabled() && departures.length > 0 && liveMode) {
     try {
       const codeRows = await sql`
         SELECT stop_code, stop_lat, stop_lon FROM stops WHERE stop_id = ${id} LIMIT 1
@@ -286,20 +284,8 @@ app.get("/:id/upcoming", async (c) => {
       stopLat = codeRows[0]?.stop_lat != null ? Number(codeRows[0].stop_lat) : null;
       stopLon = codeRows[0]?.stop_lon != null ? Number(codeRows[0].stop_lon) : null;
       if (stopCode) {
-        if (siriEnabled()) {
-          // Direct on-demand SIRI query (cached ~10s, shared across viewers).
-          siriArrivals = (await getStopArrivals(stopCode)) as SiriTripArrival[];
-        } else if (SIRI_BRIDGE_URL) {
-          // Transitional: external bridge proxy.
-          const res = await fetch(
-            `${SIRI_BRIDGE_URL}/departures?stop_code=${encodeURIComponent(stopCode)}`,
-            { signal: AbortSignal.timeout(3000) },
-          );
-          if (res.ok) {
-            const body = (await res.json()) as { arrivals?: TripArrival[] };
-            siriArrivals = body.arrivals ?? [];
-          }
-        }
+        // Direct on-demand SIRI query (cached ~10s, shared across viewers).
+        siriArrivals = (await getStopArrivals(stopCode)) as SiriTripArrival[];
       }
     } catch (err) {
       console.error("[stops] realtime departures overlay failed:", err);

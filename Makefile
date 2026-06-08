@@ -1,4 +1,4 @@
-.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs siri-up siri-down siri-logs cloudflared-up cloudflared-down cloudflared-logs kestra-up kestra-down kestra-logs grafana-up grafana-down grafana-logs missioncontrol-up missioncontrol-down missioncontrol-logs diagrams shell-pg shell-api help
+.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs cloudflared-up cloudflared-down cloudflared-logs kestra-up kestra-down kestra-logs grafana-up grafana-down grafana-logs diagrams shell-pg shell-api help
 
 # Optional secret injection wrapper. By default it is a no-op
 # pass-through and the postgres + api containers read POSTGRES_PASSWORD
@@ -24,7 +24,6 @@ help:
 	@echo ""
 	@echo "  make kestra-up      Start Kestra (orchestration UI, 127.0.0.1:8088)"
 	@echo "  make grafana-up     Start Grafana (dashboards, 127.0.0.1:3001)"
-	@echo "  make missioncontrol-up Start Mission Control front-door (127.0.0.1:8089)"
 	@echo "  make diagrams       Render the architecture map (infra/diagrams/*.d2 -> svg)"
 	@echo ""
 	@echo "  make shell-pg       psql into Postgres"
@@ -92,18 +91,6 @@ api-deploy:
 	@echo "Warming API / OTP graph / PG cache (avoids a cold first-query timeout)..."
 	@bash infra/api/warmup.sh
 
-# Realtime SIRI->GTFS-RT bridge (optional; only where the MoT SIRI
-# endpoint is reachable). Needs MOT_SIRI_BASE_URL / MOT_SIRI_KEY in the
-# environment (via .env or a secret manager).
-siri-up:
-	$(SECRETS) docker compose -f infra/siri/docker-compose.yml up -d --build
-
-siri-down:
-	docker compose -f infra/siri/docker-compose.yml down
-
-siri-logs:
-	docker logs -f --tail 50 nativ-siri-bridge
-
 # Cloudflare Tunnel — publishes the API at https://nativ.azene.co with no
 # open inbound ports (see infra/cloudflared/README.md). Needs TUNNEL_TOKEN
 # in the environment (infra/cloudflared/.env or a secret manager).
@@ -141,17 +128,6 @@ grafana-down:
 
 grafana-logs:
 	docker logs -f --tail 50 nativ-grafana
-
-# Mission Control — one static front-door page (127.0.0.1:8089) linking every view
-# (containers / API / ops / metrics / architecture / secrets / tunnels / app).
-missioncontrol-up:
-	docker compose -f infra/missioncontrol/docker-compose.yml up -d
-
-missioncontrol-down:
-	docker compose -f infra/missioncontrol/docker-compose.yml down
-
-missioncontrol-logs:
-	docker logs -f --tail 50 nativ-missioncontrol
 
 # Render the living architecture map: infra/diagrams/*.d2 -> *.svg.
 # Update the .d2 source whenever the infra changes; re-run this; commit the SVGs.

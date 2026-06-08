@@ -40,10 +40,6 @@ function gtfsSeconds(t: string): number {
 
 const app = new Hono();
 
-// Same optional bridge the upcoming-departures overlay uses. Unset off the
-// SIRI host => /lines/vehicles returns an empty list with realtime:false.
-const SIRI_BRIDGE_URL = process.env.SIRI_BRIDGE_URL;
-
 const pathQuery = z.object({
   trip_id: z.string().min(1),
 });
@@ -208,40 +204,8 @@ app.get("/vehicles", async (c) => {
         })),
       });
     }
-    if (SIRI_BRIDGE_URL) {
-      // Transitional: external bridge proxy.
-      const res = await fetch(
-        `${SIRI_BRIDGE_URL}/vehicles?line_ref=${encodeURIComponent(route_id)}`,
-        { signal: AbortSignal.timeout(5000) },
-      );
-      if (res.ok) {
-        const body = (await res.json()) as {
-          vehicles?: Array<{
-            vehicle_ref: string;
-            lat: number;
-            lon: number;
-            bearing?: number;
-            origin_departure?: string;
-          }>;
-          age_seconds?: number | null;
-        };
-        const vehicles = (body.vehicles ?? []).map((v) => ({
-          vehicle_ref: v.vehicle_ref,
-          lat: v.lat,
-          lon: v.lon,
-          bearing: v.bearing ?? null,
-          origin_departure: v.origin_departure ?? null,
-        }));
-        return c.json({
-          realtime: vehicles.length > 0,
-          route_id,
-          age_seconds: body.age_seconds ?? null,
-          vehicles,
-        });
-      }
-    }
   } catch {
-    // SIRI/bridge unreachable or slow: degrade to empty, never fail the screen.
+    // SIRI unreachable or slow: degrade to empty, never fail the screen.
   }
   return c.json({ realtime: false, route_id, vehicles: [] });
 });
