@@ -20,6 +20,7 @@ services:
       POSTGRES_DB: nativ
       POSTGRES_USER: nativ
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: Asia/Jerusalem
     command:
       - postgres
       - "-c"
@@ -47,6 +48,8 @@ services:
     hostname: otp2
     restart: unless-stopped
     working_dir: /var/opentripplanner
+    environment:
+      TZ: Asia/Jerusalem
     # Serve a pre-built graph (the migration seeds graph.obj + otp.jar into the volume).
     command: >
       java -Xmx${OTP2_SERVE_XMX:-8g} -XX:+UseG1GC
@@ -77,7 +80,8 @@ services:
       SIRI_STALE_MS: ${SIRI_STALE_MS:-120000}
       SIRI_DEBUG: ${SIRI_DEBUG:-}
       PUBLIC_ROUTE_ALLOWLIST: ${PUBLIC_ROUTE_ALLOWLIST:-/health,/stops,/plan,/lines}
-      PUBLIC_API_URL: ${PUBLIC_API_URL:-https://nativ.azene.co}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-https://api.nativ-app.com}
+      TZ: Asia/Jerusalem
     depends_on:
       - postgres
       - otp2
