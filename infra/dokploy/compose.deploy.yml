@@ -1,0 +1,82 @@
+# Buildless deploy variant for the Dokploy CUTOVER — references the images already
+# built on the VPS (nativ/postgres:current, nativ/api:current) so Dokploy deploys
+# with NO rebuild and NO git/registry dependency. The build-based compose.yml is the
+# eventual git-deploy source; this one gets the stack live fast during the window.
+# Named volumes are seeded from the old bind-mounts after the first (empty) deploy.
+# The API is routed by Traefik (set the domain on the `api` service in Dokploy).
+name: nativ
+
+services:
+  postgres:
+    image: nativ/postgres:current
+    container_name: nativ-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nativ
+      POSTGRES_USER: nativ
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    command:
+      - postgres
+      - "-c"
+      - "shared_buffers=${PG_SHARED_BUFFERS:-4GB}"
+      - "-c"
+      - "effective_cache_size=${PG_EFFECTIVE_CACHE:-12GB}"
+      - "-c"
+      - "work_mem=${PG_WORK_MEM:-64MB}"
+      - "-c"
+      - "maintenance_work_mem=${PG_MAINT_WORK_MEM:-512MB}"
+      - "-c"
+      - "random_page_cost=1.1"
+      - "-c"
+      - "effective_io_concurrency=200"
+      - "-c"
+      - "max_parallel_workers_per_gather=4"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    shm_size: 2gb
+    networks: [nativ]
+
+  otp2:
+    image: eclipse-temurin:21-jre
+    container_name: nativ-otp2
+    hostname: otp2
+    restart: unless-stopped
+    working_dir: /var/opentripplanner
+    command: >
+      java -Xmx${OTP2_SERVE_XMX:-8g} -XX:+UseG1GC
+      -jar /var/opentripplanner/otp.jar --load /var/opentripplanner
+    volumes:
+      - otp2-data:/var/opentripplanner
+    networks: [nativ]
+
+  api:
+    image: nativ/api:current
+    container_name: nativ-api
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: nativ
+      PGUSER: nativ
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      OTP2_URL: ${OTP2_URL:-http://otp2:8080}
+      MOT_SIRI_BASE_URL: ${MOT_SIRI_BASE_URL:-}
+      MOT_SIRI_KEY: ${MOT_SIRI_KEY:-}
+      SIRI_POLL_INTERVAL_MS: ${SIRI_POLL_INTERVAL_MS:-15000}
+      ARCHIVE_POSITIONS: ${ARCHIVE_POSITIONS:-true}
+      SIRI_STALE_MS: ${SIRI_STALE_MS:-120000}
+      SIRI_DEBUG: ${SIRI_DEBUG:-}
+      PUBLIC_ROUTE_ALLOWLIST: ${PUBLIC_ROUTE_ALLOWLIST:-/health,/stops,/plan,/lines}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-https://nativ.azene.co}
+    depends_on:
+      - postgres
+      - otp2
+    networks: [nativ]
+
+volumes:
+  pgdata:
+  otp2-data:
+
+networks:
+  nativ:
