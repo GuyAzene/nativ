@@ -62,13 +62,16 @@ case "$op" in
     log "stack health"
     # Under Dokploy the API has no host port (Traefik routes it), and host :3000 is
     # the Dokploy panel. So probe THROUGH Traefik with the public Host header.
+    # TRAEFIK_HOST: "localhost" when run on the host (cron), "dokploy-traefik" when
+    # run from the ops container (which joins dokploy-network).
     H="Host: ${PUBLIC_API_HOST:-nativ.azene.co}"
-    curl -fsS -H "$H" http://localhost:80/health >/dev/null || { log "api /health FAILED"; exit 1; }
+    TR="${TRAEFIK_HOST:-localhost}"
+    curl -fsS -H "$H" "http://$TR:80/health" >/dev/null || { log "api /health FAILED"; exit 1; }
     log "api: ok"
     # A real /plan exercises the whole chain (API -> OTP -> Postgres), so a 200
     # here is the OTP + DB liveness signal too.
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "$H" \
-      -X POST http://localhost:80/plan -H 'content-type: application/json' \
+      -X POST "http://$TR:80/plan" -H 'content-type: application/json' \
       -d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":31.78,"lon":35.21}}')
     log "plan (exercises OTP+DB): http $code"; [ "$code" = "200" ] || { log "plan FAILED"; exit 1; }
     log "ALL HEALTHY"
