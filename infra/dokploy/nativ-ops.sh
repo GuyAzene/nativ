@@ -22,9 +22,8 @@ case "$op" in
     exec env SKIP_OTP_REBUILD=1 make db-refresh
     ;;
   rebuild-otp)
-    log "OTP2 graph rebuild + warmup"
-    make otp2-refresh
-    exec bash infra/api/warmup.sh
+    log "OTP2 graph rebuild (Dokploy: build fresh graph -> sync into the volume -> restart serve)"
+    exec sh "$REPO/infra/dokploy/rebuild-otp.sh"
     ;;
   api-deploy)
     log "API rebuild + restart + warmup"
@@ -58,12 +57,15 @@ case "$op" in
     ;;
   health)
     log "stack health"
-    curl -fsS http://localhost:3000/health >/dev/null || { log "api /health FAILED"; exit 1; }
+    # Under Dokploy the API has no host port (Traefik routes it), and host :3000 is
+    # the Dokploy panel. So probe THROUGH Traefik with the public Host header.
+    H="Host: ${PUBLIC_API_HOST:-nativ.azene.co}"
+    curl -fsS -H "$H" http://localhost:80/health >/dev/null || { log "api /health FAILED"; exit 1; }
     log "api: ok"
     # A real /plan exercises the whole chain (API -> OTP -> Postgres), so a 200
-    # here is the OTP + DB liveness signal too — no separate (host-404-ing) probe.
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-      -X POST http://localhost:3000/plan -H 'content-type: application/json' \
+    # here is the OTP + DB liveness signal too.
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "$H" \
+      -X POST http://localhost:80/plan -H 'content-type: application/json' \
       -d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":31.78,"lon":35.21}}')
     log "plan (exercises OTP+DB): http $code"; [ "$code" = "200" ] || { log "plan FAILED"; exit 1; }
     log "ALL HEALTHY"
