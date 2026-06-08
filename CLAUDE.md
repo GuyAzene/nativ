@@ -21,7 +21,7 @@ project, still in early infrastructure phase.
 > on it.
 
 **Phase 1 — DONE.** Postgres + PostGIS database with the full GTFS feed (~12M
-stop_times rows). Nightly cron refreshes the data and rebuilds the OTP2 graph.
+stop_times rows). A nightly refresh (Kestra-orchestrated) reloads the data + rebuilds the OTP2 graph.
 Cross-platform (macOS + Linux).
 
 **Phase 2 — DONE (OTP2).** OpenTripPlanner 2 is the routing engine, and the only
@@ -53,8 +53,10 @@ nativ/  (this repo)
 ├── infra/
 │   ├── postgres/            → ✅ database + GTFS load/refresh (rebuilds OTP2 graph)
 │   ├── otp2/                → ✅ OpenTripPlanner 2 — THE router
-│   ├── siri/                → vendored MoT TLS cert + reference scripts (bridge retired)
-│   └── api/                 → ✅ API deploy config
+│   ├── api/                 → ✅ API deploy config · cloudflared/ → public tunnel
+│   ├── kestra/             → ✅ ops orchestration (thin; SSH to host) · grafana/ → dashboards
+│   ├── diagrams/           → ✅ D2 architecture map (make diagrams)
+│   └── secrets-run.sh      → Infisical injector (see docs/SECRETS.md)
 └── docs/
 ```
 
@@ -96,24 +98,21 @@ files directly on the deploy host.
 - **Bind mounts, not named volumes.** Postgres data lives at `infra/postgres/pgdata/`
   on disk, owned by container uid 999. Gitignored.
 
-- **`.env` per machine, never committed.** `.env.example` is the template that IS
-  committed. `.env` files hold per-machine config (`PGHOST`/`PGPORT`/`PGDATABASE`/
-  `PGUSER`, `API_HOST_BIND`) and, by default, the DB password.
-
-- **Secrets: `.env` by default, optional secret manager.** Out of the box the
-  one project secret (the DB password) lives in the per-machine `.env`. The stack
-  is secret-manager-agnostic: `infra/secrets-run.sh` is a no-op pass-through
-  unless a secret manager is configured, and the Makefile's `up`/`restart`/
-  `api-deploy` route through it. `db.ts` reads `POSTGRES_PASSWORD` (falling back
-  to `PGPASSWORD`). This repo's reference setup uses **Infisical** as an optional
-  manager: install the `infisical` CLI and create `infra/.infisical-auth.env`
-  (gitignored; machine-identity `INFISICAL_CLIENT_ID`/`SECRET`/`PROJECT_ID`, plus
-  `INFISICAL_ENV`), and `secrets-run.sh` injects from the Infisical project
-  instead of `.env`. When using Infisical, each env must hold that machine's
-  actual DB password (a mismatch shows as
-  `password authentication failed for user "nativ"`). The SIRI realtime creds
-  (`MOT_SIRI_BASE_URL`/`MOT_SIRI_KEY`) are handled the same optional way.
-  Never read a `.infisical-auth.env` or `*.env.bak` — they hold real credentials.
+- **Secrets in Infisical, config in `.env`.** The split (full doc: `docs/SECRETS.md`):
+  **secrets** (passwords/tokens/keys) live in **Infisical** for production and are
+  injected at launch by `infra/secrets-run.sh`; the per-service `.env` is the
+  **local-dev fallback**. **Config** (non-secret per-machine settings — `PGHOST`/
+  `PGPORT`/`PGDATABASE`/`PGUSER`, `API_HOST_BIND`, `OTP2_URL`, ports, heap, …) always
+  lives in `.env`. `secrets-run.sh` is a no-op pass-through when Infisical isn't
+  configured (then everything reads `.env`); when it is, the injected shell env
+  **overrides** `.env`, so `.env` only fills any secret not yet migrated — no
+  breakage mid-migration. Every secret-bearing make target is wrapped in
+  `$(SECRETS)`: `up`/`restart`/`api-deploy`/`cloudflared-up`/`kestra-up`/`grafana-up`.
+  Infisical auth lives in `infra/.infisical-auth.env` (gitignored; template
+  `.infisical-auth.env.example`; machine-identity `INFISICAL_CLIENT_ID`/`SECRET`/
+  `PROJECT_ID` + `INFISICAL_ENV`). The `.env.example` files are split into
+  `# Secrets` / `# Config` blocks. **Never** read a real `.env`, `.infisical-auth.env`,
+  or `*.env.bak` — they hold live credentials.
 
 - **Project-level compose name.** `docker-compose.yml` declares `name: nativ-postgres`
   explicitly so the project name doesn't depend on what folder docker compose is
@@ -155,7 +154,7 @@ Israeli rail is scheduled, predictable, and the platform displays the next
 departure, so platform dwell isn't anxious; pre-trip wait is. HSL's production
 analogue is `walkBoardCost = 540s` flat; the 1.0 / 0.7 split encodes the same
 spirit. The full survey (Skånetrafiken 0.175 → Entur 1.0) and citation are
-in the comment block above `SCORE_WEIGHTS` in `lib/api.ts`.
+in the comment block above `SCORE_WEIGHTS` in `apps/api/src/routes/plan-otp.ts`.
 
 ## Verification protocol for routing-quality changes
 
@@ -281,17 +280,15 @@ Files NOT imported yet: `fare_attributes.txt`, `fare_rules.txt`,
 
 ## Refresh pipeline
 
-`infra/postgres/refresh.sh` runs on deploy-host nightly via cron (23:30 Israel
-time). It loads the fresh GTFS feed, applies all the SQL sidecars (shapes,
-headway, corridor_bundles, dest_lines, line_reliability, seg_runtime, veh_obs,
-TLV merge), and then CHAINS the **OTP2 graph rebuild** (`infra/otp2/refresh.sh`)
-against the same feed, so routing never serves a stale graph. Manual runs
-anywhere. Postgres ~90s laptop / ~3min small ARM; OTP2 rebuild a few minutes.
-
-Crontab on deploy-host:
-```
-30 23 * * * /path/to/nativ/infra/postgres/refresh.sh >> /path/to/nativ/infra/postgres/refresh-cron.log 2>&1
-```
+`infra/postgres/refresh.sh` runs nightly (23:30 Israel time), **orchestrated by
+Kestra** (flow `nativ.nightly-full-refresh`: backup → refresh → validation gate →
+OTP rebuild → health). The OS cron that used to run it is retired. The script loads
+the fresh GTFS feed, applies all the SQL sidecars (shapes, headway, corridor_bundles,
+dest_lines, line_reliability, seg_runtime, veh_obs, TLV merge), and then CHAINS the
+**OTP2 graph rebuild** (`infra/otp2/refresh.sh`) against the same feed, so routing
+never serves a stale graph (with `SKIP_OTP_REBUILD=1` the chain stops so Kestra can
+validate first). Manual runs anywhere. Postgres ~90s laptop / ~3min small ARM; OTP2
+rebuild a few minutes.
 
 Why chained, not two crons: a gap between a feed import and the engine rebuild is
 a silent-degradation window (the engine emits trip_ids the fresh `trips` table
@@ -360,10 +357,10 @@ The MoT TLS chain is incomplete; the API vendors the intermediate at
   options object. `db.ts` reads the password from `POSTGRES_PASSWORD` (the
   Infisical secret name) and falls back to `PGPASSWORD`.
 - Don't put real secrets in `.env` files or commit them. Infisical is the source
-  of truth (see "Infisical is the source of truth for secrets" above). To run a
+  the secrets source (see the secrets model above + docs/SECRETS.md). To run a
   service that needs a secret, wrap the command in `infra/secrets-run.sh`
   (the Makefile already does for postgres + api). Never `cat`/`read` an
-  `infra/siri/.infisical-auth.env` or `*.env.bak` — they hold real credentials.
+  `infra/.infisical-auth.env` or `*.env.bak` — they hold real credentials.
 - Don't put new services on host port 3000 on deploy-host. It's reserved for
   `nativ-api`. (Open WebUI lost a fight here.)
 - Don't re-investigate OTP2's `filterItinerariesWithSameFirstOrLastTrip`

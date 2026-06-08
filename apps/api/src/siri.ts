@@ -11,7 +11,7 @@
 //     line-detail map.
 //
 // The MoT endpoint is IP-locked and key-gated, so this only produces data on
-// the allowlisted host (guy-cloud) where MOT_SIRI_BASE_URL / MOT_SIRI_KEY are
+// the allowlisted SIRI host where MOT_SIRI_BASE_URL / MOT_SIRI_KEY are
 // present in the environment. Anywhere else siriEnabled() is false and callers
 // degrade to schedule-only. The feed's documented quirks (ghost trips,
 // live-vs-scheduled, the LineRef==route_id join, origin-departure trip

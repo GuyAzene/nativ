@@ -149,7 +149,7 @@ server's output:
 
 ## Scoring weights and framing
 
-`apps/mobile/lib/api.ts` exports `scoreItinerary` (generalized cost in
+`apps/api/src/routes/plan-otp.ts` exports `scoreItinerary` (generalized cost in
 seconds-equivalent, lower is better). Weights are calibrated to production
 OTP2 deployments rather than the academic Wardman defaults.
 
@@ -343,7 +343,7 @@ for `GET /stops/:id/upcoming`, and a warm full-system vehicle snapshot for
 `GET /lines/vehicles`, with position-based ETAs. An earlier SIRI→GTFS-RT bridge
 design (it would have fed a routing engine's `rt:` layer) was prototyped and
 then retired; only the vendored MoT TLS intermediate cert survives in
-`infra/siri/`. See the "Realtime (SIRI, direct from the API)" section of
+`apps/api/certs/`. See the "Realtime (SIRI, direct from the API)" section of
 `CLAUDE.md` for the operational detail.
 
 The `realtime` field is still on every relevant response: it reads `false`

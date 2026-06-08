@@ -3,7 +3,7 @@
 Run-history UI + scheduler for the nightly refresh, backups, deploys, and health
 checks. Turns the `make` targets into named, observable, gated workflows.
 
-> Status: **scaffold, not yet deployed.** Validate flow YAML on first deploy
+> Status: **deployed.** Validate flow YAML on first deploy
 > (Kestra plugin syntax is version-sensitive). Nothing here touches the running
 > stack until you `make kestra-up`.
 
@@ -20,15 +20,15 @@ checks. Turns the `make` targets into named, observable, gated workflows.
   trigger the whitelisted ops, never an arbitrary host command. Kestra orchestrates
   + records; the host executes.
 - **Security:** the socket = root-level control of the box, so the UI binds to
-  `127.0.0.1` only (reach over Tailscale or `ssh -L 8088:localhost:8088 guy-cloud`)
+  `127.0.0.1` only (reach over Tailscale or `ssh -L 8088:localhost:8088 $DEPLOY_HOST`)
   AND has basic-auth. Don't expose it publicly without an auth proxy.
 - JVM capped at `-Xmx1g` so it never competes with OTP.
 
-## Deploy (on guy-cloud)
+## Deploy (set `DEPLOY_HOST` to your SSH host/alias)
 ```bash
 cp infra/kestra/.env.example infra/kestra/.env   # fill in passwords + repo path
-make kestra-up                                    # builds the custom image, starts both
-ssh -L 8088:localhost:8088 guy-cloud              # tunnel, then open http://localhost:8088
+make kestra-up                                    # starts Kestra + its metadata DB
+ssh -L 8088:localhost:8088 $DEPLOY_HOST              # tunnel, then open http://localhost:8088
 ```
 
 ## Load the flows
@@ -36,7 +36,7 @@ Flow YAML lives in `infra/kestra/flows/` (repo = source of truth). Until Git Syn
 is wired, import them once via the UI: **Flows → Create →** paste each file, or per
 namespace with the CLI in the container:
 ```bash
-docker exec nativ-kestra kestra flow namespace update nativ        /home/guy/nativ/infra/kestra/flows
+docker exec nativ-kestra kestra flow namespace update nativ        $NATIV_REPO_PATH/infra/kestra/flows
 ```
 (Re-run after editing a flow file. A `make kestra-sync` target will be added once
 verified on the live instance.)
@@ -60,10 +60,10 @@ cron chained them atomically; here the gate sits in between). `refresh.sh` gaine
 `SKIP_OTP_REBUILD=1` env hook for exactly this.
 
 ## Cut over from cron
-Once `nightly-full-refresh` is green end-to-end on the live box, comment out the OS
+The OS cron is retired (Kestra owns the 23:30 nightly). On a fresh host, comment out any OS
 cron line so it doesn't double-run:
 ```
-# 30 23 * * * /home/guy/nativ/infra/postgres/refresh.sh >> .../refresh-cron.log 2>&1
+# 30 23 * * * $NATIV_REPO_PATH/infra/postgres/refresh.sh >> .../refresh-cron.log 2>&1
 ```
 
 ## Next phases

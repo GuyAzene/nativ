@@ -34,17 +34,19 @@ Nativ turns Israel's open transit data into trip planning and live arrivals:
 nativ/
 ├── apps/
 │   ├── api/        TypeScript API (Bun + Hono + Zod) over Postgres + OTP2 + SIRI
-│   ├── ios/        native SwiftUI iOS app (NativCore logic pkg + SwiftUI app)
-│   ├── mobile/     ARCHIVED Expo/React-Native client (superseded by apps/ios)
-│   └── convex/     user data (managed, separate from transit data)
+│   └── ios/        native SwiftUI iOS app (NativCore logic pkg + SwiftUI app)
 ├── infra/
 │   ├── postgres/   PostGIS database + GTFS load/refresh pipeline
 │   ├── otp2/       OpenTripPlanner 2 routing engine (the router)
-│   ├── api/        API container deploy config
+│   ├── api/        API container deploy config    ·  cloudflared/  public tunnel
+│   ├── kestra/     ops orchestration (nightly refresh)  ·  grafana/  dashboards
 │   ├── gtfs-enrich/ parent-station / transfer synthesis
-│   └── siri/       MoT SIRI vendored TLS cert + reference scripts
-└── docs/           architecture notes, history, runbook
+│   ├── diagrams/   D2 architecture map (make diagrams)
+│   └── secrets-run.sh   Infisical injector (see docs/SECRETS.md)
+└── docs/           architecture · runbook · secrets · system map
 ```
+
+(User auth + data via **Convex** is planned, not yet implemented.)
 
 The backend services (`postgres`, `otp2`, `api`) run as Docker containers on a
 shared network and talk by service name. Everything runs on a single machine; a
@@ -55,8 +57,8 @@ separate deploy host is optional.
 **Realtime is direct.** The API queries MoT SIRI itself (no separate bridge
 service): a single background poller keeps a live-vehicle snapshot warm for
 instant line views and archives it for the historic ETA model, and per-stop
-departure boards are fetched on demand. (An earlier SIRI→GTFS-RT bridge has been
-retired; only its vendored TLS cert lives on in `infra/siri/`.)
+departure boards are fetched on demand. (An earlier standalone SIRI→GTFS-RT bridge
+was retired; the API vendors the MoT TLS intermediate cert in `apps/api/certs/`.)
 
 ### Tech stack
 
@@ -152,18 +154,21 @@ and is CLI-verifiable with `swift run NativCoreCheck`; the SwiftUI app is built
 with Xcode (`xcodegen generate` from `apps/ios/`, then build the `Nativ` scheme).
 It consumes the same API JSON described above.
 
-`apps/mobile/` is the previous Expo/React-Native client. It is **archived and no
-longer developed** — kept only as a reference while the native app reaches parity.
+(The earlier Expo/React-Native client `apps/mobile/` was removed once the native
+SwiftUI app superseded it.)
 
 ## Configuration & secrets
 
-Per-machine config and the one base secret (the DB password) live in gitignored
-`.env` files; copy each `.env.example` and fill it in.
+Full detail in [`docs/SECRETS.md`](docs/SECRETS.md). In short:
 
-If you'd rather not keep secrets in `.env`, the stack is
-**secret-manager-agnostic**: `infra/secrets-run.sh` is a no-op pass-through by
-default, and the Makefile routes container startup through it. The reference
-setup wires it to **Infisical** (optional).
+- **Secrets** (passwords, tokens, keys) live in **Infisical** for production and
+  are injected at launch by `infra/secrets-run.sh`. For local dev, just put them
+  in each gitignored `.env` — it's the fallback.
+- **Config** (non-secret per-machine settings) always lives in the per-service
+  `.env`. Each `.env.example` is split into `# Secrets` and `# Config` blocks.
+
+`secrets-run.sh` is a no-op pass-through when Infisical isn't configured, so the
+stack runs from `.env` alone out of the box.
 
 ## Realtime
 
@@ -182,16 +187,17 @@ manager):
 Where the creds are absent (e.g. local dev, or a non-allowlisted host), realtime
 simply stays off and endpoints return the static schedule. The MoT endpoint
 serves an incomplete TLS chain; the API vendors the intermediate cert
-(`apps/api/certs/`, mirrored from `infra/siri/certs/`).
+(`apps/api/certs/`).
 
 ## Deploying to a separate host (optional)
 
 The same stack runs on a remote host (e.g. an ARM64 cloud VM): push to GitHub,
 `git pull` on the host, and run the same `make` targets. Set
 `API_HOST_BIND=0.0.0.0` in `infra/api/.env` to reach the API over a private
-network. A nightly cron runs `infra/postgres/refresh.sh` to keep the data fresh
-(the MoT feed has a ~10-day validity window); the refresh rebuilds the OTP2
-graph against the new feed.
+network. A nightly refresh (`infra/postgres/refresh.sh`, orchestrated by Kestra —
+`make kestra-up`) keeps the data fresh (the MoT feed has a ~10-day validity
+window) and rebuilds the OTP2 graph against the new feed. For the full ops +
+secrets story see `docs/RUNBOOK.md` and `docs/SECRETS.md`.
 
 ## Project status
 

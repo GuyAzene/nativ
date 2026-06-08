@@ -3,17 +3,17 @@
 Reads the **app Postgres** through a **read-only** role (`grafana_ro`). UI on
 `127.0.0.1:3001` (3000 is reserved for `nativ-api`); reach over Tailscale / SSH.
 
-> Status: **scaffold, not yet deployed.** `make grafana-up` starts it; the
+> Status: **deployed.** `make grafana-up` starts it; the
 > datasource is file-provisioned so it connects on first boot.
 
-## Deploy (on guy-cloud)
+## Deploy (set `DEPLOY_HOST` to your SSH host/alias)
 ```bash
 cp infra/grafana/.env.example infra/grafana/.env          # fill passwords
 docker exec -i nativ-pg psql -U nativ -d nativ < infra/grafana/sql/grafana_ro.sql
 docker exec -i nativ-pg psql -U nativ -d nativ \
   -c "ALTER ROLE grafana_ro PASSWORD '<NATIV_PG_RO_PASSWORD from .env>';"
 make grafana-up
-ssh -L 3001:localhost:3001 guy-cloud                       # then open http://localhost:3001
+ssh -L 3001:localhost:3001 $DEPLOY_HOST                       # then open http://localhost:3001
 ```
 
 ## Build dashboards

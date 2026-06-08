@@ -5,10 +5,10 @@
 # history must not live in the database it might wipe). No Kafka / Elasticsearch.
 #
 # Access: UI is bound to 127.0.0.1 only (reach it over Tailscale or an SSH tunnel:
-#   ssh -L 8088:localhost:8088 guy-cloud  ). Basic-auth is on as a second gate
+#   ssh -L 8088:localhost:8088 $DEPLOY_HOST  ). Basic-auth is on as a second gate
 # because this container has the Docker socket = root-equivalent control of the box.
 #
-# Bring up:  make kestra-up   (builds the custom image, see Dockerfile)
+# Bring up:  make kestra-up   (stock image; flows SSH to the host — see README.md)
 name: nativ-kestra
 
 services:

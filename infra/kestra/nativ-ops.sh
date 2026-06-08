@@ -10,7 +10,9 @@
 # Run by hand for parity:  infra/kestra/nativ-ops.sh   (reads $1 if no SSH var)
 set -eu
 
-REPO="${NATIV_REPO_PATH:-/home/guy/nativ}"
+# Repo root: NATIV_REPO_PATH if set, else derived from this script's own location
+# (infra/kestra/nativ-ops.sh -> ../.. = repo root), so it's not tied to any path.
+REPO="${NATIV_REPO_PATH:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)}"
 cd "$REPO"
 op="${SSH_ORIGINAL_COMMAND:-${1:-}}"
 log() { echo "[nativ-ops $(date '+%H:%M:%S')] $*"; }

@@ -231,12 +231,12 @@ direct)" section of `CLAUDE.md`.
 
 ## Tuning + verification
 - **Score weights** for the OTP path live inline in `plan-otp.ts` (the table
-  above). The mobile-side display weights are in `apps/mobile/lib/api.ts`
+  above). The display weights are in `apps/api/src/routes/plan-otp.ts`
   (`SCORE_WEIGHTS`, the Wardman-calibrated block).
 - **OTP engine knobs** are in `infra/otp2/config/router-config.json`; change
   there and rebuild the graph (`setup.sh`), never edit the running container's
   generated config.
 - **Verification protocol** (mandatory for any SQL/scoring/filter change):
   deploy locally, run the 3 reference ODs + any failing ODs at a fixed time,
-  post the visible cards + p50 timing in chat, get approval before guy-cloud.
+  post the visible cards + p50 timing in chat, get approval before deploying to the production host.
   Details in `docs/RUNBOOK.md`. Budget p50 < 5 s, p95 < 8 s.

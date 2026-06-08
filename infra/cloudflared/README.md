@@ -7,7 +7,7 @@ and rate-limiting, then forwards requests through the tunnel to the API over
 the internal `nativ-network` (`http://nativ-api:3000`).
 
 The OCI security list stays locked to Tailscale only (`UDP 41641`). Tailscale
-dev access (`http://guy-cloud:3000`) is unaffected and unchanged.
+dev access (`http://$DEPLOY_HOST:3000`) is unaffected and unchanged.
 
 ```
 public internet → Cloudflare edge (TLS, WAF, rate-limit)

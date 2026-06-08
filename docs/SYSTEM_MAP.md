@@ -53,9 +53,9 @@ address search via Apple MapKit.
 | `nativ-kestra` (+ `nativ-kestra-pg`) | custom (`infra/kestra/Dockerfile`) + `postgres:16-alpine` | `infra/kestra/docker-compose.yml` | `127.0.0.1:8088` | Ops orchestration + run history (nightly refresh, backups, health). Its own metadata DB. | Optional (ops) |
 | `nativ-grafana` | `grafana/grafana:latest` | `infra/grafana/docker-compose.yml` | `127.0.0.1:3001` | Dashboards over the app DB via read-only `grafana_ro`. | Optional (ops) |
 
-> **Retired:** `nativ-siri-bridge` (`infra/siri/`). The SIRI→GTFS-RT bridge is gone — the
-> API queries MoT SIRI directly (`apps/api/src/siri.ts`). The compose file remains only as
-> reference; do not build on it.
+> **Retired:** the `nativ-siri-bridge` (the old `infra/siri/` dir) was **removed**. The API
+> queries MoT SIRI directly (`apps/api/src/siri.ts`); the MoT TLS intermediate cert it needs
+> is vendored in `apps/api/certs/`.
 
 **Service-to-service (by DNS name on `nativ-network`):**
 - api → postgres `postgres:5432` (env `PGHOST/PGPORT/PGDATABASE/PGUSER` + `POSTGRES_PASSWORD`)

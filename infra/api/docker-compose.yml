@@ -42,9 +42,6 @@ services:
       # training data for the historic per-segment travel-time model that
       # sharpens position-based ETAs. Best-effort; "true" to enable (prod).
       ARCHIVE_POSITIONS: ${ARCHIVE_POSITIONS:-true}
-      # Legacy SIRI->GTFS-RT bridge proxy (the bridge is retired). Only used as
-      # a fallback if the direct MOT_SIRI_* creds are NOT set. Leave unset.
-      SIRI_BRIDGE_URL: ${SIRI_BRIDGE_URL:-}
       # Staleness ceiling (ms) for a SIRI position fix to still back a live "Now";
       # a vehicle frozen longer than this degrades to its schedule. Default 120000.
       SIRI_STALE_MS: ${SIRI_STALE_MS:-120000}
