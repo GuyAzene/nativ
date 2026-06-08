@@ -13,6 +13,10 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The local graph build serves via the repo-root compose (so compose.override.yml's otp2
+# bind-mounts — ./infra/otp2/data + the jar — and the loopback port apply). The Dokploy
+# path never reaches here (OTP_PREP_ONLY exits earlier; rebuild-otp.sh builds in-volume).
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 DATA="${SCRIPT_DIR}/data"
 OTP_VERSION="2.6.0"
 JAR="${SCRIPT_DIR}/otp-${OTP_VERSION}-shaded.jar"
@@ -121,7 +125,7 @@ fi
 #    box, with the build heap overlapping the serve heap. Guard against a repeat:
 #    skip the build (non-fatal) when RAM+swap can't hold it.
 restart_engines() {
-  ( cd "$SCRIPT_DIR" && docker compose up -d ) >/dev/null 2>&1 || true
+  ( cd "$REPO_ROOT" && docker compose up -d otp2 ) >/dev/null 2>&1 || true
 }
 
 # Memory precheck (Linux). Need ~build heap + 2g overhead. If RAM+swap is below
@@ -138,19 +142,19 @@ if [ -r /proc/meminfo ]; then
 fi
 
 log "stopping OTP2 serve for the OTP2 graph build"
-( cd "$SCRIPT_DIR" && docker compose stop ) >/dev/null 2>&1 || true
+( cd "$REPO_ROOT" && docker compose stop otp2 ) >/dev/null 2>&1 || true
 trap restart_engines EXIT
 log "building OTP2 graph (heap ${OTP2_BUILD_XMX:-12g})"
-( cd "$SCRIPT_DIR" && docker compose run --rm \
+( cd "$REPO_ROOT" && docker compose run --rm \
     -e JAVA_TOOL_OPTIONS="-Xmx${OTP2_BUILD_XMX:-12g} -XX:+UseG1GC" \
-    otp2 java -jar /opt/otp/otp.jar --build --save /var/opentripplanner )
+    otp2 java -jar /var/opentripplanner/otp.jar --build --save /var/opentripplanner )
 trap - EXIT
 restart_engines
 log "OTP2 restarted"
 
 # 6. serve
 log "starting OTP2 server"
-( cd "$SCRIPT_DIR" && docker compose up -d )
+( cd "$REPO_ROOT" && docker compose up -d otp2 )
 
 # 7. health check (GraphQL plan, in-window weekday)
 log "health check..."

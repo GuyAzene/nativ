@@ -39,7 +39,7 @@ nativ/
 │   ├── postgres/   PostGIS database + GTFS load/refresh pipeline
 │   ├── otp2/       OpenTripPlanner 2 routing engine (the router)
 │   ├── api/        API container deploy config    ·  cloudflared/  public tunnel
-│   ├── kestra/     ops orchestration (nightly refresh)  ·  grafana/  dashboards
+│   ├── dokploy/    Dokploy data-app compose + ops scripts (nightly refresh, deploy)
 │   ├── gtfs-enrich/ parent-station / transfer synthesis
 │   ├── diagrams/   D2 architecture map (make diagrams)
 │   └── secrets-run.sh   Infisical injector (see docs/SECRETS.md)

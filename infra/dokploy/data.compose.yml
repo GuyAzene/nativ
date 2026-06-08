@@ -1,0 +1,14 @@
+# Nativ DATA LAYER — postgres + otp2 as ONE Dokploy Compose app.
+#
+# This is the composePath of the EXISTING Dokploy `nativ` app (re-pointed here from the old
+# all-in-one compose). Same Dokploy project name => the SAME named volumes (…_pgdata,
+# …_otp2-data) are reused — no data move. These services are stateful and rarely change, so
+# the app's autoDeploy is OFF (deploy manually). The API is a SEPARATE Dokploy Compose app
+# (infra/api/compose.yml) that redeploys independently and reaches these by container name
+# (nativ-pg / nativ-otp2) over dokploy-network.
+#
+# Thin aggregator: each service body is defined ONCE in its per-service base (single source
+# of truth). include resolves each base's build context relative to that base's own dir.
+include:
+  - ../postgres/compose.yml
+  - ../otp2/compose.yml

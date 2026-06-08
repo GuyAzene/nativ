@@ -1,4 +1,13 @@
+# Postgres 16 + PostGIS — the GTFS database. SINGLE SOURCE OF TRUTH (env-neutral base).
+# This one file defines the postgres service for BOTH local dev and Dokploy:
+#   - Local dev:  aggregated by the repo-root compose.yml (+ compose.override.yml adds the
+#                 host port). `make up`.
+#   - Dokploy:    aggregated by infra/dokploy/data.compose.yml (the "data layer" app);
+#                 Dokploy bridges it to the api app over dokploy-network.
+# Init (PostGIS extensions) is baked into the image, so a fresh named volume self-initializes
+# — no init bind-mount anywhere. Host ports live in the local override only.
 name: nativ-postgres
+
 services:
   postgres:
     build: .
@@ -13,6 +22,7 @@ services:
       POSTGRES_DB: nativ
       POSTGRES_USER: nativ
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: Asia/Jerusalem
     # Tuned off the 128MB default. stop_times is ~1.2GB; at 128MB shared_buffers the
     # hot table never stays cached, so intercity /plan queries (recover_corridor_bundles,
     # build_bundle_trip) thrashed to cold disk and took 10-25s. On the 24GB reference
@@ -34,16 +44,9 @@ services:
       - "effective_io_concurrency=200"
       - "-c"
       - "max_parallel_workers_per_gather=4"
-    ports:
-      - "127.0.0.1:5432:5432"
     volumes:
-      - ./pgdata:/var/lib/postgresql/data
-      - ./init:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
     shm_size: 2gb
-    networks:
-      - nativ
 
-networks:
-  nativ:
-    external: true
-    name: nativ-network
+volumes:
+  pgdata:

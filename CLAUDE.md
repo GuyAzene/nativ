@@ -53,8 +53,8 @@ nativ/  (this repo)
 ├── infra/
 │   ├── postgres/            → ✅ database + GTFS load/refresh (rebuilds OTP2 graph)
 │   ├── otp2/                → ✅ OpenTripPlanner 2 — THE router
-│   ├── api/                 → ✅ API deploy config · cloudflared/ → public tunnel
-│   ├── kestra/             → ✅ ops orchestration (thin; SSH to host) · grafana/ → dashboards
+│   ├── api/                 → ✅ API service base (infra/api/compose.yml) · cloudflared/ → public tunnel
+│   ├── dokploy/             → ✅ Dokploy data-app compose (data.compose.yml) + ops scripts (nightly, rebuild-otp)
 │   ├── diagrams/           → ✅ D2 architecture map (make diagrams)
 │   └── secrets-run.sh      → Infisical injector (see docs/SECRETS.md)
 └── docs/
@@ -114,7 +114,7 @@ files directly on the deploy host.
   `# Secrets` / `# Config` blocks. **Never** read a real `.env`, `.infisical-auth.env`,
   or `*.env.bak` — they hold live credentials.
 
-- **Project-level compose name.** `docker-compose.yml` declares `name: nativ-postgres`
+- **Project-level compose name.** `infra/postgres/compose.yml` declares `name: nativ-postgres`
   explicitly so the project name doesn't depend on what folder docker compose is
   run from.
 
@@ -181,7 +181,10 @@ caused a 36s p50 blowout once; the protocol is now codified.
 ## Files in `infra/postgres/`
 
 - `Dockerfile` — extends `postgres:16-bookworm` with PostGIS apt packages
-- `docker-compose.yml` — single service, named `nativ-postgres`, container `nativ-pg`
+- `compose.yml` — env-neutral postgres base (single source of truth). Build, named volume
+  `pgdata`, container `nativ-pg`, TZ. Init is baked into the image (no init mount). Local host
+  ports live in the repo-root `compose.override.yml`; Dokploy aggregates this + otp2 into the
+  data-layer app via `infra/dokploy/data.compose.yml`.
 - `init/01-postgis.sql` — runs once on first DB init, creates extensions
 - `schema.sql` — six tables matching the actual MoT feed (NOT the GTFS spec docs,
   which described features the feed doesn't yet deliver)
@@ -256,10 +259,12 @@ unrelated routes share short_name "32" across 11 agencies).
 
 ## Files in `infra/api/`
 
-- `docker-compose.yml` — runs the image built from `apps/api/`, joins the
-  external `nativ-network`, exposes the port via
-  `${API_HOST_BIND:-127.0.0.1}:3000:3000` (Mac stays loopback,
-  deploy-host sets `API_HOST_BIND=0.0.0.0` so a private network clients can reach it)
+- `compose.yml` — env-neutral API base (single source of truth). Builds from `apps/api/`,
+  container `nativ-api`, reaches the data layer by container name (`PGHOST=nativ-pg`,
+  `OTP2_URL=http://nativ-otp2:8080`). NO host port in the base — the repo-root
+  `compose.override.yml` adds `${API_HOST_BIND:-127.0.0.1}:3000:3000` for local dev. This file
+  IS the composePath of the dedicated **`nativ-api`** Dokploy app — its own independent,
+  CI-auto-deployed unit (separate from the data layer).
 - `.env` — gitignored, per-machine. Holds `API_HOST_BIND` and the discrete
   `PG*` vars passed into the container
 - `.gitignore` — excludes `.env`

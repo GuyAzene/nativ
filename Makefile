@@ -46,20 +46,18 @@ logs:
 	docker logs -f --tail 50 nativ-api & \
 	wait
 
+# Local dev runs the whole stack as ONE Compose project: the repo-root compose.yml
+# aggregates the per-service bases (single source of truth) and compose.override.yml adds
+# the host ports + the otp2 graph/jar bind-mounts. Production (Dokploy) consumes the same
+# bases as two apps (data layer + API). See docs/DOKPLOY.md.
 up:
-	$(SECRETS) docker compose -f infra/postgres/docker-compose.yml up -d
-	cd infra/otp2 && docker compose up -d
-	$(SECRETS) docker compose -f infra/api/docker-compose.yml up -d
+	$(SECRETS) docker compose up -d
 
 down:
-	cd infra/api && docker compose down
-	cd infra/otp2 && docker compose down
-	cd infra/postgres && docker compose down
+	docker compose down
 
 restart:
-	$(SECRETS) docker compose -f infra/postgres/docker-compose.yml restart
-	cd infra/otp2 && docker compose restart
-	$(SECRETS) docker compose -f infra/api/docker-compose.yml restart
+	$(SECRETS) docker compose restart
 
 db-refresh:
 	./infra/postgres/refresh.sh
@@ -73,10 +71,10 @@ otp2-setup:
 	./infra/otp2/setup.sh
 
 otp2-up:
-	cd infra/otp2 && docker compose up -d
+	docker compose up -d otp2
 
 otp2-down:
-	cd infra/otp2 && docker compose down
+	docker compose stop otp2
 
 otp2-refresh:
 	./infra/otp2/refresh.sh
@@ -84,27 +82,24 @@ otp2-refresh:
 otp2-logs:
 	docker logs -f --tail 50 nativ-otp2
 
+# Local API rebuild+restart (one service in the root project). Production deploys the API
+# via its own Dokploy app (CI: .github/workflows/deploy-api.yml).
 api-deploy:
-	$(SECRETS) docker compose -f infra/api/docker-compose.yml up -d --build
+	$(SECRETS) docker compose up -d --build api
 	@echo "Warming API / OTP graph / PG cache (avoids a cold first-query timeout)..."
 	@bash infra/api/warmup.sh
 
-# Cloudflare Tunnel — publishes the API at https://nativ.azene.co with no
-# open inbound ports (see infra/cloudflared/README.md). Needs TUNNEL_TOKEN
-# in the environment (infra/cloudflared/.env or a secret manager).
+# Cloudflare Tunnel — publishes the API at https://api.nativ-app.com with no open inbound
+# ports (see infra/cloudflared/README.md). In production it's a separate Dokploy Application;
+# this target is for local tunnel testing. Needs TUNNEL_TOKEN in the environment.
 cloudflared-up:
-	$(SECRETS) docker compose -f infra/cloudflared/docker-compose.yml up -d
+	$(SECRETS) docker compose -f infra/cloudflared/compose.yml up -d
 
 cloudflared-down:
-	docker compose -f infra/cloudflared/docker-compose.yml down
+	docker compose -f infra/cloudflared/compose.yml down
 
 cloudflared-logs:
 	docker logs -f --tail 50 nativ-cloudflared
-
-# Kestra — workflow orchestration + run-history UI for the ops routines (nightly
-# refresh, backups, deploys). Standalone + its own metadata Postgres. UI on
-# 127.0.0.1:8088 (reach over Tailscale / `ssh -L 8088:localhost:8088`). THIN: stock
-# image, no docker socket — flows SSH to the host and run nativ-ops.sh.
 
 # Render the living architecture map: infra/diagrams/*.d2 -> *.svg.
 # Update the .d2 source whenever the infra changes; re-run this; commit the SVGs.

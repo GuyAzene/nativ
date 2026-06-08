@@ -1,0 +1,21 @@
+# Local-dev entrypoint — the WHOLE stack as ONE Compose project, so the API reaches
+# nativ-pg / nativ-otp2 by container name on a shared network. `make up` == `docker compose up`.
+#
+# Each service body is defined ONCE in its per-service base (single source of truth); this
+# file only AGGREGATES them via include. compose.override.yml (auto-applied) adds the local
+# host ports + the otp2 graph/jar bind-mounts. Production (Dokploy) consumes the same bases:
+# pg+otp2 via infra/dokploy/data.compose.yml, the API via infra/api/compose.yml.
+name: nativ
+
+include:
+  - infra/postgres/compose.yml
+  - infra/otp2/compose.yml
+  - infra/api/compose.yml
+
+services:
+  # Local-only ordering (in prod the data services are a separate Dokploy app, so the
+  # api base carries no depends_on). The api's PG client also retries on its own.
+  api:
+    depends_on:
+      - postgres
+      - otp2

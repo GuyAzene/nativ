@@ -44,17 +44,21 @@ address search via Apple MapKit.
 
 ## 2. Containers (Docker, all on external network `nativ-network`)
 
-| Container | Image | Compose file | Port (host:container) | Role | Required? |
-|-----------|-------|--------------|----------------------|------|-----------|
-| `nativ-pg` | `postgres:16-bookworm` + PostGIS (custom Dockerfile) | `infra/postgres/docker-compose.yml` | `127.0.0.1:5432:5432` | Database + PostGIS + all derived objects | Yes |
-| `nativ-otp2` | `eclipse-temurin:21-jre` + OTP 2.6 jar | `infra/otp2/docker-compose.yml` | `127.0.0.1:8082:8080` | Routing engine (GraphQL), the only router. `/otp/routers/default/index/graphql` | Yes |
-| `nativ-api` | `oven/bun:1.2-alpine` (built from `apps/api`) | `infra/api/docker-compose.yml` | `${API_HOST_BIND:-127.0.0.1}:3000:3000` | TS API (Bun + Hono + Zod) | Yes |
-| `nativ-cloudflared` | `cloudflare/cloudflared:latest` | (Dokploy app / `infra/cloudflared/`) | outbound tunnel | Publishes API at `https://nativ.azene.co` (`TUNNEL_TOKEN`) | Optional (public ingress) |
+| Container | Image | Service base (single source) | Port (host:container) | Role | Required? |
+|-----------|-------|------------------------------|----------------------|------|-----------|
+| `nativ-pg` | `postgres:16-bookworm` + PostGIS (custom Dockerfile) | `infra/postgres/compose.yml` | `127.0.0.1:5432:5432` | Database + PostGIS + all derived objects | Yes |
+| `nativ-otp2` | `eclipse-temurin:21-jre` + OTP 2.6 jar | `infra/otp2/compose.yml` | `127.0.0.1:8082:8080` | Routing engine (GraphQL), the only router. `/otp/routers/default/index/graphql` | Yes |
+| `nativ-api` | `oven/bun:1.2-alpine` (built from `apps/api`) | `infra/api/compose.yml` | `${API_HOST_BIND:-127.0.0.1}:3000:3000` | TS API (Bun + Hono + Zod) | Yes |
+| `nativ-cloudflared` | `cloudflare/cloudflared:latest` | (Dokploy app / `infra/cloudflared/compose.yml`) | outbound tunnel | Publishes API at `https://api.nativ-app.com` (`TUNNEL_TOKEN`) | Optional (public ingress) |
 
-> **Production runs on Dokploy.** On the VPS these services are a Dokploy **Compose app**
-> (`infra/dokploy/compose.deploy.yml`) + a cloudflared Application, with the nightly as a
-> Dokploy Scheduled Task. The per-service `infra/*/docker-compose.yml` files above are the
-> **local-dev** form. Full runbook: **`docs/DOKPLOY.md`**.
+> **One source of truth.** Each service body is defined ONCE in its `infra/<svc>/compose.yml`
+> base (env-neutral: build, named volume, command, TZ). **Local dev** aggregates all three via
+> the repo-root `compose.yml` (`include`) + `compose.override.yml` (host ports + otp2 bind-mounts)
+> — `make up`. **Production (Dokploy)** consumes the same bases as **two independent apps**:
+> a **data layer** (`nativ-pg` + `nativ-otp2`, `infra/dokploy/data.compose.yml`) and a separate
+> **`nativ-api`** Compose app (`infra/api/compose.yml`) that redeploys on its own (CI auto-deploy).
+> Cross-app, the API reaches the data services by container name over `dokploy-network`. Full
+> runbook: **`docs/DOKPLOY.md`**.
 >
 > **Retired:** the `nativ-siri-bridge` (`infra/siri/`), **Kestra** (`infra/kestra/`) and
 > **Grafana** (`infra/grafana/`) were **removed**. The API queries MoT SIRI directly
