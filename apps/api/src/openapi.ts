@@ -29,7 +29,7 @@ export const openapiDoc = {
   openapi: "3.1.0",
   info: {
     title: "Nativ API",
-    version: "1.0.0",
+    version: "1.0.1",
     description:
       "Israel public-transit journey planner. OTP2 routing + a Postgres curation/" +
       "enrichment pipeline + a live MoT SIRI overlay. The /plan pipeline is x-rayed " +
