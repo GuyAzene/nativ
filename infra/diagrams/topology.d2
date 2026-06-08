@@ -21,7 +21,13 @@ ext_sources: External sources {
   osm: "Geofabrik OSM\nisrael-and-palestine" { class: ext }
 }
 
-host: "guy-cloud  (24 GB ARM64 · Docker)" {
+platform: Platform services {
+  style: { fill: "#0b1020"; font-color: "#94a3b8"; stroke: "#334155" }
+  infisical: "Infisical\nsecrets vault (see secrets.svg)" { class: ext }
+  convex: "Convex\nauth + user data (to-be-implemented)" { class: ext }
+}
+
+host: "deploy host  (ARM64 · Docker)" {
   style: { fill: "#0b1020"; font-color: "#cbd5e1"; stroke: "#475569" }
 
   net: "nativ-network  (docker bridge)" {
@@ -57,3 +63,7 @@ host.net.graf -> host.net.pg: "read-only (grafana_ro)" { style.stroke-dash: 4; s
 ext_sources.mot -> host.net.pg: "nightly import" { style.stroke-dash: 2; style.stroke: "#64748b" }
 ext_sources.tlv -> host.net.pg: "nightly (non-fatal)" { style.stroke-dash: 2; style.stroke: "#64748b" }
 ext_sources.osm -> host.net.otp: "graph build" { style.stroke-dash: 2; style.stroke: "#64748b" }
+
+# --- platform services ---
+platform.infisical -> host: "injects secrets at launch" { style.stroke-dash: 3; style.stroke: "#b45309" }
+app -> platform.convex: "auth + user data (planned)" { style.stroke-dash: 3; style.stroke: "#7c3aed" }

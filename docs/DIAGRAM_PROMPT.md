@@ -54,12 +54,13 @@ LANE 2 — INGEST & SCHEDULED JOBS (amber):
   line_reliability → TLV refresh+merge → headway matview refresh → gtfs-enrich
   (parent_station+transfers) → veh_obs maintain + seg_obs extract + seg_runtime
   rebuild → CHAIN otp2 refresh (rebuild graph against the fresh feed).
-- "SIRI bridge (nativ-siri-bridge :8090)" — red — polls MoT SIRI ~30s; outputs
-  GTFS-RT /gtfsrt.pb, /departures, and writes veh_obs.
+- "Realtime SIRI (in the API, apps/api/src/siri.ts)" — red — the API queries MoT SIRI
+  directly (~15s poll for the vehicle snapshot; on-demand for stop boards), writes veh_obs.
+  (The old standalone SIRI->GTFS-RT bridge is retired.)
 - "Reliability backfill (stride-cv.ts, manual)" — amber — Stride → line_reliability.
 
 Arrows into Lane 2: source1→cron (nightly download), source2→cron, source3→OTP2 graph build,
-source4→SIRI bridge (~30s poll), source5→reliability backfill.
+source4→API SIRI (direct), source5→reliability backfill.
 
 LANE 3 — STORAGE (blue): one big "Postgres 16 + PostGIS (nativ-pg :5432)"
 cylinder/box containing sub-items:
@@ -71,7 +72,7 @@ cylinder/box containing sub-items:
 - Reliability: line_reliability (headway CV)
 - Functions: rt_position_eta, rt_board_eta, rt_orphan_eta, eta_day_type, eta_bucket,
   recover_corridor_bundles, build_bundle_trip, find_dest_lines, eta_benchmark
-Arrows: cron writes/derives everything here; SIRI bridge writes veh_obs;
+Arrows: cron writes/derives everything here; the API (direct SIRI) writes veh_obs;
 reliability backfill writes line_reliability; nightly rollup veh_obs→seg_runtime.
 
 LANE 4 — ROUTING ENGINE (purple):
@@ -84,11 +85,11 @@ LANE 5 — API (green): "nativ-api (Bun + Hono + Zod, :3000)" listing endpoints:
 - GET /health
 - GET /stops  → Postgres (PostGIS nearby)
 - GET /stops/:id → Postgres
-- GET /stops/:id/upcoming → Postgres static + SIRI bridge /departures + rt_board_eta/rt_orphan_eta (live overlay)
+- GET /stops/:id/upcoming → Postgres static + direct MoT SIRI + rt_board_eta/rt_orphan_eta (live overlay)
 - POST /plan → OTP2 + Postgres (aggregate → corridor-bundle recovery → headway+CV → Spiess-Florian bundle scoring → unified GC → bundle_trip → dedup → dest enrichment)
 - GET /lines/* → Postgres + SIRI (line shape/stops + live vehicle positions)
 Arrows from API: api→postgres (stops/headway/enrichment/reliability/functions),
-api→otp2 (/plan), api→siri-bridge (/departures).
+api→otp2 (/plan), api→MoT SIRI (direct, IP-locked).
 Label the /plan pipeline as the journey path the app uses. (There is no server
 geocoder — the iOS app geocodes on-device via Apple MapKit.)
 
