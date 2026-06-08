@@ -109,7 +109,7 @@ cloudflared-logs:
 # image, no docker socket — flows SSH to the host and run nativ-ops.sh.
 # Needs infra/kestra/.env (see .env.example).
 kestra-up:
-	docker compose -f infra/kestra/docker-compose.yml --env-file infra/kestra/.env up -d
+	$(SECRETS) docker compose -f infra/kestra/docker-compose.yml --env-file infra/kestra/.env up -d
 
 kestra-down:
 	docker compose -f infra/kestra/docker-compose.yml down
@@ -121,7 +121,7 @@ kestra-logs:
 # 127.0.0.1:3001 (3000 is reserved for nativ-api). Needs infra/grafana/.env and
 # the grafana_ro role applied (infra/grafana/sql/grafana_ro.sql).
 grafana-up:
-	docker compose -f infra/grafana/docker-compose.yml --env-file infra/grafana/.env up -d
+	$(SECRETS) docker compose -f infra/grafana/docker-compose.yml --env-file infra/grafana/.env up -d
 
 grafana-down:
 	docker compose -f infra/grafana/docker-compose.yml down

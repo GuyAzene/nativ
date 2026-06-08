@@ -12,6 +12,10 @@ import { planRequest } from "./schemas";
 
 const planBody = z.toJSONSchema(planRequest, { target: "draft-2020-12" });
 
+// The public base URL (Cloudflare tunnel) shown in the explorer's server list.
+// Override per-deployment with PUBLIC_API_URL; default is the reference domain.
+const PUBLIC_API_URL = process.env.PUBLIC_API_URL ?? "https://nativ.azene.co";
+
 const num = (description: string, extra: Record<string, unknown> = {}) => ({
   schema: { type: "number", ...extra },
   description,
@@ -32,7 +36,7 @@ export const openapiDoc = {
       "in infra/diagrams/pipeline.svg; the full PlanV2 response shape is in docs/SYSTEM_MAP.md §5b.",
   },
   servers: [
-    { url: "https://nativ.azene.co", description: "public (Cloudflare tunnel; allowlisted routes only)" },
+    { url: PUBLIC_API_URL, description: "public (Cloudflare tunnel; allowlisted routes only)" },
     { url: "http://localhost:3000", description: "tailnet / direct (all routes)" },
   ],
   tags: [
