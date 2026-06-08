@@ -106,6 +106,16 @@ PY
 # 4. configs into the build dir
 cp -f "${SCRIPT_DIR}/config/"*.json "${DATA}/"
 
+# Prep-only mode (Dokploy nightly): the OSM + sanitized GTFS + configs are now
+# staged in DATA. infra/dokploy/rebuild-otp.sh takes over the build (directly into
+# the Dokploy-managed volume), because this script's compose-based build both
+# collides with Dokploy's nativ-otp2 container and can't resolve relative bind
+# paths when invoked from inside the ops container. Stop here.
+if [ -n "${OTP_PREP_ONLY:-}" ]; then
+  log "prep-only: OSM + sanitized GTFS + configs staged in ${DATA}; skipping build"
+  exit 0
+fi
+
 # 5. build the graph with the OTP2 serve container stopped to free RAM; ALWAYS
 #    restart it after. The 2026-06-03 host freeze was an OOM livelock on a swapless
 #    box, with the build heap overlapping the serve heap. Guard against a repeat:
