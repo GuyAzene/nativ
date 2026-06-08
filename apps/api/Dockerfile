@@ -1,5 +1,9 @@
 FROM oven/bun:1.2-alpine
 
+# tzdata so TZ=Asia/Jerusalem resolves (Alpine ships no zoneinfo by default;
+# without this, container logs/timestamps stay UTC regardless of TZ).
+RUN apk add --no-cache tzdata
+
 WORKDIR /app
 
 COPY package.json ./
