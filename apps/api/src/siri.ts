@@ -347,6 +347,9 @@ let lastPartitionDay = "";
 async function ensurePartition(): Promise<void> {
   const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jerusalem" });
   if (day === lastPartitionDay) return;
+  // yesterday/today/tomorrow: a clock-skewed RecordedAtTime near a day boundary
+  // still lands in an existing partition.
+  await sql`SELECT veh_obs_ensure_partition((${day}::date - 1))`;
   await sql`SELECT veh_obs_ensure_partition(${day}::date)`;
   await sql`SELECT veh_obs_ensure_partition((${day}::date + 1))`;
   lastPartitionDay = day;
@@ -356,6 +359,14 @@ async function archivePositions(journeys: SnapshotJourney[]): Promise<void> {
   if (!ARCHIVE) return;
   try {
     await ensurePartition();
+    // MoT vehicles occasionally report a stale (frozen GPS) or future (clock-skew)
+    // RecordedAtTime. Such a row falls outside the partition window, and since the
+    // archive is ONE batched INSERT, a single bad ts fails the whole batch (and
+    // floods the log). Drop ts outside a sane window around now — those clocks are
+    // junk for the per-segment model anyway.
+    const nowMs = Date.now();
+    const minTsMs = nowMs - 26 * 3600_000; // 26h back (covers yesterday's partition)
+    const maxTsMs = nowMs + 12 * 3600_000; // 12h ahead (skew tolerance)
     const rows = journeys
       .filter(
         (j) =>
@@ -365,6 +376,10 @@ async function archivePositions(journeys: SnapshotJourney[]): Promise<void> {
           j.recordedAt != null &&
           j.datedRef !== "0",
       )
+      .filter((j) => {
+        const t = Date.parse(j.recordedAt!);
+        return Number.isFinite(t) && t >= minTsMs && t <= maxTsMs;
+      })
       .map((j) => ({
         ts: j.recordedAt!,
         vehicle_ref: j.vehicleRef!,
