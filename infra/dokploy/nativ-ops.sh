@@ -1,17 +1,16 @@
 #!/bin/sh
-# Restricted host-ops surface for the Kestra orchestrator.
+# Whitelisted host-ops surface for the Nativ stack.
 #
-# Kestra (thin: no docker/make/psql/unzip in its image) holds an SSH key whose
-# authorized_keys entry FORCES this script (command="..."). So that key can run
-# ONLY the whitelisted ops below — never an arbitrary command on the host. The
-# requested op arrives in $SSH_ORIGINAL_COMMAND. This is also the single host-side
-# definition of validate/backup/health (moved out of the Kestra flows).
-#
-# Run by hand for parity:  infra/kestra/nativ-ops.sh   (reads $1 if no SSH var)
+# Invoked by Dokploy Server Jobs (host-level cron — see infra/dokploy/nightly.sh)
+# and runnable by hand:  infra/dokploy/nativ-ops.sh <op>  (reads $1, or
+# $SSH_ORIGINAL_COMMAND when forced via a restricted SSH key). This is the single
+# host-side definition of refresh-db / rebuild-otp / api-deploy / backup /
+# validate / health. (Previously under infra/kestra/; Kestra was retired in favour
+# of Dokploy, which runs the same ops.)
 set -eu
 
 # Repo root: NATIV_REPO_PATH if set, else derived from this script's own location
-# (infra/kestra/nativ-ops.sh -> ../.. = repo root), so it's not tied to any path.
+# (infra/dokploy/nativ-ops.sh -> ../.. = repo root), so it's not tied to any path.
 REPO="${NATIV_REPO_PATH:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)}"
 cd "$REPO"
 op="${SSH_ORIGINAL_COMMAND:-${1:-}}"
