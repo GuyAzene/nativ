@@ -31,13 +31,16 @@ case "$op" in
     ;;
   backup)
     log "pg_dump backup"
-    mkdir -p "$REPO/backups"
-    OUT="$REPO/backups/nativ_$(date +%Y%m%d_%H%M%S).sql.gz"
+    # Outside the repo (the old $REPO/backups got created root-owned by the retired
+    # OS cron). Override with BACKUP_DIR; default to the running user's home.
+    BK="${BACKUP_DIR:-$HOME/nativ-backups}"
+    mkdir -p "$BK"
+    OUT="$BK/nativ_$(date +%Y%m%d_%H%M%S).sql.gz"
     docker exec nativ-pg pg_dump -U nativ nativ | gzip > "$OUT"
     SZ=$(stat -c%s "$OUT")
     log "wrote $OUT ($SZ bytes)"
     [ "$SZ" -gt 1000000 ] || { log "ERROR backup <1MB — dump failed"; exit 1; }
-    find "$REPO/backups" -name 'nativ_*.sql.gz' -mtime +14 -delete
+    find "$BK" -name 'nativ_*.sql.gz' -mtime +14 -delete
     ;;
   validate)
     log "feed validation gate"
