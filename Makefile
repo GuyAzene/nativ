@@ -1,4 +1,4 @@
-.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs cloudflared-up cloudflared-down cloudflared-logs kestra-up kestra-down kestra-logs grafana-up grafana-down grafana-logs diagrams shell-pg shell-api help
+.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs cloudflared-up cloudflared-down cloudflared-logs diagrams shell-pg shell-api help
 
 # Optional secret injection wrapper. By default it is a no-op
 # pass-through and the postgres + api containers read POSTGRES_PASSWORD
@@ -22,8 +22,6 @@ help:
 	@echo "  make otp2-refresh   Rebuild the OTP2 routing graph"
 	@echo "  make api-deploy     Rebuild and restart API"
 	@echo ""
-	@echo "  make kestra-up      Start Kestra (orchestration UI, 127.0.0.1:8088)"
-	@echo "  make grafana-up     Start Grafana (dashboards, 127.0.0.1:3001)"
 	@echo "  make diagrams       Render the architecture map (infra/diagrams/*.d2 -> svg)"
 	@echo ""
 	@echo "  make shell-pg       psql into Postgres"
@@ -107,27 +105,6 @@ cloudflared-logs:
 # refresh, backups, deploys). Standalone + its own metadata Postgres. UI on
 # 127.0.0.1:8088 (reach over Tailscale / `ssh -L 8088:localhost:8088`). THIN: stock
 # image, no docker socket — flows SSH to the host and run nativ-ops.sh.
-# Needs infra/kestra/.env (see .env.example).
-kestra-up:
-	$(SECRETS) docker compose -f infra/kestra/docker-compose.yml --env-file infra/kestra/.env up -d
-
-kestra-down:
-	docker compose -f infra/kestra/docker-compose.yml down
-
-kestra-logs:
-	docker logs -f --tail 50 nativ-kestra
-
-# Grafana — dashboards over the app Postgres (read-only grafana_ro role). UI on
-# 127.0.0.1:3001 (3000 is reserved for nativ-api). Needs infra/grafana/.env and
-# the grafana_ro role applied (infra/grafana/sql/grafana_ro.sql).
-grafana-up:
-	$(SECRETS) docker compose -f infra/grafana/docker-compose.yml --env-file infra/grafana/.env up -d
-
-grafana-down:
-	docker compose -f infra/grafana/docker-compose.yml down
-
-grafana-logs:
-	docker logs -f --tail 50 nativ-grafana
 
 # Render the living architecture map: infra/diagrams/*.d2 -> *.svg.
 # Update the .d2 source whenever the infra changes; re-run this; commit the SVGs.

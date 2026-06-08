@@ -49,20 +49,25 @@ address search via Apple MapKit.
 | `nativ-pg` | `postgres:16-bookworm` + PostGIS (custom Dockerfile) | `infra/postgres/docker-compose.yml` | `127.0.0.1:5432:5432` | Database + PostGIS + all derived objects | Yes |
 | `nativ-otp2` | `eclipse-temurin:21-jre` + OTP 2.6 jar | `infra/otp2/docker-compose.yml` | `127.0.0.1:8082:8080` | Routing engine (GraphQL), the only router. `/otp/routers/default/index/graphql` | Yes |
 | `nativ-api` | `oven/bun:1.2-alpine` (built from `apps/api`) | `infra/api/docker-compose.yml` | `${API_HOST_BIND:-127.0.0.1}:3000:3000` | TS API (Bun + Hono + Zod) | Yes |
-| `nativ-cloudflared` | `cloudflare/cloudflared:latest` | `infra/cloudflared/docker-compose.yml` | outbound tunnel | Publishes API at `https://nativ.azene.co` (`TUNNEL_TOKEN`) | Optional (public ingress) |
-| `nativ-kestra` (+ `nativ-kestra-pg`) | custom (`infra/kestra/Dockerfile`) + `postgres:16-alpine` | `infra/kestra/docker-compose.yml` | `127.0.0.1:8088` | Ops orchestration + run history (nightly refresh, backups, health). Its own metadata DB. | Optional (ops) |
-| `nativ-grafana` | `grafana/grafana:latest` | `infra/grafana/docker-compose.yml` | `127.0.0.1:3001` | Dashboards over the app DB via read-only `grafana_ro`. | Optional (ops) |
+| `nativ-cloudflared` | `cloudflare/cloudflared:latest` | (Dokploy app / `infra/cloudflared/`) | outbound tunnel | Publishes API at `https://nativ.azene.co` (`TUNNEL_TOKEN`) | Optional (public ingress) |
 
-> **Retired:** the `nativ-siri-bridge` (the old `infra/siri/` dir) was **removed**. The API
-> queries MoT SIRI directly (`apps/api/src/siri.ts`); the MoT TLS intermediate cert it needs
-> is vendored in `apps/api/certs/`.
+> **Production runs on Dokploy.** On the VPS these services are a Dokploy **Compose app**
+> (`infra/dokploy/compose.deploy.yml`) + a cloudflared Application, with the nightly as a
+> Dokploy Scheduled Task. The per-service `infra/*/docker-compose.yml` files above are the
+> **local-dev** form. Full runbook: **`docs/DOKPLOY.md`**.
+>
+> **Retired:** the `nativ-siri-bridge` (`infra/siri/`), **Kestra** (`infra/kestra/`) and
+> **Grafana** (`infra/grafana/`) were **removed**. The API queries MoT SIRI directly
+> (`apps/api/src/siri.ts`, TLS intermediate vendored in `apps/api/certs/`); ops orchestration
+> (nightly refresh, backups, health) is now a Dokploy Scheduled Task running the
+> `infra/dokploy/` ops scripts.
 
 **Service-to-service (by DNS name on `nativ-network`):**
 - api → postgres `postgres:5432` (env `PGHOST/PGPORT/PGDATABASE/PGUSER` + `POSTGRES_PASSWORD`)
 - api → otp2 `OTP2_URL=http://otp2:8080`
 - api → MoT SIRI **directly** (`MOT_SIRI_BASE_URL`/`_KEY`); writes `veh_obs` if `ARCHIVE_POSITIONS=true`
 - cloudflared → api `http://nativ-api:3000`
-- kestra → host (drives `make` targets); grafana → postgres (read-only)
+- nightly ops container → host docker socket (backup / refresh / OTP rebuild via `infra/dokploy/`)
 
 ---
 
@@ -180,12 +185,13 @@ only, IP-locked creds). Two access patterns: per-stop `StopMonitoring` (board, ~
 
 ## 7. Scheduled routines
 
-### Nightly refresh — orchestrated by **Kestra**, 23:30 Asia/Jerusalem
-Flow `nativ.nightly-full-refresh` (`infra/kestra/flows/`): backup → GTFS DB refresh →
-**validation gate** → OTP rebuild → health. The gate aborts before the OTP rebuild if the
-freshly-imported feed is broken (count floors + tomorrow-service check). The old OS cron
-(`30 23 * * * infra/postgres/refresh.sh`) was **retired 2026-06-08** — Kestra is the sole
-scheduler now. Ordered chain in `refresh.sh` (most steps non-fatal; OTP2 rebuild keeps routing fresh):
+### Nightly refresh — a **Dokploy Scheduled Task**, 23:30 Asia/Jerusalem
+`nativ-nightly-refresh` (`dokploy-server` type) runs `infra/dokploy/nightly.sh` in an
+ephemeral ops container: backup → GTFS DB refresh → **validation gate** → OTP rebuild →
+health. The gate aborts before the OTP rebuild if the freshly-imported feed is broken
+(count floors + tomorrow-service check). Kestra (which briefly owned this) and the older
+OS cron are both retired. Details: **`docs/DOKPLOY.md`**. Ordered chain in `refresh.sh`
+(most steps non-fatal; OTP2 rebuild keeps routing fresh):
 1. Download MoT GTFS → `schema.sql` → `import.sql` → `post_import.sql`.
 2. `shapes_post.sql` (shape geometry).
 3. ETA layer: `eta_calendar.sql`, `seg_def.sql`, `seg_runtime.sql`, `eta_benchmark.sql`.
@@ -231,7 +237,7 @@ Atomicity: chaining (not two crons) avoids the trips↔graph skew window that wo
 
 ```
 EXTERNAL:   MoT GTFS · TLV GTFS · Geofabrik OSM · MoT SIRI · Hasadna Stride        (+ Apple MapKit on client)
-INGEST:     refresh.sh (Kestra nightly 23:30) → sanitize/import/derive ; API SIRI poller (~15s) ; stride-cv (manual)
+INGEST:     refresh.sh (Dokploy nightly 23:30) → sanitize/import/derive ; API SIRI poller (~15s) ; stride-cv (manual)
 STORAGE:    Postgres+PostGIS  (GTFS tables · matviews · seg_runtime · veh_obs · line_reliability · functions)
 ENGINE:     OTP2 (:8082) — the only router
 API:        nativ-api (:3000)  /health /stops /stops/:id/upcoming /plan /lines/*
