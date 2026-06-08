@@ -30,12 +30,14 @@ log "prep: download + sanitize the fresh feed (no build)"
 OTP_PREP_ONLY=1 bash "$OTP/setup.sh"   # setup.sh is bash (BASH_SOURCE-based dir + bashisms)
 
 log "syncing fresh build inputs (GTFS + OSM + configs) into the volume ($VOL)"
-docker run --rm -v "$VOL":/v -v "$HOST_REPO/infra/otp2/data":/d:ro alpine sh -c \
+docker rm -f nativ-otp-sync >/dev/null 2>&1 || true
+docker run --rm --name nativ-otp-sync -v "$VOL":/v -v "$HOST_REPO/infra/otp2/data":/d:ro alpine sh -c \
   'cp -a /d/israel-public-transportation.zip /v/ && cp -a /d/israel-and-palestine-latest.osm.pbf /v/ && cp -a /d/*config.json /v/ && echo synced'
 
 log "stopping OTP serve (frees RAM), building graph IN the volume (heap ${OTP2_BUILD_XMX:-12g})"
 docker stop nativ-otp2 >/dev/null 2>&1 || true
-if docker run --rm -v "$VOL":/var/opentripplanner \
+docker rm -f nativ-otp-build >/dev/null 2>&1 || true
+if docker run --rm --name nativ-otp-build -v "$VOL":/var/opentripplanner \
      -e JAVA_TOOL_OPTIONS="-Xmx${OTP2_BUILD_XMX:-12g} -XX:+UseG1GC" \
      eclipse-temurin:21-jre \
      java -jar /var/opentripplanner/otp.jar --build --save /var/opentripplanner; then
