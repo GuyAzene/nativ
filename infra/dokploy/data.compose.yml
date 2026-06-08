@@ -9,6 +9,20 @@
 #
 # Thin aggregator: each service body is defined ONCE in its per-service base (single source
 # of truth). include resolves each base's build context relative to that base's own dir.
+# This file ALSO pins pg + otp2 onto the shared dokploy-network (the Swarm overlay cloudflared
+# + the api app live on), so the api reaches them by container name across apps — explicitly,
+# surviving every redeploy (not dependent on having a Dokploy domain). The bases stay
+# network-neutral so local dev (repo-root compose.yml) is unaffected.
 include:
   - ../postgres/compose.yml
   - ../otp2/compose.yml
+
+services:
+  postgres:
+    networks: [dokploy-network]
+  otp2:
+    networks: [dokploy-network]
+
+networks:
+  dokploy-network:
+    external: true
