@@ -2,7 +2,7 @@
 
 Native iOS rewrite of the Expo app (`apps/mobile`, now archived). iOS 26 min,
 Apple-forward design + Liquid Glass, MapKit, no auth for v1. Consumes the same
-server API at `https://nativ.azene.co` (PlanV2 contract unchanged). See the full
+server API at `https://api.nativ-app.com` (PlanV2 contract unchanged). See the full
 migration plan: `.claude/plans/pure-pondering-lemur.md`.
 
 ## Layout

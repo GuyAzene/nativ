@@ -6,7 +6,7 @@ import NativCore
 enum AppConfig {
     /// Production API. Overridable for local testing via the NATIV_API_BASE
     /// launch env var (e.g. http://localhost:3000 against the dev stack).
-    static let baseURL = URL(string: ProcessInfo.processInfo.environment["NATIV_API_BASE"] ?? "https://nativ.azene.co")!
+    static let baseURL = URL(string: ProcessInfo.processInfo.environment["NATIV_API_BASE"] ?? "https://api.nativ-app.com")!
     static let api = APIClient(baseURL: baseURL)
 
     /// Fallback map center (Tel Aviv) when location is unavailable.

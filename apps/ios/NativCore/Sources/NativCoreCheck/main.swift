@@ -164,7 +164,7 @@ do {
 }
 
 // ── APIClient constructs (compile/link check; no network in harness) ──
-check(APIClient(baseURL: URL(string: "https://nativ.azene.co")!).baseURL.absoluteString == "https://nativ.azene.co", "APIClient init")
+check(APIClient(baseURL: URL(string: "https://api.nativ-app.com")!).baseURL.absoluteString == "https://api.nativ-app.com", "APIClient init")
 
 // ── TripPresentation: adapter + sort + labels (golden, real /plan/otp2) ──
 do {

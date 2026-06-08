@@ -14,7 +14,7 @@ const planBody = z.toJSONSchema(planRequest, { target: "draft-2020-12" });
 
 // The public base URL (Cloudflare tunnel) shown in the explorer's server list.
 // Override per-deployment with PUBLIC_API_URL; default is the reference domain.
-const PUBLIC_API_URL = process.env.PUBLIC_API_URL ?? "https://nativ.azene.co";
+const PUBLIC_API_URL = process.env.PUBLIC_API_URL ?? "https://api.nativ-app.com";
 
 const num = (description: string, extra: Record<string, unknown> = {}) => ({
   schema: { type: "number", ...extra },
