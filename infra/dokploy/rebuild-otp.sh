@@ -43,6 +43,17 @@ if docker run --rm --name nativ-otp-build -v "$VOL":/var/opentripplanner \
      java -jar /var/opentripplanner/otp.jar --build --save /var/opentripplanner; then
   log "graph built; restarting serve with the fresh graph"
   docker start nativ-otp2 >/dev/null 2>&1
+  # Wait for OTP to LOAD the graph + start serving before returning. Loading a ~12GB graph
+  # takes ~30-60s; without this the nightly's next step (health, a real /plan) races a
+  # not-yet-ready engine and false-fails the whole run. Non-fatal timeout (the health step
+  # is the real gate). Reachable from the ops container on dokploy-network.
+  log "waiting for OTP to load the graph + serve (so health doesn't race it)..."
+  ready=0
+  for _ in $(seq 1 50); do
+    if curl -fsS --max-time 3 "${OTP2_HEALTH_URL:-http://nativ-otp2:8080/otp}" >/dev/null 2>&1; then ready=1; break; fi
+    sleep 6
+  done
+  [ "$ready" = 1 ] && log "OTP serving" || log "WARNING: OTP readiness not confirmed in ~5min (continuing)"
   log "done"
 else
   log "ERROR: OTP build failed — restarting serve on the OLD graph (graceful)"
