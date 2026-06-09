@@ -20,7 +20,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FEED_URL="https://opendatasource.tel-aviv.gov.il/opendata_ducaments/gtfs.zip"
+FEED_URL="${TLV_GTFS_URL:-https://opendatasource.tel-aviv.gov.il/opendata_ducaments/gtfs.zip}"
 DATA_DIR="${SCRIPT_DIR}/data-tlv"
 LOG="${SCRIPT_DIR}/refresh.log"
 

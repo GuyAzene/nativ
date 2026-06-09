@@ -5,7 +5,7 @@ Two kinds of values, two homes:
 | | Where it lives | Examples |
 |---|---|---|
 | **Secrets** (passwords, tokens, keys) | **Infisical** in production; a per-machine `.env` is the **local-dev fallback** | `POSTGRES_PASSWORD`, `MOT_SIRI_BASE_URL`/`_KEY`, `TUNNEL_TOKEN` |
-| **Config** (non-secret per-machine settings) | always the per-service `.env` | `PGHOST/PORT/DB/USER`, `API_HOST_BIND/PORT`, `OTP2_URL`, ports, heap sizes, poll intervals, `*_URL` |
+| **Config** (non-secret per-machine settings) | always the per-service `.env` | `PGHOST/PORT/DB/USER`, `API_HOST_BIND/PORT`, `OTP2_URL`, ports, heap sizes, poll intervals, and the feed/data source URLs (`MOT_GTFS_URL`, `TLV_GTFS_URL`, `OSM_URL`, `OTP_JAR_URL` — all default to the current sources) |
 
 The public hostname (`api.nativ-app.com`) is **not** a repo secret — it's mapped in the
 Cloudflare dashboard.

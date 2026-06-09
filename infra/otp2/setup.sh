@@ -20,10 +20,10 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 DATA="${SCRIPT_DIR}/data"
 OTP_VERSION="2.6.0"
 JAR="${SCRIPT_DIR}/otp-${OTP_VERSION}-shaded.jar"
-JAR_URL="https://repo1.maven.org/maven2/org/opentripplanner/otp/${OTP_VERSION}/otp-${OTP_VERSION}-shaded.jar"
+JAR_URL="${OTP_JAR_URL:-https://repo1.maven.org/maven2/org/opentripplanner/otp/${OTP_VERSION}/otp-${OTP_VERSION}-shaded.jar}"
 OSM="israel-and-palestine-latest.osm.pbf"
-OSM_URL="https://download.geofabrik.de/asia/israel-and-palestine-latest.osm.pbf"
-FEED_URL="https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip"
+OSM_URL="${OSM_URL:-https://download.geofabrik.de/asia/israel-and-palestine-latest.osm.pbf}"
+FEED_URL="${MOT_GTFS_URL:-https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip}"
 GTFS="israel-public-transportation.zip"
 
 log() { echo "[otp2-setup] $*"; }

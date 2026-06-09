@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FEED_URL="https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip"
+FEED_URL="${MOT_GTFS_URL:-https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip}"
 DATA_DIR="${SCRIPT_DIR}/data"
 LOG="${SCRIPT_DIR}/refresh.log"
 
