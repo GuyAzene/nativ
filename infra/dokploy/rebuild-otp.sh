@@ -34,13 +34,31 @@ docker rm -f nativ-otp-sync >/dev/null 2>&1 || true
 docker run --rm --name nativ-otp-sync -v "$VOL":/v -v "$HOST_REPO/infra/otp2/data":/d:ro alpine sh -c \
   'cp -a /d/israel-public-transportation.zip /v/ && cp -a /d/israel-and-palestine-latest.osm.pbf /v/ && cp -a /d/*config.json /v/ && echo synced'
 
-log "stopping OTP serve (frees RAM), building graph IN the volume (heap ${OTP2_BUILD_XMX:-12g})"
+log "stopping OTP serve (frees RAM); sizing the build heap to fit (no swap)"
 docker stop nativ-otp2 >/dev/null 2>&1 || true
+# ALWAYS bring serve back. On success we restart explicitly below; on ANY failure / cancel /
+# kill this trap restarts otp2 on the OLD graph so routing is never left down (the 2026-06-09
+# cancel left the build mid-flight; without this otp2 would have stayed stopped).
+trap 'docker rm -f nativ-otp-build >/dev/null 2>&1 || true; docker start nativ-otp2 >/dev/null 2>&1 || true' EXIT INT TERM
+sleep 3  # let the freed memory settle before measuring
+
+# Adaptive heap: the build must fit in RAM, not swap — a 12g build swapping against pg + api +
+# Dokploy's own stack on the 23GB box made it crawl ~1h+ and get cancelled. Use
+# min(requested, free - 3g headroom); skip (keep the old graph) if critically low.
+req=$(printf '%s' "${OTP2_BUILD_XMX:-12g}" | tr -dc '0-9'); [ -n "$req" ] || req=12
+avail=$(awk '/^MemAvailable:/{print int($2/1048576)}' /proc/meminfo 2>/dev/null || echo 0)
+heap=$(( avail - 3 )); [ "$heap" -gt "$req" ] && heap="$req"
+if [ "$heap" -lt 6 ]; then
+  log "WARNING: only ${avail}GB free after stopping otp2 — too low to build safely; keeping the existing graph"
+  exit 1
+fi
+log "building graph IN the volume (heap ${heap}g, ${avail}GB free)"
 docker rm -f nativ-otp-build >/dev/null 2>&1 || true
 if docker run --rm --name nativ-otp-build -v "$VOL":/var/opentripplanner \
-     -e JAVA_TOOL_OPTIONS="-Xmx${OTP2_BUILD_XMX:-12g} -XX:+UseG1GC" \
+     -e JAVA_TOOL_OPTIONS="-Xmx${heap}g -XX:+UseG1GC" \
      eclipse-temurin:21-jre \
      java -jar /var/opentripplanner/otp.jar --build --save /var/opentripplanner; then
+  trap - EXIT INT TERM   # success — restart + wait explicitly (don't double-start via the trap)
   log "graph built; restarting serve with the fresh graph"
   docker start nativ-otp2 >/dev/null 2>&1
   # Wait for OTP to LOAD the graph + start serving before returning. Loading a ~12GB graph
@@ -56,7 +74,6 @@ if docker run --rm --name nativ-otp-build -v "$VOL":/var/opentripplanner \
   [ "$ready" = 1 ] && log "OTP serving" || log "WARNING: OTP readiness not confirmed in ~5min (continuing)"
   log "done"
 else
-  log "ERROR: OTP build failed — restarting serve on the OLD graph (graceful)"
-  docker start nativ-otp2 >/dev/null 2>&1 || true
+  log "ERROR: OTP build failed — the trap restarts serve on the OLD graph (graceful)"
   exit 1
 fi
