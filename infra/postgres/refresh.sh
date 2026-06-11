@@ -224,11 +224,14 @@ log "Enriching GTFS zip with synthetic parent_station + transfers.txt..."
 
 log "=== Refresh complete ==="
 
-# Vehicle-position archive maintenance (Stage 2 congestion model). Roll
-# partitions forward and drop raw older than the retention window so the
-# firehose can't fill the disk. veh_obs lives OUTSIDE schema.sql (it must
-# survive the nightly schema reset), so this is best-effort: if the table
-# isn't created yet (archive not enabled on this host), it's a no-op.
+# Vehicle-position archive (Stage 2 congestion model). Apply veh_obs.sql idempotently FIRST so the
+# table + partition/retention functions ALWAYS exist — it lives OUTSIDE schema.sql (to survive the
+# nightly schema reset) and was previously only created by a manual apply, so a fresh volume had no
+# archive at all (the API's every-15s insert then failed silently). Then roll partitions forward and
+# drop raw older than retention so the firehose can't fill disk OR balloon pg's memory.
+log "Ensuring veh_obs archive table + partitions exist..."
+docker exec -i nativ-pg psql -U nativ -d nativ -q -f - < veh_obs.sql \
+  >> "$LOG" 2>&1 || log "WARNING: veh_obs.sql apply failed (non-fatal)"
 if docker exec -i nativ-pg psql -U nativ -d nativ -tAc \
      "SELECT to_regclass('public.veh_obs') IS NOT NULL" 2>/dev/null | grep -q t; then
   log "Maintaining veh_obs archive (partitions + retention)..."

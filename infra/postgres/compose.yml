@@ -13,6 +13,13 @@ services:
     build: .
     container_name: nativ-pg
     restart: unless-stopped
+    # Memory ceiling: shared_buffers 2.5G + work_mem×conns + bgwriter/wal/shm. Both syntaxes
+    # (docker compose up / swarm stack deploy). Caps pg so it can't crowd out otp2/api/the build.
+    mem_limit: 6g
+    deploy:
+      resources:
+        limits:
+          memory: 6g
     logging:
       driver: json-file
       options:
@@ -23,17 +30,18 @@ services:
       POSTGRES_USER: nativ
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       TZ: Asia/Jerusalem
-    # Tuned off the 128MB default. stop_times is ~1.2GB; at 128MB shared_buffers the
-    # hot table never stays cached, so intercity /plan queries (recover_corridor_bundles,
-    # build_bundle_trip) thrashed to cold disk and took 10-25s. On the 24GB reference
-    # host these keep the hot tables + indexes resident (OTP graph still has ~12GB).
-    # Override per host via env if smaller. Requires a container recreate to take effect.
+    # Tuned off the 128MB default. stop_times is ~1.2GB; at 128MB shared_buffers the hot table
+    # never stays cached, so intercity /plan queries (recover_corridor_bundles, build_bundle_trip)
+    # thrashed to cold disk and took 10-25s. 2.5GB keeps stop_times + its indexes resident while
+    # leaving headroom on the 23GB box now shared with Dokploy + the split (it was 4GB, sized for a
+    # dedicated host). If intercity /plan latency regresses, nudge PG_SHARED_BUFFERS up to 3GB —
+    # still under the 6GB container cap. Override per host via env; needs a container recreate.
     command:
       - postgres
       - "-c"
-      - "shared_buffers=${PG_SHARED_BUFFERS:-4GB}"
+      - "shared_buffers=${PG_SHARED_BUFFERS:-2500MB}"
       - "-c"
-      - "effective_cache_size=${PG_EFFECTIVE_CACHE:-12GB}"
+      - "effective_cache_size=${PG_EFFECTIVE_CACHE:-6GB}"
       - "-c"
       - "work_mem=${PG_WORK_MEM:-64MB}"
       - "-c"

@@ -16,6 +16,14 @@ services:
       dockerfile: Dockerfile
     container_name: nativ-api
     restart: unless-stopped
+    # Memory ceiling (stateless API; steady RSS ~0.1-0.4G). Caps any residual leak so it's
+    # OOM-killed + self-healed by restart instead of swap-storming pg/otp2/the build. Both
+    # syntaxes (docker compose up / swarm stack deploy).
+    mem_limit: 1.5g
+    deploy:
+      resources:
+        limits:
+          memory: 1.5g
     logging:
       driver: json-file
       options:
@@ -46,6 +54,12 @@ services:
       SIRI_STALE_MS: ${SIRI_STALE_MS:-120000}
       # 1 => log the SIRI->GTFS join diagnostic per /upcoming. Off by default.
       SIRI_DEBUG: ${SIRI_DEBUG:-}
+      # 1 => mount /debug/heap + /debug/heap-snapshot (tailnet-only; not in the public allowlist).
+      # Off by default; flip on only while hunting a memory creep.
+      DEBUG_HEAP: ${DEBUG_HEAP:-}
+      # Postgres pool/timeout bounds (see apps/api/src/db.ts). Defaults are sane for the 4-core box.
+      PG_POOL_MAX: ${PG_POOL_MAX:-12}
+      PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-15000}
       # Public allowlist (Cloudflare edge): only these path prefixes are reachable publicly.
       PUBLIC_ROUTE_ALLOWLIST: ${PUBLIC_ROUTE_ALLOWLIST:-/health,/stops,/plan,/lines}
       # Shown in the OpenAPI servers list (/docs). The product domain.

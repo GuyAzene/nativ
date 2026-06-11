@@ -19,4 +19,8 @@ OPS="$DIR/nativ-ops.sh"
 "$OPS" rebuild-otp   # OTP2 graph rebuild against the fresh feed + API warmup
 "$OPS" health        # /health + a real /plan (exercises API -> OTP -> Postgres)
 
+# Memory breadcrumb — per-container RSS in every run's log, so slow creep is visible BEFORE it OOMs.
+echo "[nightly] container memory:"
+docker stats --no-stream --format '  {{.Name}}: {{.MemUsage}}' 2>/dev/null | grep -E 'nativ-|dokploy' || true
+
 echo "[nightly] all stages green"

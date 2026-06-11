@@ -16,6 +16,14 @@ services:
     container_name: nativ-otp2
     hostname: otp2
     restart: unless-stopped
+    # Memory ceiling: ~3G serve heap + JVM/Metaspace/GC overhead. Both syntaxes so the limit
+    # applies under `docker compose up` (mem_limit) AND swarm `stack deploy`
+    # (deploy.resources). A breach is OOM-killed + self-healed by restart, never swap-storms the box.
+    mem_limit: 4g
+    deploy:
+      resources:
+        limits:
+          memory: 4g
     logging:
       driver: json-file
       options:
@@ -24,9 +32,10 @@ services:
     working_dir: /var/opentripplanner
     environment:
       TZ: Asia/Jerusalem
-    # Serve a pre-built graph. Heap is bounded; G1GC for steady serve latency.
+    # Serve a pre-built graph. Heap right-sized to the ~358MB graph (3G = ~8x headroom for the
+    # routing working set + G1GC); was 8g, which over-committed the shared box. Override via env.
     command: >
-      java -Xmx${OTP2_SERVE_XMX:-8g} -XX:+UseG1GC
+      java -Xmx${OTP2_SERVE_XMX:-3g} -XX:+UseG1GC
       -jar /var/opentripplanner/otp.jar --load /var/opentripplanner
     volumes:
       - otp2-data:/var/opentripplanner

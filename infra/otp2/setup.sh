@@ -36,7 +36,7 @@ if [ ! -f "${SCRIPT_DIR}/.env" ]; then
   cat > "${SCRIPT_DIR}/.env" <<EOF
 OTP2_UID=$(id -u)
 OTP2_GID=$(id -g)
-OTP2_SERVE_XMX=8g
+OTP2_SERVE_XMX=3g
 OTP2_BUILD_XMX=12g
 EOF
 fi

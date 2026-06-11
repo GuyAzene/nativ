@@ -6,7 +6,7 @@ import stopsRoutes from "./routes/stops";
 import planOtpRoutes from "./routes/plan-otp";
 import linesRoutes from "./routes/lines";
 import { openapiDoc } from "./openapi";
-import { startSiriPoller } from "./siri";
+import { startSiriPoller, stopCacheSize } from "./siri";
 
 const app = new Hono();
 
@@ -53,6 +53,18 @@ app.use("*", async (c, next) => {
 // spec; /docs renders Scalar against it.
 app.get("/openapi", (c) => c.json(openapiDoc));
 app.get("/docs", Scalar({ url: "/openapi" }));
+
+// Memory-debug endpoints — mounted ONLY when DEBUG_HEAP=1, and NOT in PUBLIC_ALLOWLIST, so the
+// guard above 403s them over the public tunnel (tailnet/direct only). Off by default; flip the env
+// while hunting a memory creep, then restart. /debug/heap is cheap; /debug/heap-snapshot dumps the
+// full JSC heap (large) for offline analysis.
+if (process.env.DEBUG_HEAP === "1") {
+  app.get("/debug/heap", (c) =>
+    c.json({ mem: process.memoryUsage(), stopCache: stopCacheSize() }),
+  );
+  app.get("/debug/heap-snapshot", (c) => c.json(Bun.generateHeapSnapshot()));
+  console.log("[debug] /debug/heap + /debug/heap-snapshot mounted (DEBUG_HEAP=1)");
+}
 
 app.route("/health", healthRoutes);
 app.route("/stops", stopsRoutes);

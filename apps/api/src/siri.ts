@@ -103,6 +103,18 @@ function base(): string {
 const stopCache = new Map<string, { at: number; arrivals: TripArrival[] }>();
 const stopInflight = new Map<string, Promise<TripArrival[]>>();
 
+// Bounded eviction: STOP_TTL_MS is a READ-side freshness check only (getStopArrivals returns
+// stale-but-present entries' arrivals on a hit but refetches once expired) — without a sweep,
+// stopCache grows with cumulative unique stop_codes forever (the slow-accumulation leak behind the
+// OOM). Drop expired entries on an interval; .unref so the timer never holds the process open.
+setInterval(() => {
+  const cutoff = Date.now() - STOP_TTL_MS;
+  for (const [k, v] of stopCache) if (v.at < cutoff) stopCache.delete(k);
+}, 60_000).unref?.();
+
+/** Exposed for /debug/heap (DEBUG_HEAP-gated). */
+export const stopCacheSize = (): number => stopCache.size;
+
 export async function getStopArrivals(stopCode: string): Promise<TripArrival[]> {
   if (!siriEnabled()) return [];
   const cached = stopCache.get(stopCode);
