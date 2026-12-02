@@ -67,7 +67,7 @@ BEGIN
       AND to_date(right(c.relname, 8), 'YYYYMMDD') < cutoff
   LOOP
     EXECUTE format('DROP TABLE IF EXISTS %I', r.relname);
-    RAISE NOTICE 'dropped old partition %', r.relname;
+    RAISE INFO 'dropped old partition %', r.relname;
   END LOOP;
 END;
 $$;

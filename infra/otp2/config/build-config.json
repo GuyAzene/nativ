@@ -1,8 +1,20 @@
 {
   "osm": [
-    { "source": "israel-and-palestine-latest.osm.pbf" }
+    {
+      "source": "israel-and-palestine-latest.osm.pbf",
+      "timeZone": "Asia/Jerusalem"
+    }
   ],
   "transitFeeds": [
-    { "type": "gtfs", "feedId": "IL", "source": "israel-public-transportation.zip" }
+    {
+      "type": "gtfs",
+      "feedId": "IL",
+      "source": "IL.gtfs.zip"
+    },
+    {
+      "type": "gtfs",
+      "feedId": "TLV",
+      "source": "TLV.gtfs.zip"
+    }
   ]
 }

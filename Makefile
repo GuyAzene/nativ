@@ -1,115 +1,51 @@
-.PHONY: status doctor logs up down restart api-deploy db-refresh tlv-refresh otp2-setup otp2-up otp2-down otp2-refresh otp2-logs cloudflared-up cloudflared-down cloudflared-logs diagrams shell-pg shell-api help
-
-# Optional secret injection wrapper. By default it is a no-op
-# pass-through and the postgres + api containers read POSTGRES_PASSWORD
-# from their .env files. If you set up a secret manager (Infisical; see
-# infra/.infisical-auth.env.example), the same wrapper injects secrets
-# at launch instead. Nothing here is required to run the stack.
+# Day-to-day operations. `make` alone lists the targets.
+# Secrets: commands that need one go through infra/secrets-run.sh, which reads
+# them from Infisical when it is set up and is a plain pass-through otherwise
+# (then each service's .env is used). See docs/OPERATIONS.md.
 SECRETS := ./infra/secrets-run.sh
+.PHONY: help up down status logs refresh load-feed build-graph api-deploy psql tunnel-up tunnel-down
 
 help:
-	@echo "Nativ — common operations"
-	@echo ""
-	@echo "  make status         Show all running containers"
-	@echo "  make doctor         Host health: uptime, memory+swap, disk, containers, API"
-	@echo "  make logs           Tail logs from all services"
-	@echo "  make up             Start everything"
-	@echo "  make down           Stop everything"
-	@echo "  make restart        Restart everything"
-	@echo ""
-	@echo "  make db-refresh     Run Postgres GTFS refresh (national + chained TLV)"
-	@echo "  make tlv-refresh    Run only the TLV Busofash feed refresh"
-	@echo "  make otp2-refresh   Rebuild the OTP2 routing graph"
-	@echo "  make api-deploy     Rebuild and restart API"
-	@echo ""
-	@echo "  make diagrams       Render the architecture map (infra/diagrams/*.d2 -> svg)"
-	@echo ""
-	@echo "  make shell-pg       psql into Postgres"
-	@echo "  make shell-api      sh into API container"
+	@echo "make up            start Postgres, OTP and the API"
+	@echo "make down          stop them"
+	@echo "make status        what is running"
+	@echo "make logs          follow all logs"
+	@echo "make refresh       load the latest feed, then rebuild the routing graph"
+	@echo "make load-feed     only load the feed into Postgres"
+	@echo "make build-graph   only rebuild the routing graph"
+	@echo "make api-deploy    rebuild and restart the API"
+	@echo "make psql          SQL shell"
+	@echo "make tunnel-up     start the Cloudflare tunnel (public API)"
+	@echo "make tunnel-down   stop it"
 
-status:
-	@docker ps --filter "name=nativ-" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
-
-# Host health snapshot for incident triage (Linux deploy host). The 2026-06-03
-# freeze was a memory livelock on a swapless box — watch Swap and `available`.
-doctor:
-	@echo "== uptime / load =="; uptime || true
-	@echo; echo "== memory (watch Swap + available) =="; free -h 2>/dev/null || vm_stat
-	@echo; echo "== disk / =="; df -h / 2>/dev/null || df -h
-	@echo; echo "== docker disk =="; docker system df 2>/dev/null || true
-	@echo; echo "== containers =="; docker ps --filter "name=nativ-" --format "table {{.Names}}\t{{.Status}}" 2>/dev/null || true
-	@echo; echo "== api health =="; curl -s -m 5 http://localhost:3000/health || echo "(api unreachable)"; echo
-
-logs:
-	@docker logs -f --tail 50 nativ-pg & \
-	docker logs -f --tail 50 nativ-otp2 & \
-	docker logs -f --tail 50 nativ-api & \
-	wait
-
-# Local dev runs the whole stack as ONE Compose project: the repo-root compose.yml
-# aggregates the per-service bases (single source of truth) and compose.override.yml adds
-# the host ports + the otp2 graph/jar bind-mounts. Production (Dokploy) consumes the same
-# bases as two apps (data layer + API). See docs/DOKPLOY.md.
 up:
 	$(SECRETS) docker compose up -d
 
 down:
 	docker compose down
 
-restart:
-	$(SECRETS) docker compose restart
+status:
+	@docker ps --filter "name=nativ-" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 
-db-refresh:
-	./infra/postgres/refresh.sh
+logs:
+	docker compose logs -f --tail 50
 
-tlv-refresh:
-	./infra/postgres/tlv-refresh.sh
+refresh: load-feed build-graph
 
-# OTP2 is THE routing engine. otp2-setup builds the graph (idempotent) and
-# serves on :8082; the API reaches it via OTP2_URL and exposes it at POST /plan.
-otp2-setup:
-	./infra/otp2/setup.sh
+load-feed:
+	./infra/postgres/load-feed.sh
 
-otp2-up:
-	docker compose up -d otp2
+build-graph:
+	./infra/otp2/build-graph.sh
 
-otp2-down:
-	docker compose stop otp2
-
-otp2-refresh:
-	./infra/otp2/refresh.sh
-
-otp2-logs:
-	docker logs -f --tail 50 nativ-otp2
-
-# Local API rebuild+restart (one service in the root project). Production deploys the API
-# via its own Dokploy app (CI: .github/workflows/deploy-api.yml).
 api-deploy:
-	$(SECRETS) docker compose up -d --build api
-	@echo "Warming API / OTP graph / PG cache (avoids a cold first-query timeout)..."
-	@bash infra/api/warmup.sh
+	./infra/dokploy/nativ-ops.sh api-deploy
 
-# Cloudflare Tunnel — publishes the API at https://api.nativ-app.com with no open inbound
-# ports (see infra/cloudflared/README.md). In production it's a separate Dokploy Application;
-# this target is for local tunnel testing. Needs TUNNEL_TOKEN in the environment.
-cloudflared-up:
-	$(SECRETS) docker compose -f infra/cloudflared/compose.yml up -d
-
-cloudflared-down:
-	docker compose -f infra/cloudflared/compose.yml down
-
-cloudflared-logs:
-	docker logs -f --tail 50 nativ-cloudflared
-
-# Render the living architecture map: infra/diagrams/*.d2 -> *.svg.
-# Update the .d2 source whenever the infra changes; re-run this; commit the SVGs.
-# Needs d2 (brew install d2  /  https://d2lang.com).
-diagrams:
-	@command -v d2 >/dev/null || { echo "d2 not installed -> brew install d2"; exit 1; }
-	@for f in infra/diagrams/*.d2; do d2 "$$f" "$${f%.d2}.svg" && echo "rendered $${f%.d2}.svg"; done
-
-shell-pg:
+psql:
 	docker exec -it nativ-pg psql -U nativ -d nativ
 
-shell-api:
-	docker exec -it nativ-api sh
+tunnel-up:
+	$(SECRETS) docker compose -f infra/cloudflared/compose.yml up -d
+
+tunnel-down:
+	docker compose -f infra/cloudflared/compose.yml down

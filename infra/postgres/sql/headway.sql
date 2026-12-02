@@ -1,34 +1,29 @@
--- Per-route, per-direction, per-day-of-week-bucket, per-hour median
--- headway. Feeds the scoring function's risk_premium(headway) and the
--- missed-cycle buffer in the routing pipeline rebuild (Phase 1).
+-- route_headway: how often each route comes, per day type and hour.
 --
--- Sampling: pick the most-served stop per (route_id, direction_id) as
--- the representative; take all consecutive arrival deltas at that stop
--- across active services in each dow_bucket; bin each delta by the
--- midpoint hour (averages bucket-boundary noise out); aggregate
--- median + p25/p75 + count per bucket.
+-- One row per (route_id, direction_id, dow_bucket, hour_of_day) with the
+-- median gap between consecutive departures (plus p25/p75 and sample count).
+-- /plan uses it for the expected wait of a line or a bundle of lines.
 --
--- DOW buckets reflect Israeli service patterns:
---   weekday: any service with sun/mon/tue/wed/thu set
---   fri:     friday-running services (typically truncated)
---   sat:     saturday-running services (sparse, few operators)
+-- How: pick the most-served stop of each (route, direction) as its
+-- representative, take consecutive departure gaps there over every service
+-- running in the bucket, and bin each gap by the hour of its midpoint.
 --
--- Two-stage materialization. The first view (route_rep_stop) is small
--- and cheap; the second (route_headway) joins through it on indexed
--- columns. Combining into one materialized view forces Postgres into
--- a 4M-cost plan that runs ~10+ minutes — splitting cuts total
--- runtime to under a minute by letting each stage finish before the
--- next consumes it.
+-- dow_bucket values: 'weekday' (Sun-Thu), 'fri', 'sat'. The API must use
+-- exactly these strings (it once sent 'friday'/'saturday', which silently
+-- matched nothing on weekends).
 --
--- Idempotent: CREATE IF NOT EXISTS for first run; refresh.sh issues
--- subsequent REFRESH MATERIALIZED VIEW CONCURRENTLY (the unique
--- indexes satisfy CONCURRENTLY's requirement).
+-- Built in two materialized views: a single combined view made Postgres pick
+-- a plan that ran 10+ minutes; split, the whole thing takes about a minute.
+-- Rebuilt from scratch on every feed load (the tables it reads are dropped
+-- and recreated, which drops these views with them).
+
+DROP MATERIALIZED VIEW IF EXISTS route_headway, route_rep_stop CASCADE;
 
 -- Stage 1: most-served stop per (route, direction). COUNT(*) is fine
 -- here in place of COUNT(DISTINCT trip_id) — trips visit each stop
 -- at most once normally, the small inaccuracy doesn't affect ranking.
 -- DISTINCT ON avoids a window function for picking the top.
-CREATE MATERIALIZED VIEW IF NOT EXISTS route_rep_stop AS
+CREATE MATERIALIZED VIEW route_rep_stop AS
 WITH per_stop_count AS (
   SELECT
     t.route_id,
@@ -47,11 +42,11 @@ SELECT DISTINCT ON (route_id, direction_id)
 FROM per_stop_count
 ORDER BY route_id, direction_id, visits DESC, min_seq ASC;
 
-CREATE UNIQUE INDEX IF NOT EXISTS route_rep_stop_pk
+CREATE UNIQUE INDEX route_rep_stop_pk
   ON route_rep_stop (route_id, direction_id);
 
 -- Stage 2: median headway per (route, dir, dow_bucket, hour).
-CREATE MATERIALIZED VIEW IF NOT EXISTS route_headway AS
+CREATE MATERIALIZED VIEW route_headway AS
 WITH service_buckets AS (
   -- A single service_id can run in multiple buckets (e.g. a service
   -- that runs Sun-Fri provides samples to both weekday AND fri).
@@ -131,7 +126,6 @@ WHERE delta_sec IS NOT NULL
 GROUP BY route_id, direction_id, dow_bucket, hour_of_day
 HAVING COUNT(*) >= 3;
 
--- Unique index: (a) satisfies REFRESH ... CONCURRENTLY's requirement,
--- (b) supports the helper's hourly point lookup at sub-millisecond.
-CREATE UNIQUE INDEX IF NOT EXISTS route_headway_pk
+-- Unique index: point lookups by (route, direction, bucket, hour).
+CREATE UNIQUE INDEX route_headway_pk
   ON route_headway (route_id, direction_id, dow_bucket, hour_of_day);
