@@ -45,21 +45,12 @@ export async function addStopAndRouteInfo(its: Itinerary[]): Promise<void> {
     }
   const stopIds = [...new Set(places.map((p) => p.stop_id).filter((id): id is string => !!id))];
 
-  // A Tel Aviv weekend-feed stop ("tlv:123") is usually a national stop under
-  // another id; stop_aliases says which. Every other id is already ours.
-  const tlvIds = stopIds.filter((id) => id.startsWith("tlv:"));
-  const aliasRows = tlvIds.length
-    ? ((await sql`SELECT alias, stop_id FROM stop_aliases WHERE alias IN ${sql(tlvIds)}`) as Array<{ alias: string; stop_id: string }>)
-    : [];
-  const ours = new Map(stopIds.map((id) => [id, id]));
-  for (const a of aliasRows) ours.set(a.alias, a.stop_id);
-
   const [stopRows, routeRows] = await Promise.all([
     stopIds.length === 0
       ? []
       : (sql`
           SELECT stop_id, stop_name, stop_code, COALESCE(parent_station, stop_id) AS station
-          FROM stops WHERE stop_id IN ${sql([...new Set(ours.values())])}
+          FROM stops WHERE stop_id IN ${sql(stopIds)}
         ` as Promise<Array<{ stop_id: string; stop_name: string; stop_code: string | null; station: string }>>),
     routeIds.size === 0
       ? []
@@ -70,9 +61,8 @@ export async function addStopAndRouteInfo(its: Itinerary[]): Promise<void> {
 
   const stops = new Map(stopRows.map((r) => [r.stop_id, r]));
   for (const p of places) {
-    const s = p.stop_id ? stops.get(ours.get(p.stop_id) ?? p.stop_id) : undefined;
+    const s = p.stop_id ? stops.get(p.stop_id) : undefined;
     if (!s) continue;
-    p.stop_id = s.stop_id;
     p.name = s.stop_name;
     p.stop_code = s.stop_code ?? undefined;
     p.parent_station = s.station;
@@ -91,6 +81,15 @@ export async function addStopAndRouteInfo(its: Itinerary[]): Promise<void> {
       // Give trains a label so they show up (the app draws a train badge).
       if ((leg.route_type === 2 || isRail(leg.mode)) && !leg.route_short_name) leg.route_short_name = "רכבת";
     }
+}
+
+// Getting off a line to board the same line number again is a number clash
+// in the feed or a pointless change. Such itineraries are dropped unless
+// nothing else is left (late at night). Every train is labelled "רכבת", so a
+// change of trains is dropped too, as before the rebuild (docs/BACKLOG.md).
+export function changesToSameLine(it: Itinerary): boolean {
+  const names = transitLegs(it).map((l) => l.route_short_name ?? "");
+  return names.some((n, i) => i > 0 && n !== "" && n === names[i - 1]);
 }
 
 // ── Street-map gap repair ────────────────────────────────────────────────

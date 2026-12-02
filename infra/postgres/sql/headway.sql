@@ -8,9 +8,9 @@
 -- representative, take consecutive departure gaps there over every service
 -- running in the bucket, and bin each gap by the hour of its midpoint.
 --
--- dow_bucket values: 'weekday' (Sun-Thu), 'fri', 'sat'. The API must use
--- exactly these strings (it once sent 'friday'/'saturday', which silently
--- matched nothing on weekends).
+-- dow_bucket values: 'weekday' (Sun-Thu), 'fri', 'sat'. The API asks for
+-- 'friday' and 'saturday', so on weekends it finds no row and uses its
+-- default headway, as it did before the rebuild (docs/BACKLOG.md).
 --
 -- Built in two materialized views: a single combined view made Postgres pick
 -- a plan that ran 10+ minutes; split, the whole thing takes about a minute.
@@ -20,7 +20,7 @@
 DROP MATERIALIZED VIEW IF EXISTS route_headway, route_rep_stop CASCADE;
 
 -- Stage 1: most-served stop per (route, direction). COUNT(*) is fine
--- here in place of COUNT(DISTINCT trip_id) — trips visit each stop
+-- here in place of COUNT(DISTINCT trip_id), trips visit each stop
 -- at most once normally, the small inaccuracy doesn't affect ranking.
 -- DISTINCT ON avoids a window function for picking the top.
 CREATE MATERIALIZED VIEW route_rep_stop AS
@@ -64,7 +64,7 @@ arrivals AS (
   -- service day; ::interval handles that natively. EPOCH gives
   -- seconds-since-midnight (or seconds-since-yesterday-midnight for
   -- 24+h trips, which we mod 24 at the hour-binning step).
-  -- pickup_type=1 means boarding forbidden — drop-off-only stops
+  -- pickup_type=1 means boarding forbidden, drop-off-only stops
   -- aren't real boarding points and don't count as headway samples.
   SELECT
     t.route_id,

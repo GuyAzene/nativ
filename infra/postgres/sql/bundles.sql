@@ -1,6 +1,6 @@
 -- Corridor-bundle recovery for the OTP routing path.
 --
--- WHY: any Pareto/shortest-path router (OTP RAPTOR, MOTIS) prunes a frequent
+-- WHY: a Pareto/shortest-path router like OTP prunes a frequent
 -- parallel-line bundle when one faster line reaches the same transfer sooner --
 -- so a rider's real daily route (e.g. "24/25/125/126 -> 347", a zero-walk
 -- transfer) never appears. Moovit surfaces it because the BUNDLE is
@@ -13,8 +13,9 @@
 -- to arrive; the attractive SET is chosen greedily, and its effective wait is set
 -- by the COMBINED frequency. This function does NOT pick the set or compute the
 -- wait itself -- it returns the raw per-line ingredients (headway h_i and
--- ride-to-transfer r_i) and the caller (apps/api/src/routes/plan/bundle.ts) runs
--- the greedy attractive-set + variance-corrected wait. Keeping the math in TS
+-- ride-to-transfer r_i) and the caller (apps/api/src/plan/candidates/bundles.ts,
+-- with the math in plan/common-lines.ts) runs the greedy attractive-set +
+-- variance-corrected wait. Keeping the math in TS
 -- lets the SAME formula score OTP single-line cards (a size-1 bundle) and these
 -- recovered bundles in one cost space (unified non-dominated-bundle ranking).
 --
@@ -53,7 +54,7 @@ CREATE MATERIALIZED VIEW route_rep_trip AS
 CREATE UNIQUE INDEX route_rep_trip_route_idx ON route_rep_trip(route_id);
 
 -- ── Per-route representative stop sequence, as an INDEXED matview ────────────
--- This is exactly what the function's `rseq` CTE computed per request — but a CTE
+-- This is exactly what the function's `rseq` CTE computed per request, but a CTE
 -- referenced multiple times is ALWAYS materialized by PostgreSQL WITHOUT indexes,
 -- which forced the xfer join into a giant nested-loop over a materialized blob
 -- (the 6-9s / 30s combinatorial cost). Precomputing it as a real matview with
@@ -182,8 +183,7 @@ WHERE hw IS NOT NULL          -- only lines that actually run at this day/hour
 GROUP BY b_route, b_name, transfer_stop, board_parent
 HAVING count(DISTINCT a_name) >= p_min_lines;
 $$;
--- Real-schedule trip construction for recovered corridor bundles (research6
--- Stage 1). OTP prunes the bundle's member lines, so the bundle card has no real
+-- Real-schedule trip construction for recovered corridor bundles. OTP prunes the bundle's member lines, so the bundle card has no real
 -- itinerary and we used to SYNTHESIZE one from headway medians -> blank boarding
 -- stop, no access walk, no headsign, and a too-late/imprecise board time.
 --

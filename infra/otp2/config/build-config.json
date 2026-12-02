@@ -10,11 +10,6 @@
       "type": "gtfs",
       "feedId": "IL",
       "source": "IL.gtfs.zip"
-    },
-    {
-      "type": "gtfs",
-      "feedId": "TLV",
-      "source": "TLV.gtfs.zip"
     }
   ]
 }

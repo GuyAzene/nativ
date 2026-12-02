@@ -13,7 +13,9 @@
 --   (b) within 300 m and exactly the same name (big junctions like
 --       האוניברסיטה/חיים לבנון whose diagonal corners are ~140 m apart)
 -- Clusters are connected components of those links. Stops the feed already
--- parents are left alone. Single-pole "clusters" get no parent.
+-- parents are left alone. Single-pole "clusters" get no parent. Stops added
+-- from the Tel Aviv weekend feed ("tlv:...") are left out, so they never
+-- change a national station.
 --
 -- OTP does not see these (it gets the feed as published); only the API's SQL
 -- uses them.
@@ -26,6 +28,7 @@ WITH RECURSIVE
     SELECT stop_id, stop_name, geom
       FROM stops
      WHERE parent_station IS NULL AND COALESCE(location_type, 0) = 0
+       AND stop_id NOT LIKE 'tlv:%'
   ),
   name_words AS (
     SELECT c.stop_id, c.geom, btrim(w) AS word

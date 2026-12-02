@@ -1,11 +1,7 @@
 // OpenTripPlanner client: asks OTP's GTFS GraphQL API for itineraries.
 //
-// OTP prefixes every id with the feed it came from:
-//   "IL:14319"  national MoT feed   -> "14319"      (our ids as-is)
-//   "TLV:5"     Tel Aviv weekend    -> "tlv:5"      (how load-feed.sh stores them)
-// toOurId() does that mapping. Stop ids from the Tel Aviv feed still need
-// one more step (stop_aliases, done in plan/itinerary.ts) because most of
-// those stops are national stops under another id.
+// OTP prefixes every id with its feed ("IL:14319"); the graph holds only
+// the national feed, whose ids are ours as they are. toOurId() strips it.
 
 import { config } from "./config";
 
@@ -50,11 +46,7 @@ export class OtpError extends Error {
 
 export function toOurId(gtfsId: string | null | undefined): string | undefined {
   if (!gtfsId) return undefined;
-  const i = gtfsId.indexOf(":");
-  if (i < 0) return gtfsId;
-  const feed = gtfsId.slice(0, i);
-  const id = gtfsId.slice(i + 1);
-  return feed === "TLV" ? `tlv:${id}` : id;
+  return gtfsId.slice(gtfsId.indexOf(":") + 1);
 }
 
 // OTP's `plan` takes the feed's local wall clock (Asia/Jerusalem).

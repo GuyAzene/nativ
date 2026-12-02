@@ -7,7 +7,7 @@
 # graph and the database always come from the same feed.
 #
 # 1. fetch the pinned OTP jar (checksum-verified) and the OSM street map
-# 2. stage the inputs: sanitized national + Tel Aviv feeds, OSM, configs, jar
+# 2. stage the inputs: the sanitized national feed, OSM, configs, jar
 # 3. build the graph in a one-off container whose memory limit is the heap
 #    plus overhead (an inherited small limit used to kill the build silently);
 #    an out-of-memory failure is reported as such
@@ -18,8 +18,8 @@
 #
 # Environment (all optional):
 #   NATIV_DATA_DIR      downloads and staging (default <repo>/data)
-#   OTP_BUILD_HEAP      Java heap for the build, in GB (default 8: measured peak 9.0 GB
-#                       resident, 100 s; 5 runs out of memory)
+#   OTP_BUILD_HEAP      Java heap for the build, in GB (default 10: measured peak
+#                       11.2 GB resident, 150 s; 8 runs out of memory)
 #   OTP_BUILD_NATIVE=1  build with the host's java, not Docker (Macs whose Docker VM is small)
 #   OTP_VOLUME          volume OTP serves from (default: the one volume named *otp2-data);
 #                       "none" = build only, install nothing
@@ -43,7 +43,7 @@ DOWNLOADS="$DATA_DIR/downloads"
 STAGE="$DATA_DIR/otp-build"
 JAR="$DOWNLOADS/otp-$OTP_VERSION-shaded.jar"
 OSM="$DOWNLOADS/israel-and-palestine-latest.osm.pbf"
-HEAP_GB="${OTP_BUILD_HEAP:-8}"
+HEAP_GB="${OTP_BUILD_HEAP:-10}"
 HEAP_GB="${HEAP_GB%[gG]}"
 OTP_CONTAINER="${OTP_CONTAINER:-nativ-otp2}"
 BUILD_VOLUME="nativ-otp-build"
@@ -85,22 +85,8 @@ stage_inputs() {
   rm -rf "$STAGE"
   mkdir -p "$STAGE"
   python3 "$HERE/sanitize_gtfs.py" "$DOWNLOADS/israel-public-transportation.zip" "$STAGE/IL.gtfs.zip"
-  if [ -f "$DOWNLOADS/tlv-gtfs.zip" ]; then
-    python3 "$HERE/sanitize_gtfs.py" "$DOWNLOADS/tlv-gtfs.zip" "$STAGE/TLV.gtfs.zip"
-  else
-    echo "WARNING: no Tel Aviv weekend feed; the graph has national service only"
-  fi
   cp "$OSM" "$STAGE/"
   cp "$HERE"/config/*.json "$STAGE/"
-  # build-config lists the TLV feed; drop it when the zip is missing.
-  if [ ! -f "$STAGE/TLV.gtfs.zip" ]; then
-    python3 - "$STAGE/build-config.json" <<'PY'
-import json, sys
-p = sys.argv[1]; c = json.load(open(p))
-c["transitFeeds"] = [f for f in c["transitFeeds"] if f["feedId"] != "TLV"]
-json.dump(c, open(p, "w"), indent=2)
-PY
-  fi
   cp "$JAR" "$STAGE/otp.jar"
   ls -l "$STAGE"
 }
@@ -120,7 +106,7 @@ restart_serve() {
 }
 
 # Make sure the build fits in memory: the heap + 1 GB for the JVM itself
-# (an 8 GB heap peaked at 9.0 GB resident). If not, stop the OTP server for
+# (a 10 GB heap peaked at 11.2 GB resident). If not, stop the OTP server for
 # the duration of the build.
 make_room() {
   local need=$(( HEAP_GB * 1024 + 1024 )) avail

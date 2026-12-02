@@ -12,7 +12,7 @@
 -- stop_times -> trips is deliberately left out: it slows the 12M-row load and
 -- buys nothing at this scale.
 
-DROP TABLE IF EXISTS stop_aliases, shapes, stop_times, trips, calendar, routes, stops, agency CASCADE;
+DROP TABLE IF EXISTS shapes, stop_times, trips, calendar, routes, stops, agency CASCADE;
 
 CREATE TABLE agency (
   agency_id        text PRIMARY KEY,
@@ -93,12 +93,4 @@ CREATE TABLE shapes (
   shape_pt_lon      double precision NOT NULL,
   shape_pt_sequence integer NOT NULL,
   PRIMARY KEY (shape_id, shape_pt_sequence)
-);
-
--- Stop ids from the Tel Aviv weekend feed, mapped to ours ("tlv:<id>" ->
--- stop_id). Filled by tlv_merge.sql; exists (empty) even when that feed is
--- missing, so the API's lookups never hit a missing table.
-CREATE TABLE stop_aliases (
-  alias   text PRIMARY KEY,
-  stop_id text NOT NULL
 );
