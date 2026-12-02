@@ -1,13 +1,9 @@
-# Nativ API (Bun + Hono + Zod). SINGLE SOURCE OF TRUTH (env-neutral base).
-# This one file IS the API's deploy definition for BOTH local dev and Dokploy:
-#   - Local dev:  aggregated by the repo-root compose.yml (+ override adds the host port).
-#   - Dokploy:    this file IS the composePath of the dedicated `nativ-api` Compose app
-#                 (its own independent deploy/redeploy, the CI auto-deploy target).
-# Reaches the data layer by CONTAINER NAME (nativ-pg / nativ-otp2), which resolves both
-# locally (one project network) and on Dokploy (cross-app over dokploy-network). No
-# depends_on here (the data services live in a SEPARATE Dokploy app) — restart + the
-# client's own retry handle ordering; the local root compose adds depends_on.
-name: nativ-api
+# The API container. One definition used everywhere: local dev includes it
+# from the repo-root compose.yml (the override adds the host port), and
+# production includes it through infra/dokploy/api.compose.yml (the
+# `nativ-api` Dokploy app, which CI redeploys).
+# It reaches Postgres and OTP by container name (nativ-pg, nativ-otp2).
+# Every setting is explained in apps/api/src/config.ts.
 
 services:
   api:
@@ -16,9 +12,8 @@ services:
       dockerfile: Dockerfile
     container_name: nativ-api
     restart: unless-stopped
-    # Memory ceiling (stateless API; steady RSS ~0.1-0.4G). Caps any residual leak so it's
-    # OOM-killed + self-healed by restart instead of swap-storming pg/otp2/the build. Both
-    # syntaxes (docker compose up / swarm stack deploy).
+    # Uses 0.1-0.4 GB; the cap turns a leak into a restart instead of
+    # starving Postgres and OTP.
     mem_limit: 1.5g
     deploy:
       resources:
@@ -35,33 +30,20 @@ services:
       PGPORT: 5432
       PGDATABASE: nativ
       PGUSER: nativ
-      # Secret (Infisical in prod; .env fallback for local dev).
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      # OTP2 is THE router (POST /plan), reached by container name on the shared network.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}   # secret
       OTP2_URL: ${OTP2_URL:-http://nativ-otp2:8080}
-      # Realtime: the API queries MoT SIRI DIRECTLY (live departures + vehicle positions),
-      # no bridge. Secrets (Infisical); IP-locked + key-gated, so present only on the
-      # allowlisted host; unset elsewhere keeps realtime off (static schedule only).
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Live data. Secrets, and the MoT endpoint only answers the allowlisted
+      # production host; without them the API serves timetables only.
       MOT_SIRI_BASE_URL: ${MOT_SIRI_BASE_URL:-}
       MOT_SIRI_KEY: ${MOT_SIRI_KEY:-}
-      # Background snapshot poller: keeps live vehicle positions warm + archives them.
-      # >0 enables it (prod); unset/0 = on-demand fetch per request (local dev).
       SIRI_POLL_INTERVAL_MS: ${SIRI_POLL_INTERVAL_MS:-15000}
-      # Archive each snapshot's positions into veh_obs (training data for the historic
-      # per-segment travel-time model). Best-effort; "true" to enable (prod).
       ARCHIVE_POSITIONS: ${ARCHIVE_POSITIONS:-true}
-      # Staleness ceiling (ms) for a SIRI fix to still back a live "Now". Default 120000.
       SIRI_STALE_MS: ${SIRI_STALE_MS:-120000}
-      # 1 => log the SIRI->GTFS join diagnostic per /upcoming. Off by default.
       SIRI_DEBUG: ${SIRI_DEBUG:-}
-      # 1 => mount /debug/heap + /debug/heap-snapshot (tailnet-only; not in the public allowlist).
-      # Off by default; flip on only while hunting a memory creep.
       DEBUG_HEAP: ${DEBUG_HEAP:-}
-      # Postgres pool/timeout bounds (see apps/api/src/db.ts). Defaults are sane for the 4-core box.
       PG_POOL_MAX: ${PG_POOL_MAX:-12}
       PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-15000}
-      # Public allowlist (Cloudflare edge): only these path prefixes are reachable publicly.
       PUBLIC_ROUTE_ALLOWLIST: ${PUBLIC_ROUTE_ALLOWLIST:-/health,/stops,/plan,/lines}
-      # Shown in the OpenAPI servers list (/docs). The product domain.
       PUBLIC_API_URL: ${PUBLIC_API_URL:-https://api.nativ-app.com}
       TZ: Asia/Jerusalem

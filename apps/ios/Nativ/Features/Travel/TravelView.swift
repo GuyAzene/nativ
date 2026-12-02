@@ -233,7 +233,7 @@ struct TravelView: View {
                     ], selection: $mode)
                     .frame(height: 32)
                     if mode == .find {
-                        // No Departure/Filter pills here — like Ruter, they appear
+                        // No Departure/Filter pills here, like Ruter, they appear
                         // only once a destination is chosen (the results view).
                         fromToCard
                         Divider()

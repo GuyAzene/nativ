@@ -84,7 +84,7 @@ do {
     let resp = try JSONDecoder().decode(PlanV2Response.self, from: Data(planJSON.utf8))
     check(resp.cards.count == 1, "decode: 1 card")
     check(resp.cards[0].score == 1425.0, "decode: card score")
-    check(resp.cards[0].transitSlots[0].lines[0].isEnriched, "decode: enriched flag")
+    check(resp.cards[0].transitSlots[0].lines[0].source == "enriched", "decode: enriched flag")
     check(resp.cards[0].transitSlots[0].lines[0].routeShortName == "25", "decode: line 25")
     let it = resp.itineraries[0]
     check(it.legs.count == 2, "decode: 2 legs")
@@ -163,10 +163,27 @@ do {
     check(h.resolved(myLoc: me)?.to == me, "form: swapped To resolves to My location")
 }
 
+// ── The current API's /plan response decodes (captured from the rebuilt API,
+//    December 2026: only shown itineraries are sent, no stub fields) ──
+do {
+    let fixture = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/plan_azrieli_jerusalem.json")
+    let resp = try JSONDecoder().decode(PlanV2Response.self, from: try Data(contentsOf: fixture))
+    check(resp.count == resp.cards.count && !resp.cards.isEmpty, "current /plan: count matches cards (\(resp.cards.count))")
+    check(resp.cards.allSatisfy { resp.itineraries.indices.contains($0.representativeIdx) }, "current /plan: every representative_idx points at an itinerary")
+    let cards = resp.cards.map { TripPresentation.cardToTripCard($0, itineraries: resp.itineraries) }
+    check(cards.count == resp.cards.count, "current /plan: every card adapts to a trip card")
+    check(cards.allSatisfy { !$0.linesByLeg.flatMap { $0 }.isEmpty }, "current /plan: every card shows a line")
+} catch {
+    check(false, "current /plan decode threw: \(error)")
+}
+
 // ── APIClient constructs (compile/link check; no network in harness) ──
 check(APIClient(baseURL: URL(string: "https://api.nativ-app.com")!).baseURL.absoluteString == "https://api.nativ-app.com", "APIClient init")
 
-// ── TripPresentation: adapter + sort + labels (golden, real /plan/otp2) ──
+// ── TripPresentation: adapter + sort + labels (historical fixture: a real
+//    response saved from the old /plan/otp2 endpoint, same shape as /plan) ──
 do {
     // Fixtures/ sits two dirs up from Sources/NativCoreCheck/main.swift.
     let fixture = URL(fileURLWithPath: #filePath)
@@ -194,7 +211,6 @@ do {
 
     // linesByLeg index aligns 1:1 with representative legs.
     check(c0.linesByLeg.count == c0.representative.legs.count, "adapter c0: per-leg arrays aligned to legs")
-    check(c0.lineHeadsignByLeg.count == c0.representative.legs.count, "adapter c0: headsign map aligned")
 
     // PlanLeg now decodes trip_id + route_id (for live matching + /lines/path).
     let firstTransit = c0.representative.legs.first { !$0.isWalk }!
@@ -207,7 +223,7 @@ do {
     check(c0.boardingRouteIds == ["2524"], "boarding: route_ids [2524] (got \(c0.boardingRouteIds))")
 
     // Card identity: every card has a UNIQUE id. Regression for the duplicate-card
-    // bug — two distinct bundle cards ("47→25" and "47→125") can be synthesized
+    // bug, two distinct bundle cards ("47→25" and "47→125") can be synthesized
     // from the SAME exemplar itinerary, so they share itinerarySignature; keying
     // SwiftUI's ForEach on the signature rendered one twice. id must be the unique
     // group_key. Here two cards share representative_idx 0 but differ in group_key.

@@ -4,7 +4,7 @@ import NativCore
 
 /// Backs the live-line screen: loads the line's path + stops once, then polls
 /// live vehicle positions on an interval. Vehicle errors are swallowed (keep
-/// the last good positions) so a transient bridge blip never blanks the map.
+/// the last good positions) so a transient realtime blip never blanks the map.
 @MainActor
 @Observable
 final class LineDetailViewModel {
@@ -67,7 +67,7 @@ final class LineDetailViewModel {
         } catch is CancellationError {
             // ignore
         } catch {
-            // keep the last vehicles; transient bridge error
+            // keep the last vehicles; transient realtime error
         }
     }
 }

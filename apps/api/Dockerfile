@@ -15,7 +15,7 @@ COPY certs ./certs
 
 # The MoT SIRI endpoint serves an incomplete TLS chain; supply the vendored
 # intermediate (a public DigiCert/GeoTrust CA, not a secret) so Bun's fetch
-# can verify it when the API calls SIRI directly. Same cert the bridge uses.
+# can verify it when the API calls SIRI.
 ENV NODE_EXTRA_CA_CERTS=/app/certs/GeoTrustTLSRSACAG1.pem
 
 EXPOSE 3000

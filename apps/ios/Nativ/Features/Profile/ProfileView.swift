@@ -35,7 +35,7 @@ struct ProfileView: View {
                 Section {
                     Label("About Nativ", systemImage: "info.circle")
                 } footer: {
-                    Text("Nativ — public transport for Israel.")
+                    Text("Nativ: public transport for Israel.")
                 }
             }
             .navigationTitle("You")

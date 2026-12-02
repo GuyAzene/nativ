@@ -9,7 +9,6 @@ public struct NearbyStop: Codable, Sendable, Identifiable, Hashable {
     public let stopLon: Double
     public let parentStation: String
     public let distanceM: String        // server sends numeric-as-string
-    public var distanceMeters: Double? { Double(distanceM) }
     enum CodingKeys: String, CodingKey {
         case stopId = "stop_id", stopCode = "stop_code", stopName = "stop_name"
         case stopLat = "stop_lat", stopLon = "stop_lon"

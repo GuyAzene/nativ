@@ -35,10 +35,10 @@ struct LineDetailView: View {
         .task { await vm.load(tripId: tripId) }
         // Fit the camera once the path arrives.
         .onChange(of: vm.routeId) { _, id in if id != nil { fitPath() } }
-        // Live vehicle polling — starts once the path (and thus route_id) loads.
-        // 6s cadence so movement feels live; the bridge refreshes its snapshot
-        // every ~15s, so this re-reads new positions within a few seconds of
-        // each bridge update rather than in chunky 12s steps.
+        // Live vehicle polling, starts once the path (and thus route_id) loads.
+        // 6s cadence so movement feels live; the API refreshes its SIRI
+        // snapshot every ~15s, so this re-reads new positions within a few
+        // seconds of each update rather than in chunky 12s steps.
         .task(id: vm.routeId) {
             guard vm.routeId != nil else { return }
             var n = 0

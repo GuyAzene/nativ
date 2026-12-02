@@ -22,7 +22,7 @@ public enum Polyline {
                 shift += 5
                 if b < 0x20 { break }
             }
-            // (result >> 1) ^ -(result & 1) — zig-zag decode
+            // (result >> 1) ^ -(result & 1): zig-zag decode
             return (result & 1) != 0 ? ~(result >> 1) : (result >> 1)
         }
 

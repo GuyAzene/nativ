@@ -1,5 +1,1 @@
-# OTP2 engine working dir + downloaded artifacts (per-machine, large)
-data/
-*.jar
 .env
-*.log

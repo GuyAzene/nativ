@@ -33,7 +33,7 @@ public enum Operators {
         }
         return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
     }
-    /// #FFFFFF or #0A0A0A — whichever gives higher WCAG contrast on `bgHex`.
+    /// #FFFFFF or #0A0A0A, whichever gives higher WCAG contrast on `bgHex`.
     public static func contrastTextColor(_ bgHex: String) -> String {
         let l = relativeLuminance(hexToRgb(bgHex))
         let whiteContrast = (1 + 0.05) / (l + 0.05)

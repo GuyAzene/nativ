@@ -1,20 +1,21 @@
 import { z } from "zod";
+import { config } from "./config";
 import { planRequest } from "./schemas";
 
 // OpenAPI 3.1 document for the Nativ API, served at GET /openapi and explored
-// interactively at GET /docs (Scalar). The complex part — the POST /plan request
-// body — is GENERATED from the real Zod schema (z.toJSONSchema), so it can't
+// interactively at GET /docs (Scalar). The complex part, the POST /plan request
+// body, is GENERATED from the real Zod schema (z.toJSONSchema), so it can't
 // drift from what the endpoint accepts. The simple GET query params are described
 // inline below; keep them in step with the route files (they're trivial).
 //
 // Note: /docs + /openapi are NOT in the public Cloudflare allowlist (see index.ts),
-// so they're reachable over the tailnet / direct only — an admin API explorer.
+// so they're reachable over the tailnet / direct only, an admin API explorer.
 
 const planBody = z.toJSONSchema(planRequest, { target: "draft-2020-12" });
 
 // The public base URL (Cloudflare tunnel) shown in the explorer's server list.
 // Override per-deployment with PUBLIC_API_URL; default is the reference domain.
-const PUBLIC_API_URL = process.env.PUBLIC_API_URL ?? "https://api.nativ-app.com";
+const PUBLIC_API_URL = config.publicApiUrl;
 
 const num = (description: string, extra: Record<string, unknown> = {}) => ({
   schema: { type: "number", ...extra },
@@ -31,9 +32,8 @@ export const openapiDoc = {
     title: "Nativ API",
     version: "1.0.1",
     description:
-      "Israel public-transit journey planner. OTP2 routing + a Postgres curation/" +
-      "enrichment pipeline + a live MoT SIRI overlay. The /plan pipeline is x-rayed " +
-      "in infra/diagrams/pipeline.svg; the full PlanV2 response shape is in docs/SYSTEM_MAP.md §5b.",
+      "Israel public-transit journey planner: OTP routing, a curation pass over its " +
+      "results, and live MoT SIRI departures. How /plan works: docs/ROUTING.md.",
   },
   servers: [
     { url: PUBLIC_API_URL, description: "public (Cloudflare tunnel; allowlisted routes only)" },
@@ -82,7 +82,7 @@ export const openapiDoc = {
           { name: "id", in: "path", required: true, ...str("stop_id") },
           { name: "minutes", in: "query", ...num("Look-ahead window (1..360), default 60") },
           { name: "limit", in: "query", ...num("Max departures (1..100), default 20") },
-          { name: "routes", in: "query", ...str("Comma-separated route_ids — scope the board to a line group (e.g. the boarding bundle)") },
+          { name: "routes", in: "query", ...str("Comma-separated route_ids: scope the board to a line group (e.g. the boarding bundle)") },
           { name: "at", in: "query", ...str("ISO instant to anchor the board at instead of 'now' (future-dated trips show schedule, no live dots)", { format: "date-time" }) },
         ],
         responses: { "200": { description: "Departures (realtime flag per row)" }, "400": { description: "Invalid query" } },
@@ -91,8 +91,8 @@ export const openapiDoc = {
     "/plan": {
       post: {
         tags: ["plan"],
-        summary: "Plan a journey (OTP2 + 14-stage curation)",
-        description: "Returns up to 6 curated cards + itineraries (PlanV2Response — see SYSTEM_MAP §5b).",
+        summary: "Plan a journey (OTP2, then curation into cards)",
+        description: "Returns up to 6 curated cards + itineraries (PlanV2Response; the iOS types in apps/ios/NativCore/Sources/NativCore/Models/Plan.swift).",
         requestBody: {
           required: true,
           content: { "application/json": { schema: planBody } },

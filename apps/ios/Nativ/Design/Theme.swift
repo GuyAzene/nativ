@@ -6,18 +6,12 @@ import NativCore
 enum Theme {
     /// Neutral, UNBRANDED accent (system blue), per the Ruter-inspired dark
     /// direction. No orange for now ("Moovit is too orange"). This is the one
-    /// knob to flip when we do a real branding pass later — see
-    /// design-references/DESIGN_NOTES.md. Used for active selection, links,
+    /// knob to flip when we do a real branding pass later. Used for active selection, links,
     /// primary affordances. Operator/line colors are separate (functional).
     static let accent = Color.blue
 
     static let liveGreen = Color.green
     static let lateOrange = Color.orange
-
-    /// Sheet / elevated-surface fill in the dark theme.
-    static let sheetBackground = Color(.secondarySystemBackground)
-    /// App background behind the map and content.
-    static let appBackground = Color(.systemBackground)
 }
 
 extension Color {

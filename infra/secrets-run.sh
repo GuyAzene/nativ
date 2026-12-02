@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Optional secret injection — keeps the project deployment-agnostic.
+# Optional secret injection, which keeps the project deployment-agnostic.
 #
 #   ./infra/secrets-run.sh <command> [args...]
 #

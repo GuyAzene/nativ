@@ -1,43 +1,26 @@
-import { SQL } from 'bun';
+// The Postgres client (bun:sql). Queries are tagged templates, so every value
+// is sent as a parameter: sql`SELECT * FROM stops WHERE stop_id = ${id}`.
+// For an IN list pass an array through sql(): sql`... IN ${sql(ids)}`.
 
-const required = (name: string) => {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is not set`);
-  return value;
-};
-
-// Prefer POSTGRES_PASSWORD (the Infisical secret name, the source of
-// truth) and fall back to PGPASSWORD for compatibility. The API
-// container is launched via `infisical run`, which injects
-// POSTGRES_PASSWORD; the value no longer lives in any .env file.
-const requiredAny = (...names: string[]) => {
-  for (const name of names) {
-    const value = process.env[name];
-    if (value) return value;
-  }
-  throw new Error(`none of ${names.join(', ')} is set`);
-};
+import { SQL } from "bun";
+import { config } from "./config";
 
 export const sql = new SQL({
-  hostname: process.env.PGHOST ?? 'localhost',
-  port: Number(process.env.PGPORT ?? 5432),
-  database: required('PGDATABASE'),
-  username: required('PGUSER'),
-  password: requiredAny('POSTGRES_PASSWORD', 'PGPASSWORD'),
-
-  // Bounded pool so a /plan burst (build_bundle_trip / recover_corridor_bundles fan-out) can't
-  // open unbounded backends. Times are SECONDS; don't set idle/lifetime too low (Bun can cut
-  // in-flight queries). max stays well under pg's max_connections.
-  max: Number(process.env.PG_POOL_MAX ?? 12),
+  hostname: config.pg.host,
+  port: config.pg.port,
+  database: config.pg.database,
+  username: config.pg.user,
+  password: config.pg.password,
+  // A bounded pool, so a burst of /plan requests can't open unbounded
+  // connections. Times are in seconds.
+  max: config.pg.poolMax,
   idleTimeout: 30,
   maxLifetime: 1800,
   connectionTimeout: 10,
-
-  // Per-connection runtime params. statement_timeout is the RESOURCE backstop: the in-handler
-  // Promise.race only ABANDONS a slow query (plan-otp.ts) — the pg backend keeps scanning + holding
-  // memory until cancelled server-side. idle_in_transaction guards a leaked open transaction.
   connection: {
-    statement_timeout: Number(process.env.PG_STATEMENT_TIMEOUT_MS ?? 15000),
-    idle_in_transaction_session_timeout: 30000,
+    // Server-side backstop: a query the API stopped waiting for is cancelled
+    // by Postgres instead of running on.
+    statement_timeout: config.pg.statementTimeoutMs,
+    idle_in_transaction_session_timeout: 30_000,
   },
 });

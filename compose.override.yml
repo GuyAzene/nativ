@@ -1,21 +1,12 @@
-# Local-dev overrides (auto-applied by `docker compose up` from the repo root).
-# Production (Dokploy) uses the bases as-is and never sees this file.
-#   - Host ports for direct access (loopback only).
-#   - otp2: swap the named volume for the on-disk graph (./infra/otp2/data) + the pinned jar,
-#     so the local `make otp2-setup` build workflow (writes ./data) keeps working unchanged.
+# Local development only (docker compose applies it automatically from the
+# repo root): host ports on loopback. Production never sees this file.
 services:
   postgres:
     ports:
-      - "127.0.0.1:5432:5432"
-
+      - "127.0.0.1:${PG_HOST_PORT:-5432}:5432"
   otp2:
     ports:
-      - "127.0.0.1:8082:8080"
-    user: "${OTP2_UID:-0}:${OTP2_GID:-0}"
-    volumes:
-      - ./infra/otp2/data:/var/opentripplanner
-      - ./infra/otp2/otp-2.6.0-shaded.jar:/var/opentripplanner/otp.jar:ro
-
+      - "127.0.0.1:${OTP2_HOST_PORT:-8082}:8080"
   api:
     ports:
       - "${API_HOST_BIND:-127.0.0.1}:${API_HOST_PORT:-3000}:3000"

@@ -1,14 +1,8 @@
-# OTP2 routing engine — THE router (POST /plan). SINGLE SOURCE OF TRUTH (env-neutral base).
-# Uses the upstream eclipse-temurin JRE directly (guaranteed ARM64). It only SERVES a
-# pre-built graph (java --load); the graph + the pinned OTP jar live INSIDE the otp2-data
-# named volume (seeded by setup.sh locally / rebuild-otp.sh on Dokploy).
-#
-# Single jar path everywhere: /var/opentripplanner/otp.jar (in the volume). The local-dev
-# override (repo-root compose.override.yml) swaps the named volume for the ./data + jar
-# bind-mounts and adds the loopback host port.
-#   - Local:  aggregated by the repo-root compose.yml.   `make up` / `make otp2-up`
-#   - Dokploy: aggregated by infra/dokploy/data.compose.yml (the data-layer app).
-name: nativ-otp2
+# OpenTripPlanner: the router behind POST /plan. It serves a pre-built graph
+# from the otp2-data volume; infra/otp2/build-graph.sh builds the graph and
+# copies it (and the matching OTP jar) into that volume.
+# Used through `include:` by the repo-root compose.yml (local) and
+# infra/dokploy/data.compose.yml (production).
 
 services:
   otp2:
@@ -16,14 +10,12 @@ services:
     container_name: nativ-otp2
     hostname: otp2
     restart: unless-stopped
-    # Memory ceiling: ~3G serve heap + JVM/Metaspace/GC overhead. Both syntaxes so the limit
-    # applies under `docker compose up` (mem_limit) AND swarm `stack deploy`
-    # (deploy.resources). A breach is OOM-killed + self-healed by restart, never swap-storms the box.
-    mem_limit: 4g
+    # Serving heap + JVM overhead. The Israel graph needs ~3 GB of heap to serve.
+    mem_limit: ${OTP2_MEM_LIMIT:-4g}
     deploy:
       resources:
         limits:
-          memory: 4g
+          memory: ${OTP2_MEM_LIMIT:-4g}
     logging:
       driver: json-file
       options:
@@ -32,8 +24,6 @@ services:
     working_dir: /var/opentripplanner
     environment:
       TZ: Asia/Jerusalem
-    # Serve a pre-built graph. Heap right-sized to the ~358MB graph (3G = ~8x headroom for the
-    # routing working set + G1GC); was 8g, which over-committed the shared box. Override via env.
     command: >
       java -Xmx${OTP2_SERVE_XMX:-3g} -XX:+UseG1GC
       -jar /var/opentripplanner/otp.jar --load /var/opentripplanner

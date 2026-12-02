@@ -6,8 +6,7 @@ RUN apt-get update \
         postgresql-16-postgis-3-scripts \
     && rm -rf /var/lib/apt/lists/*
 
-# Bake the one-time init (PostGIS extensions, 01-postgis.sql) into the image so a FRESH
-# data volume self-initializes identically in local dev and on Dokploy — no init bind-mount
-# needed anywhere. Runs only when the data dir is empty (postgres entrypoint behaviour), so
-# it's a no-op on the existing populated volumes.
+# The one-time init (init/01-extensions.sql: PostGIS) is part of the image, so
+# a fresh data volume sets itself up the same way locally and on Dokploy. The
+# postgres entrypoint runs it only when the data directory is empty.
 COPY init/ /docker-entrypoint-initdb.d/

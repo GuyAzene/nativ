@@ -1,81 +1,62 @@
-#!/bin/sh
-# Whitelisted host-ops surface for the Nativ stack.
+#!/usr/bin/env bash
+# The allowed operations on the production host, in one place:
 #
-# Invoked by Dokploy Server Jobs (host-level cron — see infra/dokploy/nightly.sh)
-# and runnable by hand:  infra/dokploy/nativ-ops.sh <op>  (reads $1, or
-# $SSH_ORIGINAL_COMMAND when forced via a restricted SSH key). This is the single
-# host-side definition of refresh-db / rebuild-otp / api-deploy / backup /
-# validate / health. (Previously under infra/kestra/; Kestra was retired in favour
-# of Dokploy, which runs the same ops.)
-set -eu
-
-# Repo root: NATIV_REPO_PATH if set, else derived from this script's own location
-# (infra/dokploy/nativ-ops.sh -> ../.. = repo root), so it's not tied to any path.
-REPO="${NATIV_REPO_PATH:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)}"
+#   infra/dokploy/nativ-ops.sh <op>
+#
+# Run by the nightly (nightly.sh) and by hand. Also usable as the forced
+# command of a restricted SSH key (the op is then read from
+# $SSH_ORIGINAL_COMMAND), which is why anything not listed is refused.
+#
+#   backup       pg_dump to $BACKUP_DIR (default ~/nativ-backups), keep 14 days
+#   load-feed    download + load the transit feeds (infra/postgres/load-feed.sh)
+#   build-graph  rebuild the OTP graph from that feed (infra/otp2/build-graph.sh)
+#   warmup       fire a few real trips so the first rider query is fast
+#   health       /health and one real /plan through the API
+#   memory       print each container's memory use (to spot slow growth)
+set -Eeuo pipefail
+REPO="${NATIV_REPO_PATH:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 cd "$REPO"
+. infra/lib.sh
+
 op="${SSH_ORIGINAL_COMMAND:-${1:-}}"
-log() { echo "[nativ-ops $(date '+%H:%M:%S')] $*"; }
+API="${API_URL:-http://nativ-api:3000}"
+
+backup() {
+  local dir="${BACKUP_DIR:-$HOME/nativ-backups}" out size
+  mkdir -p "$dir"
+  out="$dir/nativ_$(date +%Y%m%d_%H%M%S).sql.gz"
+  docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" "$PG_DB" | gzip >"$out"
+  size=$(file_size "$out")
+  echo "wrote $out ($size bytes)"
+  [ "$size" -gt 1000000 ] || { echo "backup is under 1 MB, the dump failed"; return 1; }
+  find "$dir" -name 'nativ_*.sql.gz' -mtime +14 -delete
+}
+
+health() {
+  curl -fsS --max-time 10 "$API/health" >/dev/null
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST "$API/plan" \
+    -H 'content-type: application/json' \
+    -d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":31.78,"lon":35.21}}')
+  echo "POST /plan answered HTTP $code"
+  [ "$code" = 200 ]
+}
 
 case "$op" in
-  refresh-db)
-    log "GTFS DB refresh (no OTP rebuild)"
-    exec env SKIP_OTP_REBUILD=1 make db-refresh
-    ;;
-  rebuild-otp)
-    log "OTP2 graph rebuild (Dokploy: build fresh graph -> sync into the volume -> restart serve)"
-    exec sh "$REPO/infra/dokploy/rebuild-otp.sh"
-    ;;
-  api-deploy)
-    log "API rebuild + restart + warmup"
-    exec make api-deploy
-    ;;
-  backup)
-    log "pg_dump backup"
-    # Outside the repo (the old $REPO/backups got created root-owned by the retired
-    # OS cron). Override with BACKUP_DIR; default to the running user's home.
-    BK="${BACKUP_DIR:-$HOME/nativ-backups}"
-    mkdir -p "$BK"
-    OUT="$BK/nativ_$(date +%Y%m%d_%H%M%S).sql.gz"
-    docker exec nativ-pg pg_dump -U nativ nativ | gzip > "$OUT"
-    SZ=$(stat -c%s "$OUT")
-    log "wrote $OUT ($SZ bytes)"
-    [ "$SZ" -gt 1000000 ] || { log "ERROR backup <1MB — dump failed"; exit 1; }
-    find "$BK" -name 'nativ_*.sql.gz' -mtime +14 -delete
-    ;;
-  validate)
-    log "feed validation gate"
-    q() { docker exec nativ-pg psql -U nativ -d nativ -tAc "$1"; }
-    S=$(q "SELECT count(*) FROM stops");       R=$(q "SELECT count(*) FROM routes")
-    T=$(q "SELECT count(*) FROM trips");        ST=$(q "SELECT count(*) FROM stop_times")
-    TM=$(q "SELECT count(*) FROM calendar WHERE (CURRENT_DATE + 1) BETWEEN start_date AND end_date")
-    log "stops=$S routes=$R trips=$T stop_times=$ST tomorrow_services=$TM"
-    # Absolute floors catch a catastrophic feed (2M-stop_times disaster < 5M -> abort);
-    # tomorrow-service check catches an expired calendar window.
-    if [ "$S" -gt 10000 ] && [ "$R" -gt 1000 ] && [ "$T" -gt 50000 ] \
-       && [ "$ST" -gt 5000000 ] && [ "$TM" -gt 0 ]; then
-      log "feed validated — safe to rebuild OTP"
-    else
-      log "VALIDATION FAILED — aborting before OTP rebuild"; exit 1
-    fi
-    ;;
-  health)
-    log "stack health"
-    # The API is reached DIRECTLY by container name on dokploy-network (cloudflared ->
-    # nativ-api:3000; there is no Traefik route for it). The nightly ops container joins
-    # dokploy-network, so probe nativ-api:3000 directly. Override with API_URL if needed.
-    API="${API_URL:-http://nativ-api:3000}"
-    curl -fsS "$API/health" >/dev/null || { log "api /health FAILED"; exit 1; }
-    log "api: ok"
-    # A real /plan exercises the whole chain (API -> OTP -> Postgres), so a 200
-    # here is the OTP + DB liveness signal too.
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-      -X POST "$API/plan" -H 'content-type: application/json' \
-      -d '{"from":{"lat":32.0853,"lon":34.7818},"to":{"lat":31.78,"lon":35.21}}')
-    log "plan (exercises OTP+DB): http $code"; [ "$code" = "200" ] || { log "plan FAILED"; exit 1; }
-    log "ALL HEALTHY"
-    ;;
+  load-feed) exec infra/postgres/load-feed.sh ;;
+  build-graph) exec infra/otp2/build-graph.sh ;;
+  backup | health | warmup | memory) ;;
   *)
-    echo "nativ-ops: refused op '$op' (not whitelisted)" >&2
+    echo "nativ-ops: refused '$op' (allowed: backup load-feed build-graph warmup health memory)" >&2
     exit 2
     ;;
 esac
+
+log_init "ops:$op"
+case "$op" in
+  backup) step "pg_dump backup" backup ;;
+  warmup) step "warm API, OTP and Postgres caches" bash infra/api/warmup.sh "$API" ;;
+  health) step "API health and a real /plan" health ;;
+  memory) docker stats --no-stream --format '{{.Name}}: {{.MemUsage}}' | { grep -E 'nativ-|dokploy' || true; } | while read -r l; do log "$l"; done ;;
+esac
+finish

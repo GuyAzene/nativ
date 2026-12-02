@@ -62,7 +62,7 @@ public struct LinePath: Codable, Sendable {
     /// Index of the stop nearest a coordinate. Used to bracket the ridden segment
     /// by LOCATION, not stop_id: when the rider picks a line that isn't the leg's
     /// representative (e.g. 425 in a 25/125/425 group), that line boards/alights at
-    /// its own poles, so the rep leg's stop_ids aren't on its path — matching by
+    /// its own poles, so the rep leg's stop_ids aren't on its path, matching by
     /// position is what keeps "from origin to dest" instead of the whole route.
     public func nearestStopIndex(lat: Double, lon: Double) -> Int? {
         guard !stops.isEmpty else { return nil }
@@ -75,7 +75,7 @@ public struct LinePath: Codable, Sendable {
         return best
     }
 
-    /// The stops actually ridden — the slice between the stops nearest the board
+    /// The stops actually ridden, the slice between the stops nearest the board
     /// and alight coordinates (inclusive). Falls back to the full list if it can't
     /// bracket them.
     public func riddenStops(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double) -> [LineStop] {
@@ -84,7 +84,7 @@ public struct LinePath: Codable, Sendable {
         return Array(stops[bi...ai])
     }
 
-    /// The ridden path coordinates — `pathCoordinates` clipped to the board->alight
+    /// The ridden path coordinates, `pathCoordinates` clipped to the board->alight
     /// segment by nearest path point. For drawing the SELECTED line's shape (just
     /// the ridden portion) on the map.
     public func riddenCoordinates(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double) -> [(lat: Double, lon: Double)] {

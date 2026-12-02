@@ -1,12 +1,15 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import { config } from "../config";
 import { sql } from "../db";
-import { siriEnabled, getStopArrivals, type TripArrival as SiriTripArrival } from "../siri";
+import { errorMessage, log } from "../log";
+import { metresBetween } from "../plan/geo";
+import { siriEnabled, getStopArrivals, type TripArrival } from "../siri";
 
 const app = new Hono();
 
 // Realtime overlay for departures: the API queries MoT SIRI directly
-// (siriEnabled() — MOT_SIRI_* present, on the allowlisted host). Unavailable
+// (siriEnabled(), MOT_SIRI_* present, on the allowlisted host). Unavailable
 // (e.g. local dev) => static schedule only.
 
 const stopsNearbyQuery = z.object({
@@ -23,12 +26,9 @@ app.get("/", async (c) => {
   }
   const { lat, lon, radius, limit } = parsed.data;
 
-  // Exclude synthetic parent stations (location_type=1). The GTFS
-  // enrichment script adds those so the router treats clustered poles as one
-  // logical station for transfer purposes — they share their averaged
-  // location with their member poles, but have NO stop_times rows. If
-  // we surface them in the nearby list, the user sees a stop with zero
-  // upcoming departures and the home screen renders empty.
+  // Stations (location_type 1, added by stop_clusters.sql to group nearby
+  // poles) have no departures of their own, so they are left out: a nearby
+  // stop with an empty board would make the home screen look broken.
   const stops = await sql`
     SELECT
       stop_id,
@@ -36,9 +36,7 @@ app.get("/", async (c) => {
       stop_name,
       stop_lat,
       stop_lon,
-      -- Phase 2 plumbing: every stop is its own parent if no SYN_ or
-      -- native parent exists. Consumers (mobile aggregation, Phase 3+)
-      -- can group nearby stops by parent without null-handling.
+      -- A pole without a station is its own station.
       COALESCE(parent_station, stop_id) AS parent_station,
       ROUND(
         ST_Distance(geom, ST_MakePoint(${lon}, ${lat})::geography)::numeric,
@@ -92,7 +90,7 @@ const upcomingQuery = z.object({
   limit: z.coerce.number().min(1).max(100).default(20),
   // Optional comma-separated route_ids. When set, the board is filtered to just
   // these routes. The trip-detail "boarding group" uses this to show only the
-  // journey's lines (e.g. the 24/25/125/126 bundle) at the boarding pole — the
+  // journey's lines (e.g. the 24/25/125/126 bundle) at the boarding pole, the
   // same live overlay, scoped to the group, so "next arrival across the group"
   // is just the soonest row. Empty/absent = the full board (departures tab).
   routes: z
@@ -111,7 +109,7 @@ const upcomingQuery = z.object({
   // "leave 08:00 tomorrow") shows the scheduled departures around that time,
   // not the live "next from now" board. The live SIRI overlay is applied only
   // when `at` is within LIVE_HORIZON of real now (a trip departing imminently);
-  // otherwise the board is schedule-only (realtime:false, no live dots) — you
+  // otherwise the board is schedule-only (realtime:false, no live dots), you
   // can't track a bus that hasn't been dispatched.
   at: z
     .string()
@@ -139,30 +137,15 @@ app.get("/:id/upcoming", async (c) => {
   const anchorIso = new Date(anchorMs).toISOString();
   const liveMode = Math.abs(anchorMs - Date.now()) <= LIVE_HORIZON_SEC * 1000;
 
-  // Compare departures as seconds-since-midnight, not strings. GTFS
-  // encodes after-midnight service-day extensions as HH >= 24 (e.g.
-  // "24:30:00" for 00:30 the next morning), and at 23:50 local the user
-  // expects the next 60 minutes of buses — including those encoded
-  // "24:00"–"24:50". A string-compare BETWEEN with `until_str` formatted
-  // back to "00:50:00" would also fail because "00:50:00" < "23:50:00"
-  // lexically. Parsing both sides as integers fixes both cases.
-  // Use Jerusalem-local date for calendar matching too — CURRENT_DATE
-  // uses the server's session timezone, which can disagree with the
-  // local calendar across midnight UTC.
-  // Widen the lower bound by LATE_GRACE so a bus running behind schedule
-  // (its scheduled time already passed, but it physically hasn't arrived)
-  // still has a row to carry its live prediction. Without this, late buses
-  // vanish from the board while the reference app (busnearby) keeps them at
-  // the top — the source of the "off by a few minutes" mismatch, since the
-  // user's soonest live bus is exactly one that ran late. Non-live rows are
-  // re-filtered to strictly-future below, so the grace only resurfaces buses
-  // that have a live prediction. scheduled_epoch is the absolute UTC instant
-  // of the scheduled departure, so we can sort live + scheduled rows on one
-  // comparable time axis.
-  // For a live (now) board, widen the lower bound by LATE_GRACE so a late bus
-  // keeps its row. For a future scheduled board there's no live prediction to
-  // resurface, so anchor the window at the planned time forward (only a small
-  // grace), else a "leave 08:00" board would lead with 07:00 departures.
+  // Departure times are compared as seconds after service midnight, not as
+  // strings: GTFS writes 00:30 the next morning as "24:30:00". The calendar
+  // date is the Jerusalem one, not the database session's.
+  // LATE_GRACE: a live board also looks up to an hour back, so a late bus
+  // whose scheduled time has passed keeps its row and its live prediction
+  // (rows with no live prediction are cut back to the future below). A
+  // future board looks back only 5 min, so "leave 08:00" does not open with
+  // 07:00 departures. scheduled_epoch puts live and scheduled rows on one
+  // time axis for sorting.
   const LATE_GRACE = liveMode ? 3600 : 300;
   const departures = await sql`
     WITH now_local AS (
@@ -187,7 +170,7 @@ app.get("/:id/upcoming", async (c) => {
       -- HH:MM). With route_id, this is the durable join key to SIRI: SIRI
       -- carries LineRef (== route_id) + OriginAimedDepartureTime, and
       -- (route_id, origin-departure-minute) is unique per route per day,
-      -- so it identifies the exact physical run — stable across feed
+      -- so it identifies the exact physical run, stable across feed
       -- publications, unlike trip_id.
       (
         SELECT SUBSTRING(MIN(st2.departure_time) FROM 1 FOR 5)
@@ -218,7 +201,7 @@ app.get("/:id/upcoming", async (c) => {
             WHEN 6 THEN c.saturday
           END = 1
       -- pickup_type=1 means the bus passes through this stop but
-      -- doesn't pick up passengers — drop-off-only on this trip.
+      -- doesn't pick up passengers, drop-off-only on this trip.
       -- Surfacing it as an "upcoming departure" is wrong: the user
       -- can't board it. ~7% of stop_times rows in the MoT feed have
       -- pickup_type=1 (intercity drop-off-only stops, school
@@ -238,9 +221,9 @@ app.get("/:id/upcoming", async (c) => {
     LIMIT 100
   `;
 
-  // Realtime overlay: ask the bridge for live predicted arrivals at this
-  // stop. Best-effort and gated — if the bridge isn't configured or the
-  // call fails, we ship the static schedule.
+  // Realtime overlay: ask SIRI (siri.ts) for live predicted arrivals at
+  // this stop. Best effort: if SIRI isn't configured here or the call
+  // fails, we ship the static schedule.
   //
   // The join is CANONICAL when possible: SIRI's FramedVehicleJourneyRef
   // reconstructs the exact GTFS trip_id (`<DatedVehicleJourneyRef>_<DDMMYY of
@@ -248,27 +231,15 @@ app.get("/:id/upcoming", async (c) => {
   // id can't be reconstructed we fall back to the documented pair (lineRef ==
   // route_id, originDeparture "HH:MM"). Staleness: each arrival carries the
   // vehicle's RecordedAtTime; a fix older than STALE_MS no longer counts as live
-  // (kills the "frozen Now" — a quiet vehicle stops claiming a position ETA).
-  type TripArrival = {
-    lineRef: string;
-    originDeparture: string;
-    tripId?: string;
-    eta: number;          // agency ExpectedArrivalTime (epoch sec)
-    live: boolean;
-    departed?: boolean;
-    lat?: number;
-    lon?: number;
-    recordedMs?: number;
-    distanceFromStop?: number;
-  };
+  // (kills the "frozen Now", a quiet vehicle stops claiming a position ETA).
   // A position fix older than this no longer backs a live "Now". The MoT feed's
   // RecordedAtTime is bursty (median seen 26s..112s), and a fix even ~90s old still
   // yields a USEFUL, slightly-pessimistic position ETA (the bus moved closer, so
-  // "now + remaining" overestimates — the safe direction). So we age out only a
+  // "now + remaining" overestimates, the safe direction). So we age out only a
   // genuinely FROZEN vehicle (stuck for minutes), not a feed-lagged one: 120s.
   // A truly frozen fix grows unboundedly past this; a lagged one stays ~90s.
-  // Unknown recordedMs (e.g. legacy bridge) counts as fresh so we never regress.
-  const STALE_MS = Number(process.env.SIRI_STALE_MS ?? 120_000);
+  // An unknown recordedMs counts as fresh.
+  const STALE_MS = config.siri.staleMs;
   const fresh = (a: TripArrival): boolean =>
     !a.recordedMs || Date.now() - a.recordedMs <= STALE_MS;
   let realtime = false;
@@ -285,10 +256,10 @@ app.get("/:id/upcoming", async (c) => {
       stopLon = codeRows[0]?.stop_lon != null ? Number(codeRows[0].stop_lon) : null;
       if (stopCode) {
         // Direct on-demand SIRI query (cached ~10s, shared across viewers).
-        siriArrivals = (await getStopArrivals(stopCode)) as SiriTripArrival[];
+        siriArrivals = await getStopArrivals(stopCode);
       }
     } catch (err) {
-      console.error("[stops] realtime departures overlay failed:", err);
+      log.warn("siri_overlay_failed", { stop: id, error: errorMessage(err) });
     }
   }
 
@@ -302,27 +273,21 @@ app.get("/:id/upcoming", async (c) => {
       hour12: false,
     });
 
-  // CP4: replace the agency ExpectedArrivalTime with a POSITION-BASED ETA for
-  // buses (rt_board_eta in Postgres). The agency ETA is schedule-bound and
-  // goes stale (frozen countdown, ETA inverse to distance); rt_board_eta
-  // snaps the vehicle's GPS to its shape, derives a live schedule-deviation,
-  // and gates the agency value — substituting the position ETA only when the
-  // agency one is implausible/stale, and trusting the operator otherwise. Rail
-  // / light rail (route_type 0,2, no shapes) keep the agency ETA by design.
-  // One batched call: feed every live arrival's (route_id, origin, lat/lon,
-  // route_type, agency_eta) through the function; map result back by trip key.
+  // Buses get a position-based arrival time from rt_board_eta (Postgres,
+  // realtime/rt_eta.sql) instead of MoT's ExpectedArrivalTime, which follows
+  // the timetable and goes stale. Rail and light rail keep MoT's time.
   const correctedEta = new Map<string, number>(); // "route_id|origin" -> epoch sec
   const liveArrivals = siriArrivals.filter(
     (a) => a.live && a.lat != null && a.lon != null && fresh(a),
   );
   // Per-arrival rt_board_eta calls in parallel. NOT a single unnest-array query:
   // bun:sql does not reliably bind a JS array as a Postgres array inside unnest
-  // (it silently yields ZERO rows — the position overlay then degraded to the raw
-  // agency ETA), the same failure seen in plan-otp.ts. Scalar params bind cleanly.
+  // (it silently yields ZERO rows, the position overlay then degraded to the raw
+  // agency ETA). Scalar params bind cleanly.
   // Canonical p_trip_id + the odometer p_dist make rt_board_eta resolve the exact
   // trip and use the exact along-shape position. liveArrivals is small (<~15).
   if (liveArrivals.length > 0) {
-    const SIRI_DBG = process.env.SIRI_DEBUG === "1";
+    const SIRI_DBG = config.siri.debug;
     await Promise.all(
       liveArrivals.map(async (a) => {
         try {
@@ -341,13 +306,18 @@ app.get("/:id/upcoming", async (c) => {
             correctedEta.set(`${a.lineRef}|${a.originDeparture}`, Number(row.eta_sec));
             if (SIRI_DBG) {
               const nowS = Math.floor(Date.now() / 1000);
-              console.error(
-                `[stops ETA] stop=${id} line=${a.lineRef} src=${row.source}/${row.detail} d_remain=${row.d_remain_m == null ? "-" : Math.round(row.d_remain_m)}m dev=${row.deviation_sec == null ? "-" : Math.round(row.deviation_sec)}s posETA=+${Math.round((Number(row.eta_sec) - nowS) / 60)}min agencyETA=+${Math.round((a.eta - nowS) / 60)}min dist=${a.distanceFromStop ?? "-"}`,
-              );
+              log.info("siri_debug_eta", {
+                stop: id, line: a.lineRef, source: `${row.source}/${row.detail}`,
+                remaining_m: row.d_remain_m == null ? undefined : Math.round(row.d_remain_m),
+                deviation_s: row.deviation_sec == null ? undefined : Math.round(row.deviation_sec),
+                position_eta_min: Math.round((Number(row.eta_sec) - nowS) / 60),
+                agency_eta_min: Math.round((a.eta - nowS) / 60),
+                distance: a.distanceFromStop,
+              });
             }
           }
         } catch (err) {
-          console.error("[stops] position-ETA (rt_board_eta) failed:", err);
+          log.warn("position_eta_failed", { stop: id, line: a.lineRef, error: errorMessage(err) });
         }
       }),
     );
@@ -356,7 +326,7 @@ app.get("/:id/upcoming", async (c) => {
   // Index FRESH SIRI arrivals two ways: by the exact reconstructed trip_id
   // (canonical, primary) and by "<route_id>|<origin HH:MM>" (fallback), applying
   // the position-corrected ETA where rt_board_eta produced one. STALE arrivals are
-  // excluded entirely — they no longer override the schedule, so a vehicle that
+  // excluded entirely, they no longer override the schedule, so a vehicle that
   // went quiet degrades to its GTFS time (and is dropped downstream if already
   // past = "assume it passed") instead of a frozen live "Now".
   const siriByTrip = new Map<string, TripArrival>();
@@ -369,7 +339,7 @@ app.get("/:id/upcoming", async (c) => {
     siriByTrip.set(key, row);
     if (a.tripId) siriByTripId.set(a.tripId, row);
   }
-  if (process.env.SIRI_DEBUG === "1" && siriArrivals.length > 0) {
+  if (config.siri.debug && siriArrivals.length > 0) {
     const total = siriArrivals.length;
     const liveAll = siriArrivals.filter((a) => a.live && a.lat != null);
     const liveStale = liveAll.filter((a) => !fresh(a));
@@ -380,9 +350,12 @@ app.get("/:id/upcoming", async (c) => {
     const med = ages.length ? ages[Math.floor(ages.length / 2)] : -1;
     const withId = siriArrivals.filter((a) => a.tripId).length;
     const withDist = siriArrivals.filter((a) => a.distanceFromStop != null).length;
-    console.error(
-      `[stops DBG] stop=${id} arrivals=${total} live=${liveAll.length} liveStale=${liveStale.length} liveAgeMedian=${med}s liveAgeMax=${ages.length ? ages[ages.length - 1] : -1}s liveArrivalsUsed=${liveArrivals.length} positionETAs=${correctedEta.size} tripId=${withId}/${total} dist=${withDist}/${total}`,
-    );
+    log.info("siri_debug_stop", {
+      stop: id, arrivals: total, live: liveAll.length, live_stale: liveStale.length,
+      live_age_median_s: med, live_age_max_s: ages.length ? ages[ages.length - 1] : -1,
+      live_used: liveArrivals.length, position_etas: correctedEta.size,
+      with_trip_id: `${withId}/${total}`, with_distance: `${withDist}/${total}`,
+    });
   }
   const tripKeyOf = (d: Record<string, unknown>): string =>
     `${String(d.route_id ?? "")}|${String(d.origin_departure ?? "")}`;
@@ -440,7 +413,7 @@ app.get("/:id/upcoming", async (c) => {
     if (!routeTemplate[rid]) routeTemplate[rid] = d;
   }
   // Candidate orphans: FRESH live arrivals we couldn't match to a scheduled trip
-  // by EITHER key (canonical trip_id or route_id|origin) — e.g. SIRI's
+  // by EITHER key (canonical trip_id or route_id|origin), e.g. SIRI's
   // OriginAimedDepartureTime is inconsistent with our GTFS and the id didn't
   // reconstruct. Stale fixes are excluded (no phantom orphan "Now").
   const orphanCandidates = siriArrivals.filter(
@@ -454,7 +427,7 @@ app.get("/:id/upcoming", async (c) => {
       routeTemplate[a.lineRef],
   );
 
-  // Resolve each orphan's ETA from its GPS ALONE via rt_orphan_eta — never
+  // Resolve each orphan's ETA from its GPS ALONE via rt_orphan_eta, never
   // from SIRI's claimed ExpectedArrivalTime, which for these is unreliable
   // (it's why they didn't match). The function snaps the vehicle to the
   // route's active trips and returns now + the schedule's remaining travel
@@ -483,19 +456,10 @@ app.get("/:id/upcoming", async (c) => {
         if (row.eta_sec != null) orphanEta.set(Number(row.i), Number(row.eta_sec));
       }
     } catch (err) {
-      console.error("[stops] orphan position-ETA failed:", err);
+      log.warn("orphan_eta_failed", { stop: id, error: errorMessage(err) });
     }
   }
 
-  // Straight-line metres between two lat/lon (good enough at city scale).
-  const metersBetween = (la1: number, lo1: number, la2: number, lo2: number): number => {
-    const R = 6371000, toRad = (d: number) => (d * Math.PI) / 180;
-    const dLat = toRad(la2 - la1), dLon = toRad(lo2 - lo1);
-    const x =
-      Math.sin(dLat / 2) ** 2 +
-      Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLon / 2) ** 2;
-    return 2 * R * Math.asin(Math.sqrt(x));
-  };
   const NEAR_M = 1500; // a live bus this close is a real arrival, never drop it
   const BUS_MPS = 5; // ~18 km/h incl. stops, for a coarse near-bus ETA fallback
 
@@ -505,10 +469,10 @@ app.get("/:id/upcoming", async (c) => {
     if (eta == null) {
       // Couldn't snap to the route. Only drop it if the bus is genuinely far
       // (the "15 km away shown as 3 min" phantom). A live, GPS-bearing bus that
-      // is physically NEAR the stop is a real arrival the rider can see — keep
+      // is physically NEAR the stop is a real arrival the rider can see, keep
       // it with a coarse straight-line ETA rather than throwing it away.
       if (stopLat == null || stopLon == null) return;
-      const dist = metersBetween(stopLat, stopLon, a.lat!, a.lon!);
+      const dist = metresBetween(stopLat, stopLon, a.lat!, a.lon!);
       if (dist > NEAR_M) return; // far -> drop (phantom)
       eta = nowEpoch + Math.round(dist / BUS_MPS);
     }
@@ -539,7 +503,7 @@ app.get("/:id/upcoming", async (c) => {
   // DEDUP_WINDOW. Such a grey is almost always the same physical bus the
   // exact (route_id, origin) join missed by a minute (SIRI's origin time
   // drifts from our GTFS), surfacing once as a matched live/orphan row and
-  // again as an unmatched grey — the duplicate (one green, one white) at
+  // again as an unmatched grey, the duplicate (one green, one white) at
   // nearly the same minute. Collapsing grey-into-live removes the clutter
   // and matches the reference board, which shows only the live one.
   //

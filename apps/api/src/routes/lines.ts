@@ -1,20 +1,9 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { sql } from "../db";
+import { errorMessage, log } from "../log";
+import { metresBetween } from "../plan/geo";
 import { siriEnabled, getLineVehicles } from "../siri";
-
-// Straight-line metres (good enough at city scale) for snapping a vehicle to its
-// nearest stop in sequence.
-function metersBetween(la1: number, lo1: number, la2: number, lo2: number): number {
-  const R = 6371000;
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(la2 - la1);
-  const dLon = toRad(lo2 - lo1);
-  const x =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(x)));
-}
 
 // Seconds since service-midnight for a GTFS "HH:MM:SS" (HH may be >= 24).
 function gtfsSeconds(t: string): number {
@@ -27,8 +16,8 @@ function gtfsSeconds(t: string): number {
 //                                   polyline) + its ordered stops, in the
 //                                   direction of the tapped trip.
 //   GET /lines/vehicles?route_id -> live vehicle positions currently running
-//                                   that route_id, proxied from the SIRI
-//                                   bridge's in-memory snapshot.
+//                                   that route_id, from the SIRI snapshot
+//                                   the API keeps in memory (siri.ts).
 //
 // A "line" the rider sees (route_short_name like "33א") maps to many
 // route_ids in the MoT feed (one per directional/variant). The screen is
@@ -129,7 +118,7 @@ app.get("/path", async (c) => {
           let j = 0;
           let jd = Infinity;
           for (let i = 0; i < rows.length; i++) {
-            const d = metersBetween(v.lat, v.lon, lats[i], lons[i]);
+            const d = metresBetween(v.lat, v.lon, lats[i], lons[i]);
             if (d < jd) { jd = d; j = i; }
           }
           // Each stop from j onward: now + scheduled travel from j to it.
@@ -149,7 +138,7 @@ app.get("/path", async (c) => {
         }
       }
     } catch (err) {
-      console.error("[lines] live stop overlay failed:", err);
+      log.warn("lines_live_overlay_failed", { error: errorMessage(err) });
     }
   }
 

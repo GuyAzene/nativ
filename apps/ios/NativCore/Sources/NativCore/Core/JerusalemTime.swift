@@ -3,8 +3,8 @@ import Foundation
 /// Asia/Jerusalem-aware time helpers, ported 1:1 from the RN app
 /// (`lib/format.ts` + `lib/api.ts` minutesUntil). Two distinct time kinds:
 ///  - GTFS "HH:MM:SS" wall-clock strings (Jerusalem, may exceed 24h for the
-///    rolling service day) — handled by `gtfsSeconds` / `minutesUntil` / `formatGtfsHms`.
-///  - ISO 8601 instants (start_time, predicted_arrival_time) — parsed to `Date`
+///    rolling service day), handled by `gtfsSeconds` / `minutesUntil` / `formatGtfsHms`.
+///  - ISO 8601 instants (start_time, predicted_arrival_time), parsed to `Date`
 ///    and formatted back through a Jerusalem-locked formatter.
 public enum JerusalemTime {
     public static let zone = TimeZone(identifier: "Asia/Jerusalem")!
@@ -84,7 +84,7 @@ public enum JerusalemTime {
 
     /// Compact ETA label for an upcoming departure/arrival: "Now" (≤0 min),
     /// "N min" (≤ `clockThreshold`, default 60), else the wall-clock time so a long
-    /// wait reads as a time, not a big minute count (Guy's call — applies to the
+    /// wait reads as a time, not a big minute count (Guy's call, applies to the
     /// live boarding board and to future-departure trip planning). Pass the GTFS
     /// "HH:MM:SS" the minutes were computed from; the clock form is `formatGtfsHms`.
     public static func etaLabel(minutes: Int, gtfs: String, clockThreshold: Int = 60) -> String {
@@ -94,7 +94,7 @@ public enum JerusalemTime {
     }
 
     /// Same as `etaLabel` but the source time is an ISO instant (start_time /
-    /// predicted_arrival_time) — used where the minute count was derived from a
+    /// predicted_arrival_time), used where the minute count was derived from a
     /// `Date`, e.g. a journey card's departure or a live predicted arrival.
     public static func etaLabel(minutes: Int, iso: String, clockThreshold: Int = 60) -> String {
         if minutes <= 0 { return "Now" }
