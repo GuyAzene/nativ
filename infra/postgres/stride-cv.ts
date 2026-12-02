@@ -11,7 +11,7 @@
 // samples, collect actual pass-times per day, diff consecutive buses -> headways,
 // pool across the bucket's days -> CV = stddev/mean.
 //
-// Run:   bun infra/reliability/stride-cv.ts > /tmp/rel.sql 2>/tmp/rel.log
+// Run:   bun infra/postgres/stride-cv.ts > /tmp/rel.sql 2>/tmp/rel.log
 // Apply: docker exec -i nativ-pg psql -U nativ -d nativ -f - < /tmp/rel.sql
 // Read results/progress on stderr. stdout is pure SQL (pipe-able). Read-only on
 // Stride; does NOT touch our DB itself (psql applies the emitted SQL).

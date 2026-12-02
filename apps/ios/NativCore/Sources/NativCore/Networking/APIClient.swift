@@ -112,15 +112,6 @@ public struct APIClient: Sendable {
         return try await get("/stops/\(encoded)/upcoming", q, as: UpcomingResponse.self)
     }
 
-    public func geocode(text: String, bias: (lat: Double, lon: Double)? = nil) async throws -> [GeocodeResult] {
-        var q: [URLQueryItem] = [.init(name: "text", value: text)]
-        if let b = bias {
-            q.append(.init(name: "lat", value: String(b.lat)))
-            q.append(.init(name: "lon", value: String(b.lon)))
-        }
-        return try await get("/geocode", q, as: GeocodeResponse.self).results
-    }
-
     /// A line's path + ordered stops for the line-detail screen, anchored to
     /// the tapped trip's direction.
     public func linePath(tripId: String) async throws -> LinePath {

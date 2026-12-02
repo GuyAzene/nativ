@@ -1,18 +1,13 @@
+# Cloudflare Tunnel: makes the API public at https://api.nativ-app.com without
+# opening an inbound port. cloudflared dials out to Cloudflare, which handles
+# TLS and rate limits and forwards requests to http://nativ-api:3000.
+#
+# In production the tunnel is its own Dokploy app (see docs/OPERATIONS.md);
+# this file is for running it next to the local stack: `make tunnel-up`.
+# TUNNEL_TOKEN is a secret (infra/cloudflared/.env locally, Infisical in
+# production). The hostname -> service mapping lives in the Cloudflare
+# dashboard, not here.
 name: nativ-cloudflared
-
-# Cloudflare Tunnel — exposes the API publicly at https://api.nativ-app.com
-# WITHOUT opening any inbound port on the host or OCI. cloudflared makes an
-# OUTBOUND connection to Cloudflare's edge; Cloudflare terminates TLS, fronts
-# DDoS / rate-limiting, and forwards requests through the tunnel to the API
-# over the internal nativ-network (http://nativ-api:3000). The OCI security
-# list stays locked to Tailscale only — nothing inbound changes.
-#
-# Auth: token-based. The token comes from the named tunnel you create in the
-# Cloudflare Zero Trust dashboard (see README.md). It is a SECRET — kept in
-# this folder's gitignored .env (TUNNEL_TOKEN=...), never committed.
-#
-# Public hostname -> service mapping (api.nativ-app.com -> nativ-api:3000) is
-# configured in the Cloudflare dashboard for the tunnel, NOT here. See README.
 
 services:
   cloudflared:
@@ -27,10 +22,10 @@ services:
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN}
-    networks:
-      - nativ
+    networks: [stack]
 
 networks:
-  nativ:
+  # The network of the local stack (repo-root compose.yml, project "nativ").
+  stack:
     external: true
-    name: nativ-network
+    name: nativ_default

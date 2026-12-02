@@ -31,9 +31,8 @@ export const openapiDoc = {
     title: "Nativ API",
     version: "1.0.1",
     description:
-      "Israel public-transit journey planner. OTP2 routing + a Postgres curation/" +
-      "enrichment pipeline + a live MoT SIRI overlay. The /plan pipeline is x-rayed " +
-      "in infra/diagrams/pipeline.svg; the full PlanV2 response shape is in docs/SYSTEM_MAP.md §5b.",
+      "Israel public-transit journey planner: OTP routing, a curation pass over its " +
+      "results, and live MoT SIRI departures. How /plan works: docs/ROUTING.md.",
   },
   servers: [
     { url: PUBLIC_API_URL, description: "public (Cloudflare tunnel; allowlisted routes only)" },
@@ -92,7 +91,7 @@ export const openapiDoc = {
       post: {
         tags: ["plan"],
         summary: "Plan a journey (OTP2 + 14-stage curation)",
-        description: "Returns up to 6 curated cards + itineraries (PlanV2Response — see SYSTEM_MAP §5b).",
+        description: "Returns up to 6 curated cards + itineraries (PlanV2Response; the iOS types in apps/ios/NativCore/Sources/NativCore/Models/Plan.swift).",
         requestBody: {
           required: true,
           content: { "application/json": { schema: planBody } },

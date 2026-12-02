@@ -13,7 +13,7 @@
 -- (apps/api .../plan-otp.ts) reads CV regardless of source; switching sources
 -- never touches routing code.
 --
--- Idempotent. Populated by infra/reliability/stride-cv.ts (emits upserts).
+-- Idempotent. Populated by infra/postgres/stride-cv.ts (emits upserts).
 
 CREATE TABLE IF NOT EXISTS line_reliability (
   route_short_name   text NOT NULL,          -- rider-facing line (the "25" a rider waits for)

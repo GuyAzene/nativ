@@ -1,408 +1,74 @@
-# Nativ — context for Claude Code
+# Nativ: notes for Claude Code
 
-You are working on Nativ, a public transport app for Israel. This file gives you the
-context needed to be useful immediately. Read it fully before making changes.
+A public transport app for Israel (a cleaner, faster Moovit). Solo project.
+Read README.md for the map of the repo; this file is the rules.
 
-## What this is
+## The system in one breath
 
-A Moovit competitor for Israel: cleaner UI, no ads, faster, better routing. Built around
-Israel's national GTFS feed published by the Ministry of Transport. A solo-developer
-project, still in early infrastructure phase.
+The iOS app (`apps/ios`, SwiftUI) calls the API (`apps/api`, Bun + Hono + Zod).
+`POST /plan` asks OTP (OpenTripPlanner 2, the only router) for itineraries,
+then curates them into at most 6 cards (explained in `docs/ROUTING.md`).
+Stops and lines come from Postgres + PostGIS. Live departures and vehicle
+positions come straight from MoT SIRI (`src/siri.ts`).
+Every night `infra/dokploy/nightly.sh` reloads the feed
+(`infra/postgres/load-feed.sh`) and rebuilds OTP's graph from the same feed
+(`infra/otp2/build-graph.sh`).
 
-## Current status
+## Rules
 
-> **DIRECTION (2026-06): full OTP2 + native Swift + direct SIRI.** OTP2 is THE
-> router and the only one (`POST /plan`). MOTIS has been fully REMOVED — its
-> container, the `infra/motis/` directory, the `POST /plan/motis` and `/geocode`
-> routes, and all MOTIS client code are gone. The mobile
-> client is native SwiftUI (`apps/ios`); the Expo app (`apps/mobile`) is
-> archived. Realtime is queried from MoT SIRI **directly by the API** — the old
-> SIRI→GTFS-RT bridge has been RETIRED. Treat Expo as legacy: do not build
-> on it.
+- **Secrets.** Never read, print or copy a real `.env`, `infra/.infisical-auth.env`
+  or `*.env.bak`. Only `*.env.example` files are committed. See docs/SECRETS.md.
+- **Never commit** `.env`, `data/`, `pgdata/`, feed zips, graph files, jars or logs.
+- **One router.** OTP2 only. MOTIS was removed (June 2026); don't bring back a
+  second engine, a server-side geocoder (the app uses MapKit search) or the old
+  SIRI to GTFS-RT bridge (the API reads SIRI directly).
+- **Keep the JSON stable.** The iOS app decodes `/plan`, `/stops` and `/lines`
+  (`apps/ios/NativCore/Sources/NativCore/Models/`). If you change a response,
+  change NativCore in the same commit and run `swift run NativCoreCheck`.
+- **Lines are identified by route_id, never by the number on the bus.** The
+  same short name ("32") belongs to dozens of unrelated routes.
+- **SQL**: hand-written, parameterized (`bun:sql` tagged templates). No ORM.
+  Time any new query with `EXPLAIN (ANALYZE, BUFFERS)`: a bad plan once made
+  `/plan` take 36 s. With `bun:sql`, pass lists as `IN ${sql(array)}`; JS
+  arrays do not bind reliably as Postgres arrays.
+- **No `DATABASE_URL`.** Random passwords break URL parsing; the API takes
+  `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER` and `POSTGRES_PASSWORD`.
+- **No new infrastructure** (services, databases, tooling) without asking Guy.
+- **No em dashes in user-facing text and docs.** Use commas, periods or
+  parentheses. Hebrew stop and line names stay verbatim.
+- **Scripts** source `infra/lib.sh` and run their work as named `step`s, so
+  every run logs timings and fails loudly. Keep them idempotent.
+- **Don't edit Postgres data directories or OTP config on a running host.**
+  Change the files here and rebuild.
 
-**Phase 1 — DONE.** Postgres + PostGIS database with the full GTFS feed (~12M
-stop_times rows). A nightly refresh (Dokploy Scheduled Task) reloads the data + rebuilds the OTP2 graph.
-Cross-platform (macOS + Linux).
+## Changing routing
 
-**Phase 2 — DONE (OTP2).** OpenTripPlanner 2 is the routing engine, and the only
-one. Idempotent `infra/otp2/setup.sh` builds the graph from the current feed.
+Routing quality is measured, not eyeballed. After any change to `/plan`:
 
-**Phase 3 — DONE.** TypeScript API (Bun + Hono + Zod). `POST /plan` is OTP2
-(GraphQL) with a deterministic post-engine curation pass (Spiess-Florian
-common-lines bundling + parallel-line enrichment + ranking) and is the only
-routing endpoint. `GET /stops/:id/upcoming` and
-`GET /lines/*` carry the realtime overlay. The API queries MoT SIRI directly
-(live departures + live vehicle positions) and computes position-based ETAs
-(`rt_board_eta`). Better Auth + Convex still to come.
-
-**Phase 4 — IN PROGRESS.** Native SwiftUI iOS app (`apps/ios`): a Foundation-only
-`NativCore` SwiftPM package (DTOs, scoring, time, headsign, polyline, API
-client) verified via `swift run NativCoreCheck`, plus the SwiftUI app built in
-Xcode (iOS 26, MapKit). Consumes the same PlanV2 / stops / lines JSON. The Expo
-client is archived.
-
-## Architecture
-
-```
-nativ/  (this repo)
-├── Makefile                 → unified ops shortcuts (status, logs, refresh, ...)
-├── apps/
-│   ├── api/                 → ✅ TS API (Bun + Hono + Zod): OTP2 + Postgres + direct SIRI
-│   └── ios/                 → 🚧 native SwiftUI app (NativCore pkg + Xcode app)
-│                              (the old Expo/RN client apps/mobile was REMOVED 2026-06-08)
-├── infra/
-│   ├── postgres/            → ✅ database + GTFS load/refresh (rebuilds OTP2 graph)
-│   ├── otp2/                → ✅ OpenTripPlanner 2 — THE router
-│   ├── api/                 → ✅ API service base (infra/api/compose.yml) · cloudflared/ → public tunnel
-│   ├── dokploy/             → ✅ Dokploy data-app compose (data.compose.yml) + ops scripts (nightly, rebuild-otp)
-│   ├── diagrams/           → ✅ D2 architecture map (make diagrams)
-│   └── secrets-run.sh      → Infisical injector (see docs/SECRETS.md)
-└── docs/
+```sh
+make api-deploy                               # or run the API locally
+bun quality/src/nativ.ts rebuild              # ask the API every test trip
+bun quality/src/report.ts rebuild             # nonsense + agreed-route counts
+bun quality/src/compare.ts baseline rebuild   # what changed, trip by trip
 ```
 
-The live services share an external Docker network `nativ-network` and talk by
-service name (`postgres`, `otp2`, `api`). Realtime needs no extra service:
-the API calls MoT SIRI itself.
+A change must not raise the nonsense count or lower the agreed-route count
+(see `quality/README.md`), and `/plan` p50 stays well under 5 s. Real-device
+checks still matter: a change once passed every metric and collapsed the
+visible list on Guy's own trips.
 
-The stack runs entirely on one machine. A separate deploy host is optional;
-when used, it runs identical software in a different role:
+## Things decided before (don't re-open without new evidence)
 
-- **local** — dev environment, disposable, free to break
-- **deploy-host** (optional) — production, treat as real prod, deploy via git pull only
+- OTP's `filterItinerariesWithSameFirstOrLastTrip` stays off: it drops the
+  "any of these buses" cards on purpose. Entur and HSL keep it off too.
+- The official `postgres` image plus apt PostGIS, because `postgis/postgis`
+  has no ARM64 build.
+- Bun 1.2 or newer is required (`bun:sql`).
+- The feed is valid for about 10 days, which is why the nightly job exists.
 
-When a deploy host is used, code flows local → GitHub → deploy-host; never edit
-files directly on the deploy host.
+## Operating
 
-## Tech stack (committed)
-
-- **Database**: Postgres 16 + PostGIS 3.6, custom Dockerfile from `postgres:16-bookworm`
-- **Routing**: OpenTripPlanner 2 (OTP2) — the sole routing engine
-- **API runtime**: Bun
-- **API framework**: Hono
-- **Realtime**: MoT SIRI-SM 2.8, queried directly by the API (no bridge)
-- **Workspace tool**: pnpm (workspaces declared in `pnpm-workspace.yaml`)
-- **User data**: Convex (managed cloud, separate from GTFS data)
-- **Mobile**: native SwiftUI (iOS 26) + MapKit. Expo/RN (`apps/mobile`) is archived
-- **Maps**: Apple MapKit (native, free) on iOS
-- **Hosting**: Docker on any ARM64 (or x86) host; the reference deploy host is a
-  24 GB ARM64 cloud VM
-
-## Key infrastructure decisions made
-
-- **Native ARM (and x86).** The reference machines are both ARM64.
-  We extended the official `postgres` image with apt-installed PostGIS instead of
-  using `postgis/postgis` because that image has no native ARM build (issue #216
-  open since 2020). The Dockerfile at `infra/postgres/Dockerfile` is the canonical
-  pattern.
-
-- **Bind mounts, not named volumes.** Postgres data lives at `infra/postgres/pgdata/`
-  on disk, owned by container uid 999. Gitignored.
-
-- **Secrets in Infisical, config in `.env`.** The split (full doc: `docs/SECRETS.md`):
-  **secrets** (passwords/tokens/keys) live in **Infisical** for production and are
-  injected at launch by `infra/secrets-run.sh`; the per-service `.env` is the
-  **local-dev fallback**. **Config** (non-secret per-machine settings — `PGHOST`/
-  `PGPORT`/`PGDATABASE`/`PGUSER`, `API_HOST_BIND`, `OTP2_URL`, ports, heap, …) always
-  lives in `.env`. `secrets-run.sh` is a no-op pass-through when Infisical isn't
-  configured (then everything reads `.env`); when it is, the injected shell env
-  **overrides** `.env`, so `.env` only fills any secret not yet migrated — no
-  breakage mid-migration. Every secret-bearing make target is wrapped in
-  `$(SECRETS)`: `up`/`restart`/`api-deploy`/`cloudflared-up`.
-  Infisical auth lives in `infra/.infisical-auth.env` (gitignored; template
-  `.infisical-auth.env.example`; machine-identity `INFISICAL_CLIENT_ID`/`SECRET`/
-  `PROJECT_ID` + `INFISICAL_ENV`). The `.env.example` files are split into
-  `# Secrets` / `# Config` blocks. **Never** read a real `.env`, `.infisical-auth.env`,
-  or `*.env.bak` — they hold live credentials.
-
-- **Project-level compose name.** `infra/postgres/compose.yml` declares `name: nativ-postgres`
-  explicitly so the project name doesn't depend on what folder docker compose is
-  run from.
-
-- **MoT GTFS feed has 10-day validity.** This is why nightly refresh exists.
-  After 10 days, queries with CURRENT_DATE return empty.
-
-## Conventions
-
-- **No em dashes in user-facing text.** They read AI-generated.
-  Use commas, periods, or parentheses instead.
-- **Hebrew preserved verbatim.** Stop names, route names, etc. stay in Hebrew unless
-  there's a translation table to use.
-- **Dates as text in stop_times.** GTFS allows times like `25:30:00` for the 28-hour
-  service day. We store as `text` not `time`.
-- **Foreign keys on real relationships only.** `trips.route_id → routes`,
-  `trips.service_id → calendar`, but NOT `stop_times.trip_id → trips` (would slow
-  the bulk load with no integrity benefit at our scale).
-- **Idempotent scripts.** `schema.sql` uses `DROP IF EXISTS`, `post_import.sql` uses
-  `IF NOT EXISTS`. Re-running anything is always safe.
-
-## Score weights (routing)
-
-The generalized-cost weights that rank itineraries live in the API
-(`apps/api/src/routes/plan-otp.ts`) and the iOS app
-(`apps/ios/NativCore/.../ItineraryScoring`). (They were first prototyped in the
-now-removed Expo client `apps/mobile/lib/api.ts`.) Calibrated to production OTP2
-deployments (HSL Helsinki, Entur, Trimet), not the academic Wardman defaults.
-
-- `IN_VEHICLE = 1.0`, `WALK = 1.75`, `INITIAL_WAIT = 1.0`, `TRANSFER_WAIT = 0.7`,
-  `TRANSFER_PENALTY = 0`
-- `MODE_FACTOR`: `RAIL`/`REGIONAL_RAIL`/`SUBWAY` = 0.85, `TRAM`/`LIGHT_RAIL` = 0.95,
-  `BUS` = 1.0
-- `WALK_CIRCUITY = 1.4` (Boscoe 2012 mean network-to-Euclidean ratio)
-
-`INITIAL_WAIT > TRANSFER_WAIT` is the deliberate inversion of classic Wardman.
-Israeli rail is scheduled, predictable, and the platform displays the next
-departure, so platform dwell isn't anxious; pre-trip wait is. HSL's production
-analogue is `walkBoardCost = 540s` flat; the 1.0 / 0.7 split encodes the same
-spirit. The full survey (Skånetrafiken 0.175 → Entur 1.0) and citation are
-in the comment block above `SCORE_WEIGHTS` in `apps/api/src/routes/plan-otp.ts`.
-
-## Verification protocol for routing-quality changes
-
-Every SQL shape change or filter addition follows this protocol. Skipping
-caused a 36s p50 blowout once; the protocol is now codified.
-
-1. Local deploy first (`make api-deploy` locally, never on the deploy host directly).
-2. Run all three reference ODs through `/plan` with `time = 2026-05-05T09:00:00.000Z`
-   (Tue 12:00 IDT):
-   - **OD1**: from `(32.142688, 34.836188)` to `(32.014688, 34.774563)` —
-     Ramat Gan → southern TLV. Exercises hub-synth + adjacent-stop dedupe.
-   - **OD2**: from `(32.066688, 34.825312)` to `(31.788187, 35.202562)` —
-     Ramat Gan → Jerusalem. Exercises bus→train line preservation. The
-     `61 → REGIONAL_RAIL` card should remain visible (rank ~5).
-   - **OD3**: from `(32.0853, 34.7818)` to `(32.1133, 34.8044)` —
-     TLV center → north (~3.5km). Exercises walk-baseline filter and
-     direct-vs-transfer filter.
-3. Post visible 7 (or fewer) and p50 timing for each OD in chat.
-4. Hard mobile timeout is 10s; budget p50 < 5s on deploy-host, p95 < 8s.
-5. No deploy-host deploy until explicit approval after the chat post.
-
-`docs/RUNBOOK.md` has the curl commands and aggregation script.
-
-## Files in `infra/postgres/`
-
-- `Dockerfile` — extends `postgres:16-bookworm` with PostGIS apt packages
-- `compose.yml` — env-neutral postgres base (single source of truth). Build, named volume
-  `pgdata`, container `nativ-pg`, TZ. Init is baked into the image (no init mount). Local host
-  ports live in the repo-root `compose.override.yml`; Dokploy aggregates this + otp2 into the
-  data-layer app via `infra/dokploy/data.compose.yml`.
-- `init/01-postgis.sql` — runs once on first DB init, creates extensions
-- `schema.sql` — six tables matching the actual MoT feed (NOT the GTFS spec docs,
-  which described features the feed doesn't yet deliver)
-- `import.sql` — bulk-load CSVs into tables, with date conversion for calendar
-- `post_import.sql` — adds geom column, spatial index, B-tree indexes, ANALYZE
-- `refresh.sh` — full pipeline: download, BOM-strip, import, index. Cross-platform
-  (handles BSD/GNU stat and sed differences). Chains the TLV feed refresh
-  (non-fatal) then the OTP2 graph rebuild.
-- `tlv-schema.sql` / `tlv-import.sql` / `tlv-post-import.sql` / `tlv-refresh.sh`
-  / `tlv-merge.sql` — the Tel Aviv Busofash (weekend Shabbat-service) GTFS feed.
-  Separate publisher (HopOn Mobility for the TLV municipality), Fri/Sat +
-  holidays only, tiny (~37 routes, ~1k stops, ~1.8k trips, ~75k stop_times).
-  Loaded in two stages: first into an isolated `tlv` schema (staging, where the
-  feed-local ID gotchas are handled), then MERGED into the national `public`
-  tables by `tlv-merge.sql` so it routes and enriches exactly like the national
-  feed (the decision: treat TLV as national, one source of truth). Stop
-  reconciliation keys on `stop_code` (MoT national station number) + nearest
-  national pole within 100m: ~986 of 1027 TLV stops are joint and reuse the
-  national `stop_id`; 41 are new and added to `public` (tagged
-  `zone_id='__tlv_added__'` for idempotent cleanup). stop_id alone is unsafe (57
-  collide with a national id at a different location); national stop_code is not
-  unique (one code can map to ~40 poles) so geometry disambiguates. No
-  route_id/service_id/agency_id collisions exist (verified 0), so those append
-  directly; trip_ids are UUIDs. Import gotchas (in `tlv-import.sql`): stop_times
-  column order differs and carries an extra `location_id` (raw temp then
-  projected), trips.txt has stray unquoted `"` (QUOTE E'\b'), dates are
-  YYYYMMDD. The merge is idempotent and runs in `refresh.sh` before the headway
-  matview so TLV routes get headway. Because the merge lands TLV into the national
-  `public` tables, the OTP2 graph (built from that feed) routes national +
-  Busofash itineraries together with no extra dataset. GTFS-RT exists
-  (api.busnear.by, 10s, in-service only) but is intentionally NOT wired yet:
-  the plan is to wait for the national MoT realtime feed and build the RT layer
-  once for both. Caveat: the TLV snapshot's calendar window is short and has
-  expired before (ends 2026-05-31 in the first pull), so TLV only routes when the
-  current feed has future Fri/Sat service days.
-
-## Files in `apps/api/`
-
-- `Dockerfile` — `oven/bun:1.2-alpine`. Bun 1.2 is a hard floor: `bun:sql`
-  (the Postgres client we use) was added in 1.2.
-- `.dockerignore` — keeps `node_modules`, `.env`, etc. out of the image
-- `.env` / `.env.example` — discrete `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/
-  `PGPASSWORD` plus `OTP2_URL`. Not `DATABASE_URL` — random base64 passwords
-  break URL parsing.
-- `package.json`, `tsconfig.json` — Bun + TypeScript
-- `src/index.ts` — bootstrap, mounts the route modules
-- `src/db.ts` — `bun:sql` client, takes the discrete env vars as an options
-  object
-- `src/otp.ts` — OTP2 GraphQL client (`otpPlan`)
-- `src/headway.ts` — `route_headway` / `line_reliability` lookups
-- `src/siri.ts` — direct MoT SIRI client (departures board + vehicle snapshot)
-- `src/schemas.ts` — shared Zod schemas (e.g. `coordSchema`)
-- `src/routes/health.ts` — `GET /health` (no backend)
-- `src/routes/stops.ts` — `GET /`, `GET /:id`, `GET /:id/upcoming`
-  (Postgres + PostGIS spatial query and the calendar/dow join)
-- `src/routes/plan-otp.ts` — `POST /plan` (the only routing endpoint): OTP2
-  GraphQL query, then the post-engine curation pass — parent backfill →
-  aggregate → Spiess-Florian corridor-bundle recovery → headway/CV →
-  unified-GC scoring → parallel-line enrichment → dedupe/filter → rank.
-  Helpers live in `src/routes/plan/` (`aggregate.ts`, `otp-aggregate.ts`,
-  `bundle.ts`, `enrich.ts`).
-- `src/routes/lines.ts` — `GET /lines/*` (shape polyline + ordered stops, live
-  vehicle positions)
-
-Conventions inside the API: every endpoint validates input with Zod, uses
-parameterized SQL via tagged template literals (`bun:sql`), and returns
-snake_case JSON with a `realtime: false` field everywhere live data will
-eventually slot in. Every transit leg in `/plan` carries `trip_id` (threaded
-from OTP2, retained through every step) so downstream curation can
-group by physical run, not by `route_short_name` (the bus-32 case: 24
-unrelated routes share short_name "32" across 11 agencies).
-
-## Files in `infra/api/`
-
-- `compose.yml` — env-neutral API base (single source of truth). Builds from `apps/api/`,
-  container `nativ-api`, reaches the data layer by container name (`PGHOST=nativ-pg`,
-  `OTP2_URL=http://nativ-otp2:8080`). NO host port in the base — the repo-root
-  `compose.override.yml` adds `${API_HOST_BIND:-127.0.0.1}:3000:3000` for local dev. This file
-  IS the composePath of the dedicated **`nativ-api`** Dokploy app — its own independent,
-  CI-auto-deployed unit (separate from the data layer).
-- `.env` — gitignored, per-machine. Holds `API_HOST_BIND` and the discrete
-  `PG*` vars passed into the container
-- `.gitignore` — excludes `.env`
-
-## What the MoT feed actually contains
-
-Six tables imported, stored counts:
-- `agency` (37) — operators
-- `routes` (~7.6k) — directional variants of bus lines
-- `stops` (~35k) — physical bus stops and stations, with PostGIS geom
-- `calendar` (~35k) — weekly service patterns with date validity
-- `trips` (~173k) — individual scheduled departures
-- `stop_times` (~12M) — every stop event of every trip
-
-Files NOT imported yet: `fare_attributes.txt`, `fare_rules.txt`,
-`translations.txt` (EN/AR names). These get added when their consumer arrives.
-(`shapes.txt` IS imported — route geometries drive the map polylines.)
-
-## Refresh pipeline
-
-`infra/postgres/refresh.sh` runs nightly (23:30 Israel time), **orchestrated by a
-Dokploy Scheduled Task** (`infra/dokploy/nightly.sh`: backup → refresh → validation gate →
-OTP rebuild → health). The OS cron that used to run it is retired. The script loads
-the fresh GTFS feed, applies all the SQL sidecars (shapes, headway, corridor_bundles,
-dest_lines, line_reliability, seg_runtime, veh_obs, TLV merge), and then CHAINS the
-**OTP2 graph rebuild** (`infra/otp2/refresh.sh`) against the same feed, so routing
-never serves a stale graph (with `SKIP_OTP_REBUILD=1` the chain stops so the task can
-validate first). Manual runs anywhere. Postgres ~90s laptop / ~3min small ARM; OTP2
-rebuild a few minutes.
-
-Why chained, not two crons: a gap between a feed import and the engine rebuild is
-a silent-degradation window (the engine emits trip_ids the fresh `trips` table
-lacks, and headway/risk enrichment quietly degrades). Chaining makes it atomic.
-Without it the engine also starts serving empty itineraries ~10 days out, when
-the GTFS validity window expires in the built graph.
-
-## Realtime (SIRI, direct from the API)
-
-The API queries MoT **SIRI-SM 2.8 directly** — there is no separate bridge
-service. Two access patterns in `apps/api/src/siri.ts`:
-
-- **Departures board** (`GET /stops/:id/upcoming`): a per-stop `StopMonitoring`
-  query on demand (cheap, complete), cached ~10s. The live overlay joins SIRI
-  arrivals to the static schedule on `(lineRef==route_id, originDeparture)` — the
-  durable trip identity — and replaces the agency ETA with a position-based one
-  for buses (`rt_board_eta`: vehicle GPS snapped to its shape).
-- **Live vehicle map** (`GET /lines/vehicles`): filtered out of the full-system
-  snapshot. A single background poller (`startSiriPoller`, `SIRI_POLL_INTERVAL_MS`,
-  default 15s) keeps that snapshot warm so a line view is served instantly and is
-  never staler than the poll interval. MoT regenerates the snapshot ~30s, so 15s
-  always holds the freshest available data; we can't beat the source's cadence.
-
-**Freshness ceiling is the feed itself.** The win is removing every avoidable
-hop: direct fetch, warm cache, no bridge. When the board says "now," the
-position ETA means the vehicle's GPS is at/just-before the stop.
-
-**Historic accuracy loop.** Each warm-snapshot refresh also archives live
-positions into `veh_obs` (`ARCHIVE_POSITIONS=true`). The nightly `seg_runtime`
-rollup turns that into observed per-segment travel times that sharpen
-`rt_board_eta` over time. This archiving used to live in the bridge; it now lives
-in the API (the bridge is gone), so the historic pipeline keeps feeding even
-though the bridge was retired. Needs the API env to carry `MOT_SIRI_BASE_URL` /
-`MOT_SIRI_KEY` (IP-locked host only) and the PG vars (it already has them).
-The MoT TLS chain is incomplete; the API vendors the intermediate at
-`apps/api/certs/` (`NODE_EXTRA_CA_CERTS`).
-
-## Things to NOT do
-
-- OTP2 is THE router and the only one (`POST /plan`). MOTIS has been fully
-  removed (container, `infra/motis/`, the `POST /plan/motis` + `/geocode` routes,
-  and all MOTIS client code are gone). Don't reintroduce it or build a parallel
-  engine. New routing/realtime work targets OTP2 + the direct-SIRI API.
-- Don't add a server-side geocoder. The `/geocode` route was removed; the iOS
-  app geocodes on-device via Apple MapKit (`MKLocalSearch`).
-- Don't build on the Expo app (`apps/mobile`) — it's archived. The client is the
-  native SwiftUI app in `apps/ios`. Keep the PlanV2 / stops / lines JSON stable so
-  the Swift port stays a straight consume.
-- Don't re-introduce the SIRI→GTFS-RT bridge for app data. The API queries SIRI
-  directly (see "Realtime"). The bridge is retired.
-- Don't suggest user-friendly ORMs (Prisma, Drizzle) for Phase 2-3. Hand-written
-  SQL is fine at this scale and matches our "no premature abstraction" stance.
-- Don't suggest Nx for the monorepo. We chose pnpm workspaces.
-- Don't introduce new infrastructure components without checking with the maintainer first.
-- Don't directly edit `pgdata/` or anything inside it. Postgres owns those files.
-- Don't commit `.env`, `data/`, `pgdata/`, or `*.log`.
-- Don't suggest editing the OTP2 generated config directly on running systems.
-  The `infra/otp2/setup.sh` script regenerates it correctly. If config needs to
-  change, edit `setup.sh` (or `infra/otp2/config/router-config.json`) and
-  rebuild the graph.
-- Don't downgrade Bun below 1.2 in `apps/api/Dockerfile`. `bun:sql` (our
-  Postgres client) was added in 1.2; older versions break the API at startup.
-- Don't introduce a `DATABASE_URL` for the API. Random base64 passwords contain
-  characters that break URL parsing. The API uses discrete `PGHOST`/`PGPORT`/
-  `PGDATABASE`/`PGUSER` env vars plus the password, consumed by `Bun.SQL` as an
-  options object. `db.ts` reads the password from `POSTGRES_PASSWORD` (the
-  Infisical secret name) and falls back to `PGPASSWORD`.
-- Don't put real secrets in `.env` files or commit them. Infisical is the source
-  the secrets source (see the secrets model above + docs/SECRETS.md). To run a
-  service that needs a secret, wrap the command in `infra/secrets-run.sh`
-  (the Makefile already does for postgres + api). Never `cat`/`read` an
-  `infra/.infisical-auth.env` or `*.env.bak` — they hold real credentials.
-- Don't put new services on host port 3000 on deploy-host. It's reserved for
-  `nativ-api`. (Open WebUI lost a fight here.)
-- Don't re-investigate OTP2's `filterItinerariesWithSameFirstOrLastTrip`
-  (a.k.a. SameTripFirstOrLastFilter). It was ported, verified locally,
-  rejected. It conflicts with our common-transfer-point synth and bus→train
-  multi-feeder synth: drops the deliberately-emitted option-spread cards.
-  Entur and HSL also disable this filter for the same structural reason.
-  See `docs/HISTORY.md` and `docs/ARCHITECTURE.md` ("Result-list curation").
-- Don't ship a SQL shape change without timing it. The 2026-05-04 36s p50
-  blowout came from a CTE-inlining plan that EXPLAIN ANALYZE caught
-  immediately. Run `EXPLAIN (ANALYZE, BUFFERS)` on any new query, and
-  re-run the three reference ODs (see Verification protocol above) before
-  pushing.
-
-## How to operate
-
-Day-to-day operations go through the root `Makefile`. Same targets work on
-Mac and deploy-host since the infra paths are identical:
-
-- `make status` — show all running nativ containers
-- `make logs` — tail logs from all services
-- `make up` / `make down` / `make restart` — control everything
-- `make db-refresh` — run the Postgres GTFS refresh (chains the OTP2 rebuild)
-- `make otp2-setup` / `make otp2-refresh` — build / rebuild the OTP2 graph
-- `make api-deploy` — rebuild and restart the API container
-- `make shell-pg` — `psql` into Postgres
-- `make shell-api` — `sh` into the API container
-- `make help` — list all targets
-
-Other:
-- Read `infra/postgres/refresh.log` / `infra/otp2/refresh.log` /
-  `apps/api/` container logs if anything fails.
-- For changes to take effect on deploy-host: `ssh deploy-host "cd /path/to/nativ && git pull"`,
-  then the relevant `make` target (`api-deploy` for API code, `db-refresh` for
-  schema/import changes, etc.).
-- OTP2 health check:
-  `curl -s 'http://localhost:8082/otp/routers/default'`
-- TS API health check:
-  `curl -s http://localhost:3000/health` (locally) or
-  `curl -s http://deploy-host:3000/health` (over a private network).
+`make` lists the targets (`up`, `refresh`, `api-deploy`, `psql`, ...).
+Production runs on Dokploy; see docs/OPERATIONS.md. Code reaches production
+by git only: push to `main`, CI redeploys the API. Never edit files on the
+server.

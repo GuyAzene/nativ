@@ -1,38 +1,31 @@
-# Secrets &amp; config
+# Secrets and config
 
-Two kinds of values, two homes:
-
-| | Where it lives | Examples |
+| Kind | Lives in | Examples |
 |---|---|---|
-| **Secrets** (passwords, tokens, keys) | **Infisical** in production; a per-machine `.env` is the **local-dev fallback** | `POSTGRES_PASSWORD`, `MOT_SIRI_BASE_URL`/`_KEY`, `TUNNEL_TOKEN` |
-| **Config** (non-secret per-machine settings) | always the per-service `.env` | `PGHOST/PORT/DB/USER`, `API_HOST_BIND/PORT`, `OTP2_URL`, ports, heap sizes, poll intervals, and the feed/data source URLs (`MOT_GTFS_URL`, `TLV_GTFS_URL`, `OSM_URL`, `OTP_JAR_URL` — all default to the current sources) |
+| Secrets | Infisical in production; the service's `.env` for local development | `POSTGRES_PASSWORD`, `MOT_SIRI_BASE_URL`, `MOT_SIRI_KEY`, `TUNNEL_TOKEN` |
+| Config | always the service's `.env` (or the defaults in compose) | ports, memory sizes, `OTP2_URL`, poll intervals, feed URLs |
 
-The public hostname (`api.nativ-app.com`) is **not** a repo secret — it's mapped in the
-Cloudflare dashboard.
+Only `*.env.example` files are committed. Never commit, print or paste a real
+`.env`, `infra/.infisical-auth.env` or `*.env.bak`.
 
-## How injection works
+## How secrets reach a command
 
-`infra/secrets-run.sh` is the switch:
-- **No Infisical** (no `infra/.infisical-auth.env`, or the `infisical` CLI isn't installed)
-  → it's a **no-op pass-through**; services read their `.env`.
-- **Infisical configured** → it runs the command under `infisical run`, injecting the project's
-  secrets as env vars at launch. Compose reads them from the shell env (which **overrides** the
-  `.env`), so the `.env` only fills any secret you haven't migrated yet — no breakage mid-migration.
+`infra/secrets-run.sh <command>` is the switch:
 
-Every secret-bearing `make` target is wrapped in `$(SECRETS)`: `up`, `restart`, `api-deploy`,
-`cloudflared-up`.
+- No `infra/.infisical-auth.env`, or no `infisical` CLI: it just runs the
+  command, which reads the `.env` files.
+- Both present: it runs the command under `infisical run`, so the secrets
+  arrive as environment variables. Those override the `.env`, so a secret
+  not yet moved to Infisical still works from `.env`.
 
-## Set up Infisical (production)
+The `make` targets that need secrets (`up`, `api-deploy`, `tunnel-up`) go
+through it.
 
-1. Install the `infisical` CLI on the host.
-2. Create `infra/.infisical-auth.env` (gitignored; template: `infra/.infisical-auth.env.example`)
-   with the machine-identity `INFISICAL_CLIENT_ID` / `INFISICAL_CLIENT_SECRET` /
-   `INFISICAL_PROJECT_ID` (+ optional `INFISICAL_ENV`, default `prod`).
-3. Put the **secrets** above into that Infisical project. Leave them out of the `.env` files
-   (keep only the **config** there).
-4. `make up` (etc.) now injects them at launch.
+To use Infisical on a machine: install the CLI, create
+`infra/.infisical-auth.env` (mode 600) from `infra/.infisical-auth.env.example`
+with the machine identity's client id, secret and project id, put the
+secrets in that Infisical project and remove them from the `.env` files.
 
-For **local dev**, skip Infisical: just fill the secrets into each `infra/*/.env`.
-
-> Never commit a real `.env`, `infra/.infisical-auth.env`, or any `*.env.bak` — only the
-> `*.env.example` templates are committed.
+On Dokploy, secrets are entered in each app's environment in the UI
+(OPERATIONS.md). CI uses three GitHub repository secrets:
+`TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` (Tailscale) and `DOKPLOY_API_KEY`.

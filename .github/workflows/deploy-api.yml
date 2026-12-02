@@ -10,7 +10,7 @@
 #   TS_OAUTH_SECRET     - Tailscale OAuth client secret
 #   DOKPLOY_API_KEY     - the Dokploy x-api-key (host: ~/.dokploy-token)
 # Tailscale ACL: grant tag:ci access to the Dokploy host on :3000 only; use an ephemeral,
-# preauthorized OAuth client so each run's node self-cleans. See docs/DOKPLOY.md.
+# preauthorized OAuth client so each run's node self-cleans. See docs/OPERATIONS.md.
 
 name: deploy-api
 
