@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { config } from "./config";
 import { planRequest } from "./schemas";
 
 // OpenAPI 3.1 document for the Nativ API, served at GET /openapi and explored
@@ -14,7 +15,7 @@ const planBody = z.toJSONSchema(planRequest, { target: "draft-2020-12" });
 
 // The public base URL (Cloudflare tunnel) shown in the explorer's server list.
 // Override per-deployment with PUBLIC_API_URL; default is the reference domain.
-const PUBLIC_API_URL = process.env.PUBLIC_API_URL ?? "https://api.nativ-app.com";
+const PUBLIC_API_URL = config.publicApiUrl;
 
 const num = (description: string, extra: Record<string, unknown> = {}) => ({
   schema: { type: "number", ...extra },

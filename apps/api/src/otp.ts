@@ -1,44 +1,33 @@
-// OpenTripPlanner 2 client — THE routing backend. Queries OTP2's GTFS GraphQL
-// API (POST .../index/graphql) and returns itineraries in a normalized shape
-// the /plan route maps into EnrichedItinerary.
+// OpenTripPlanner client: asks OTP's GTFS GraphQL API for itineraries.
 //
-// Notes:
-//   * times are epoch-millis — converted by caller;
-//   * route.gtfsId / stop.gtfsId / trip.gtfsId carry "FEED:id" — we built the
-//     graph with feedId "IL", so the GTFS id is the part after the colon and
-//     equals our national route_id / stop_id / trip_id directly;
-//   * OTP2 ranks + filters internally (generalized cost + itineraryFilters),
-//     so this path runs only a deterministic post-engine curation pass.
+// OTP prefixes every id with the feed it came from:
+//   "IL:14319"  national MoT feed   -> "14319"      (our ids as-is)
+//   "TLV:5"     Tel Aviv weekend    -> "tlv:5"      (how load-feed.sh stores them)
+// toOurId() does that mapping. Stop ids from the Tel Aviv feed still need
+// one more step (stop_aliases, done in plan/itinerary.ts) because most of
+// those stops are national stops under another id.
 
-const otpUrl = process.env.OTP2_URL ?? "http://localhost:8082";
-const OTP_GRAPHQL = `${otpUrl}/otp/routers/default/index/graphql`;
-const OTP_TIMEOUT_MS = 30_000;
-const OTP_NUM_ITINERARIES = 24;
+import { config } from "./config";
 
-export type OtpPlanRequest = {
-  fromLat: number;
-  fromLon: number;
-  toLat: number;
-  toLon: number;
-  time: string; // ISO 8601 UTC
-  arriveBy?: boolean;
-};
+const GRAPHQL_URL = `${config.otpUrl}/otp/routers/default/index/graphql`;
+const TIMEOUT_MS = 30_000;
+// How many itineraries to ask for. More gives the curation more to choose
+// from; OTP's own filters usually return fewer.
+const NUM_ITINERARIES = 24;
 
-export type OtpStop = { gtfsId?: string } | null;
 export type OtpLeg = {
   mode: string;
   startTime: number; // epoch ms
   endTime: number;
   duration: number; // seconds
-  distance?: number;
+  distance?: number; // metres
   route?: { gtfsId?: string; shortName?: string; longName?: string } | null;
   trip?: { gtfsId?: string; tripHeadsign?: string } | null;
-  from: { name?: string; lat: number; lon: number; stop?: OtpStop };
-  to: { name?: string; lat: number; lon: number; stop?: OtpStop };
-  // Encoded polyline (precision 5) of the leg's true path: GTFS shape for
-  // transit, OSM street route for walk. Drawn on the client map.
-  legGeometry?: { points?: string; length?: number } | null;
+  from: { name?: string; lat: number; lon: number; stop?: { gtfsId?: string } | null };
+  to: { name?: string; lat: number; lon: number; stop?: { gtfsId?: string } | null };
+  legGeometry?: { points?: string } | null; // encoded polyline of the leg's path
 };
+
 export type OtpItinerary = {
   duration: number; // seconds
   startTime: number; // epoch ms
@@ -47,48 +36,50 @@ export type OtpItinerary = {
   legs: OtpLeg[];
 };
 
-// ISO UTC -> Asia/Jerusalem (date "YYYY-MM-DD", time "HH:MM:SS"), which is what
-// OTP2's GTFS GraphQL `plan(date:, time:)` expects (feed-local wall clock).
-function toJerusalemDateTime(iso: string): { date: string; time: string } {
-  const d = new Date(iso);
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Jerusalem",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    })
-      .formatToParts(d)
-      .map((p) => [p.type, p.value]),
-  ) as Record<string, string>;
-  return {
-    date: `${parts.year}-${parts.month}-${parts.day}`,
-    time: `${parts.hour}:${parts.minute}:${parts.second}`,
-  };
+export type OtpQuery = {
+  from: { lat: number; lon: number };
+  to: { lat: number; lon: number };
+  time: Date;
+  arriveBy?: boolean;
+};
+
+// OTP down, slow or answering with an error. The API answers 502 for it.
+export class OtpError extends Error {
+  override name = "OtpError";
 }
 
-// "IL:14319" -> "14319". OTP prefixes every entity id with the feedId.
-export function stripFeedId(gtfsId: string | undefined | null): string | undefined {
+export function toOurId(gtfsId: string | null | undefined): string | undefined {
   if (!gtfsId) return undefined;
   const i = gtfsId.indexOf(":");
-  return i >= 0 ? gtfsId.slice(i + 1) : gtfsId;
+  if (i < 0) return gtfsId;
+  const feed = gtfsId.slice(0, i);
+  const id = gtfsId.slice(i + 1);
+  return feed === "TLV" ? `tlv:${id}` : id;
 }
 
-export async function otpPlan(req: OtpPlanRequest): Promise<OtpItinerary[]> {
-  const { date, time } = toJerusalemDateTime(req.time);
+// OTP's `plan` takes the feed's local wall clock (Asia/Jerusalem).
+function jerusalemDateTime(d: Date): { date: string; time: string } {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Jerusalem",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    }).formatToParts(d).map((x) => [x.type, x.value]),
+  ) as Record<string, string>;
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour === "24" ? "00" : p.hour}:${p.minute}:${p.second}` };
+}
+
+export async function otpPlan(q: OtpQuery): Promise<OtpItinerary[]> {
+  const { date, time } = jerusalemDateTime(q.time);
   const query = `{
     plan(
-      from: { lat: ${req.fromLat}, lon: ${req.fromLon} }
-      to: { lat: ${req.toLat}, lon: ${req.toLon} }
+      from: { lat: ${q.from.lat}, lon: ${q.from.lon} }
+      to: { lat: ${q.to.lat}, lon: ${q.to.lon} }
       date: "${date}"
       time: "${time}"
-      numItineraries: ${OTP_NUM_ITINERARIES}
+      numItineraries: ${NUM_ITINERARIES}
       transportModes: [{ mode: WALK }, { mode: TRANSIT }]
-      arriveBy: ${req.arriveBy ? "true" : "false"}
+      arriveBy: ${q.arriveBy ? "true" : "false"}
     ) {
       itineraries {
         duration startTime endTime numberOfTransfers
@@ -98,27 +89,29 @@ export async function otpPlan(req: OtpPlanRequest): Promise<OtpItinerary[]> {
           trip { gtfsId tripHeadsign }
           from { name lat lon stop { gtfsId } }
           to { name lat lon stop { gtfsId } }
-          legGeometry { points length }
+          legGeometry { points }
         }
       }
     }
   }`;
-
-  const res = await fetch(OTP_GRAPHQL, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ query }),
-    signal: AbortSignal.timeout(OTP_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    throw new Error(`OTP plan failed: ${res.status} ${res.statusText}`);
+  let res: Response;
+  try {
+    res = await fetch(GRAPHQL_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (err) {
+    throw new OtpError(`OTP unreachable at ${config.otpUrl}: ${err instanceof Error ? err.message : err}`);
   }
+  if (!res.ok) throw new OtpError(`OTP answered HTTP ${res.status}`);
   const json = (await res.json()) as {
     data?: { plan?: { itineraries?: OtpItinerary[] } };
-    errors?: unknown;
+    errors?: Array<{ message?: string }>;
   };
-  if (json.errors) {
-    throw new Error(`OTP GraphQL errors: ${JSON.stringify(json.errors)}`);
+  if (json.errors?.length) {
+    throw new OtpError(`OTP GraphQL error: ${json.errors.map((e) => e.message).join("; ")}`);
   }
   return json.data?.plan?.itineraries ?? [];
 }

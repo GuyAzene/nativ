@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import { config } from "../config";
 import { sql } from "../db";
+import { errorMessage, log } from "../log";
 import { siriEnabled, getStopArrivals, type TripArrival as SiriTripArrival } from "../siri";
 
 const app = new Hono();
@@ -268,7 +270,7 @@ app.get("/:id/upcoming", async (c) => {
   // genuinely FROZEN vehicle (stuck for minutes), not a feed-lagged one: 120s.
   // A truly frozen fix grows unboundedly past this; a lagged one stays ~90s.
   // Unknown recordedMs (e.g. legacy bridge) counts as fresh so we never regress.
-  const STALE_MS = Number(process.env.SIRI_STALE_MS ?? 120_000);
+  const STALE_MS = config.siri.staleMs;
   const fresh = (a: TripArrival): boolean =>
     !a.recordedMs || Date.now() - a.recordedMs <= STALE_MS;
   let realtime = false;
@@ -288,7 +290,7 @@ app.get("/:id/upcoming", async (c) => {
         siriArrivals = (await getStopArrivals(stopCode)) as SiriTripArrival[];
       }
     } catch (err) {
-      console.error("[stops] realtime departures overlay failed:", err);
+      log.warn("siri_overlay_failed", { stop: id, error: errorMessage(err) });
     }
   }
 
@@ -322,7 +324,7 @@ app.get("/:id/upcoming", async (c) => {
   // Canonical p_trip_id + the odometer p_dist make rt_board_eta resolve the exact
   // trip and use the exact along-shape position. liveArrivals is small (<~15).
   if (liveArrivals.length > 0) {
-    const SIRI_DBG = process.env.SIRI_DEBUG === "1";
+    const SIRI_DBG = config.siri.debug;
     await Promise.all(
       liveArrivals.map(async (a) => {
         try {
@@ -341,13 +343,18 @@ app.get("/:id/upcoming", async (c) => {
             correctedEta.set(`${a.lineRef}|${a.originDeparture}`, Number(row.eta_sec));
             if (SIRI_DBG) {
               const nowS = Math.floor(Date.now() / 1000);
-              console.error(
-                `[stops ETA] stop=${id} line=${a.lineRef} src=${row.source}/${row.detail} d_remain=${row.d_remain_m == null ? "-" : Math.round(row.d_remain_m)}m dev=${row.deviation_sec == null ? "-" : Math.round(row.deviation_sec)}s posETA=+${Math.round((Number(row.eta_sec) - nowS) / 60)}min agencyETA=+${Math.round((a.eta - nowS) / 60)}min dist=${a.distanceFromStop ?? "-"}`,
-              );
+              log.info("siri_debug_eta", {
+                stop: id, line: a.lineRef, source: `${row.source}/${row.detail}`,
+                remaining_m: row.d_remain_m == null ? undefined : Math.round(row.d_remain_m),
+                deviation_s: row.deviation_sec == null ? undefined : Math.round(row.deviation_sec),
+                position_eta_min: Math.round((Number(row.eta_sec) - nowS) / 60),
+                agency_eta_min: Math.round((a.eta - nowS) / 60),
+                distance: a.distanceFromStop,
+              });
             }
           }
         } catch (err) {
-          console.error("[stops] position-ETA (rt_board_eta) failed:", err);
+          log.warn("position_eta_failed", { stop: id, line: a.lineRef, error: errorMessage(err) });
         }
       }),
     );
@@ -369,7 +376,7 @@ app.get("/:id/upcoming", async (c) => {
     siriByTrip.set(key, row);
     if (a.tripId) siriByTripId.set(a.tripId, row);
   }
-  if (process.env.SIRI_DEBUG === "1" && siriArrivals.length > 0) {
+  if (config.siri.debug && siriArrivals.length > 0) {
     const total = siriArrivals.length;
     const liveAll = siriArrivals.filter((a) => a.live && a.lat != null);
     const liveStale = liveAll.filter((a) => !fresh(a));
@@ -380,9 +387,12 @@ app.get("/:id/upcoming", async (c) => {
     const med = ages.length ? ages[Math.floor(ages.length / 2)] : -1;
     const withId = siriArrivals.filter((a) => a.tripId).length;
     const withDist = siriArrivals.filter((a) => a.distanceFromStop != null).length;
-    console.error(
-      `[stops DBG] stop=${id} arrivals=${total} live=${liveAll.length} liveStale=${liveStale.length} liveAgeMedian=${med}s liveAgeMax=${ages.length ? ages[ages.length - 1] : -1}s liveArrivalsUsed=${liveArrivals.length} positionETAs=${correctedEta.size} tripId=${withId}/${total} dist=${withDist}/${total}`,
-    );
+    log.info("siri_debug_stop", {
+      stop: id, arrivals: total, live: liveAll.length, live_stale: liveStale.length,
+      live_age_median_s: med, live_age_max_s: ages.length ? ages[ages.length - 1] : -1,
+      live_used: liveArrivals.length, position_etas: correctedEta.size,
+      with_trip_id: `${withId}/${total}`, with_distance: `${withDist}/${total}`,
+    });
   }
   const tripKeyOf = (d: Record<string, unknown>): string =>
     `${String(d.route_id ?? "")}|${String(d.origin_departure ?? "")}`;
@@ -483,7 +493,7 @@ app.get("/:id/upcoming", async (c) => {
         if (row.eta_sec != null) orphanEta.set(Number(row.i), Number(row.eta_sec));
       }
     } catch (err) {
-      console.error("[stops] orphan position-ETA failed:", err);
+      log.warn("orphan_eta_failed", { stop: id, error: errorMessage(err) });
     }
   }
 

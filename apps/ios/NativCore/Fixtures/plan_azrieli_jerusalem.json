@@ -1,0 +1,492 @@
+{
+ "realtime": false,
+ "pipeline": "otp2",
+ "count": 3,
+ "cards": [
+  {
+   "group_key": "BUS:SYN_13103>41132|BUS:SYN_41132>9695",
+   "kind": "otp",
+   "mode_pattern": "BUS-BUS",
+   "representative_idx": 0,
+   "score": 5658,
+   "effective_headway_seconds": null,
+   "transit_slots": [
+    {
+     "mode": "BUS",
+     "lines": [
+      {
+       "route_short_name": "484",
+       "route_ids": [
+        "19094"
+       ],
+       "headway_seconds": null,
+       "agency_id": "34",
+       "route_type": 3,
+       "headsign": "\u05de\u05d1\u05e9\u05e8\u05ea \u05e6\u05d9\u05d5\u05df_\u05e4\u05d0\u05e8\u05e7 \u05d4\u05e8\u05d0\u05dc",
+       "source": "enriched"
+      },
+      {
+       "route_short_name": "490",
+       "route_ids": [
+        "34316"
+       ],
+       "headway_seconds": null,
+       "agency_id": "3",
+       "route_type": 3,
+       "headsign": "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd_\u05d0\u05d6\u05d5\u05e8 \u05ea\u05e2\u05e9\u05d9\u05d4 \u05ea\u05dc\u05e4\u05d9\u05d5\u05ea"
+      }
+     ],
+     "truncated_count": 0
+    },
+    {
+     "mode": "BUS",
+     "lines": [
+      {
+       "route_short_name": "100",
+       "route_ids": [
+        "40015"
+       ],
+       "headway_seconds": 900,
+       "agency_id": "34",
+       "route_type": 3,
+       "headsign": "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd_\u05d2\u05d1\u05e2\u05ea \u05e8\u05dd"
+      },
+      {
+       "route_short_name": "430",
+       "route_ids": [
+        "21926"
+       ],
+       "headway_seconds": 1200,
+       "agency_id": "3",
+       "route_type": 3,
+       "headsign": "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd_\u05d7\u05e0\u05d9\u05d5\u05df \u05d4\u05dc\u05d0\u05d5\u05dd",
+       "source": "enriched"
+      }
+     ],
+     "truncated_count": 0
+    }
+   ]
+  },
+  {
+   "group_key": "RAIL:37350>42286|BUS:SYN_10776>9695",
+   "kind": "otp",
+   "mode_pattern": "RAIL-BUS",
+   "representative_idx": 1,
+   "score": 5983,
+   "effective_headway_seconds": null,
+   "transit_slots": [
+    {
+     "mode": "RAIL",
+     "lines": [
+      {
+       "route_short_name": "\u05e8\u05db\u05d1\u05ea",
+       "route_ids": [
+        "44802"
+       ],
+       "headway_seconds": null,
+       "agency_id": "2",
+       "route_type": 2,
+       "headsign": "743"
+      }
+     ],
+     "truncated_count": 0
+    },
+    {
+     "mode": "BUS",
+     "lines": [
+      {
+       "route_short_name": "14",
+       "route_ids": [
+        "10179"
+       ],
+       "headway_seconds": null,
+       "agency_id": "3",
+       "route_type": 3,
+       "headsign": "\u05e7\u05e0\u05d9\u05d5\u05df \u05de\u05dc\u05d7\u05d4",
+       "source": "enriched"
+      },
+      {
+       "route_short_name": "90",
+       "route_ids": [
+        "36949"
+       ],
+       "headway_seconds": 600,
+       "agency_id": "16",
+       "route_type": 3,
+       "headsign": "\u05ea\u05dc\u05e4\u05d9\u05d5\u05ea \u05de\u05d6\u05e8\u05d7",
+       "source": "enriched"
+      },
+      {
+       "route_short_name": "97",
+       "route_ids": [
+        "36950"
+       ],
+       "headway_seconds": null,
+       "agency_id": "16",
+       "route_type": 3,
+       "headsign": "\u05e8\u05de\u05ea \u05e8\u05d7\u05dc_\u05de\u05e1\u05d5\u05e3 \u05e8\u05de\u05ea \u05e8\u05d7\u05dc"
+      }
+     ],
+     "truncated_count": 0
+    }
+   ]
+  },
+  {
+   "group_key": "RAIL:37350>42286",
+   "kind": "otp",
+   "mode_pattern": "RAIL",
+   "representative_idx": 2,
+   "score": 6310,
+   "effective_headway_seconds": null,
+   "transit_slots": [
+    {
+     "mode": "RAIL",
+     "lines": [
+      {
+       "route_short_name": "\u05e8\u05db\u05d1\u05ea",
+       "route_ids": [
+        "44802"
+       ],
+       "headway_seconds": null,
+       "agency_id": "2",
+       "route_type": 2,
+       "headsign": "743"
+      }
+     ],
+     "truncated_count": 0
+    }
+   ]
+  }
+ ],
+ "itineraries": [
+  {
+   "duration_seconds": 4246,
+   "start_time": "2026-12-03T11:02:40.000Z",
+   "end_time": "2026-12-03T12:13:26.000Z",
+   "transfers": 1,
+   "legs": [
+    {
+     "mode": "WALK",
+     "from": {
+      "name": "Origin",
+      "lat": 32.0744,
+      "lon": 34.792
+     },
+     "to": {
+      "name": "\u05e7\u05e0\u05d9\u05d5\u05df \u05e2\u05d6\u05e8\u05d9\u05d0\u05dc\u05d9/\u05d3\u05e8\u05da \u05de\u05e0\u05d7\u05dd \u05d1\u05d2\u05d9\u05df",
+      "lat": 32.074584,
+      "lon": 34.790607,
+      "stop_id": "13103",
+      "stop_code": "21472",
+      "parent_station": "SYN_13103"
+     },
+     "start_time": "2026-12-03T11:02:40.000Z",
+     "end_time": "2026-12-03T11:07:29.000Z",
+     "duration_seconds": 289,
+     "distance_m": 320.46,
+     "geometry": "gpwbEcijsEABS?mABUx@KT}@dCO^?KDMPe@JFb@RhAb@h@RCH"
+    },
+    {
+     "mode": "BUS",
+     "from": {
+      "name": "\u05e7\u05e0\u05d9\u05d5\u05df \u05e2\u05d6\u05e8\u05d9\u05d0\u05dc\u05d9/\u05d3\u05e8\u05da \u05de\u05e0\u05d7\u05dd \u05d1\u05d2\u05d9\u05df",
+      "lat": 32.074584,
+      "lon": 34.790607,
+      "stop_id": "13103",
+      "stop_code": "21472",
+      "parent_station": "SYN_13103"
+     },
+     "to": {
+      "name": "\u05de\u05d7\u05dc\u05e3 \u05d7\u05de\u05d3",
+      "lat": 31.80033,
+      "lon": 35.126238,
+      "stop_id": "41132",
+      "stop_code": "640",
+      "parent_station": "SYN_41132"
+     },
+     "start_time": "2026-12-03T11:07:59.000Z",
+     "end_time": "2026-12-03T11:43:05.000Z",
+     "duration_seconds": 2106,
+     "distance_m": 52687,
+     "route_short_name": "490",
+     "route_long_name": "\u05ea.\u05e8\u05db\u05d1\u05ea \u05ea\u05dc \u05d0\u05d1\u05d9\u05d1 - \u05e1\u05d1\u05d9\u05d3\u05d5\u05e8/\u05e8\u05e6\u05d9\u05e4\u05d9\u05dd B-\u05ea\u05dc \u05d0\u05d1\u05d9\u05d1 \u05d9\u05e4\u05d5<->\u05d1\u05e8\u05e2\u05dd/\u05d4\u05d0\u05d5\u05de\u05df-\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd-1#",
+     "route_id": "34316",
+     "trip_id": "584961614_021226",
+     "headsign": "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd_\u05d0\u05d6\u05d5\u05e8 \u05ea\u05e2\u05e9\u05d9\u05d4 \u05ea\u05dc\u05e4\u05d9\u05d5\u05ea",
+     "geometry": "aqwbEm`jsElA`@\\JXHn@FP?HANGHEDCHMFKAaA?W?]@e@@]@YBUDYBOJm@Zg@NSLKJERGVA@?`ACnBBdA@hDFXAp@@l@BF?|@LbCXrA\\LB~Ad@bAZtAn@jAl@nCjBp@j@fAdArBlCNRrBxChBrBzAvAJJhAr@\\Rj@Zv@^n@Zv@Xd@Pr@R~A^hAT`AT?@hB^b@FbCh@lHrA~Bd@~A\\~A\\pAVLBj@H|APb@@v@BZBbNIf@?h@?Z@P@HALAFAzHeDv@g@tAy@dB{@n@Yd@Wb@QTIvJuDzCgAPIxG_C~DoB`BqA|BiBlAcAbAiA`AiAbBcCl@_AbAgB|@}An@oAbBwCtAeCrA_Cz@wAt@kArCmEpEcHbHyK~EoHbEoGnBsCbHaLxNaU~LgRxByCn@{@bPqU~L_Ql@}@NUb@e@JS~MoVvD{FnEgH|JmOz@yAvA}BlDkFfAiBrJ}NLWDIj@{@~@wAr@gA~@gA|@aAxAwA\\[pCyB`CaBzGiEROdBoA~BkBrB}BlAaBxAqCnAcDf@cB@GFWBKF]Je@hAkGbAsFt@}DtAsFvAcExAiDBGzBgEjAaBvAqB~AiBdDsDbEmErByBhAaBfAqBz@gBt@yBf@kBb@qB\\gCRuCLyCEoCKoCQ}BYeBk@}Bg@qBu@qBeAaCmCeEeAcBcD}EcBuCuAsCu@oB_@{Ag@yB[gCUgCGaBCgA?gA@}AH_BHiANuAPoAp@sCh@cBv@{BfA_CvAuBrA}AjAgAxNiMbMoKzCwCdByB`BqCr@_Bj@iB~@_DD[p@cCj@_CLg@l@uC`@eB\\qAf@kBr@sBz@wBt@}AXo@l@iA|@_BxJyP`S_]z@}AZg@z@wA`RyZnMwTfEgHzDwGpAcCnBiE~AeEnAgDx@uCr@sCn@iCtGw\\fAiGpAyGf@iCd@_C^mB\\oAVs@Vy@\\w@Zo@\\m@b@s@p@aAb@e@j@o@ZYh@e@b@]zC_Br@WZOj@Qr@OhASjAMjDIxAJhANtAXnA\\xAf@nBv@JDrD~BjAx@nHzEbAp@lAv@hAp@j@Tx@Xv@Xf@Lx@Rr@N~@Ln@Hb@FfALrCThv@lIfI|@nGr@zGjAH@J@NDdP~CjL`CzFbAtC`@bCXnCDvAIz@EjAOr@KbAUv@Q`EeBnE}BpEyBfCoArE_Ch@YfCmAvDeBrFgCzTqKpCuAnJ}Dt@W|DeAfA[hBi@lEcAr@O`GkA~Cm@bCc@lB_@lHqAbCc@fASjAU|F_ARC~@Qf@Iz@Ql@OnGmAhCe@^GfDq@bDk@nA]hCq@nA_@vBu@hAe@jAm@|@e@v@i@|@s@hIeHnP_OvEcErAkA~BqBjEuDtXcVjLkKbL_Nb@g@`@m@fBkCxEaIxEsJ~IqSxDyIlEiKhHoP~BsFdGkN`DoHvAqCdB{C~AuBfCeDnDqC~@u@`Au@POx@c@zDuBtE{ArA]nCm@pIyArO{Cz}@qQhXeFNCnDy@bOqChJcBlPoDxBu@jB{@|CmB|AyAtBmClAsBpAuCn@gBx@iD`@sB\\_EJuDM_OM_T?yBBgBLuBTwBV{BVgBh@gDTmAlCuPZiB~@}Ex@mDpAsE|AqEz@yBh@wAh@mAnAeCfAqBpAwBrAuBl@y@JQTYtAeBpBqB`@g@lBmBd@_@lJ}G~BoB|@_Av@}@dAmAl@w@z@wA|CsF~@eBnAeCbCuEx@yA|@uAl@{@j@q@X]hAmAlB}BlCyCvCkD~@iA|@sAl@aAf@eAj@qAZ_A`@oAh@wBVyAZwBNqBJqBDuCJwGLwGFgBD}@Fm@Fe@Ly@Li@V{@JYN[fCgFVe@~@eBj@iA^}@X{@^uA^mBL_AHuA@w@A{@Cy@KoAWgBKo@U_A[aAc@mAwAoDuAmDg@sAe@wA]cAo@gBaAgCa@sA[yAi@qCOyACsABiADiAFeALcALq@Rw@h@mBf@gAr@{AtAuCbAwBfBgEpAsC`@w@\\q@f@kA^gA~CaKXkANo@f@yBnAeFh@}Bf@qBd@gBj@cCn@gCZiAx@yCZuAVcBHeADgA?{@C_ASiCI{@Gg@Ky@WqCKcAKkAE_AAeAAwABwALmDDs@NmDBc@ToHFuBFsBBoB?qBS}JScH?QQcIKwCImCMwESaIa@{Ne@aSAu@EmAa@aNEwCEiCAcA?WHaCDeAHgATwBb@iC^aBb@uBjCoLxA{GrAqGh@eCRiAPkAJw@JiAFuABgABaA?g@@sBIwBQoBa@iCUiA[oAS_A[kAQu@Ga@Ea@CYA[?S@_@Fe@Fc@Hg@B[?OCQCOCMCK?G?I@A@C@A@A@C@C?A@C?A?C?C@A?ICK?AAC?AACAAAAACAAAAAACAAAAAC?AAC?AAC?C?G?A?A@C?A@C?A@A@C@A@A@CBk@}@]k@GI",
+     "agency_id": "3",
+     "route_type": 3
+    },
+    {
+     "mode": "BUS",
+     "from": {
+      "name": "\u05de\u05d7\u05dc\u05e3 \u05d7\u05de\u05d3",
+      "lat": 31.80033,
+      "lon": 35.126238,
+      "stop_id": "41132",
+      "stop_code": "640",
+      "parent_station": "SYN_41132"
+     },
+     "to": {
+      "name": "\u05d4\u05db\u05e0\u05e1\u05ea/\u05e7\u05e4\u05dc\u05df",
+      "lat": 31.778593,
+      "lon": 35.202397,
+      "stop_id": "9695",
+      "stop_code": "1913",
+      "parent_station": "SYN_10325"
+     },
+     "start_time": "2026-12-03T11:59:59.000Z",
+     "end_time": "2026-12-03T12:06:41.000Z",
+     "duration_seconds": 402,
+     "distance_m": 9526,
+     "route_short_name": "100",
+     "route_long_name": "\u05d7\u05e0\u05d9\u05d5\u05df \u05e9\u05e4\u05d9\u05e8\u05d9\u05dd/\u05d0\u05d9\u05e1\u05d5\u05e3-\u05d1\u05d9\u05ea \u05d3\u05d2\u05df<->\u05e7\u05de\u05e4\u05d5\u05e1 \u05e1\u05e4\u05e8\u05d0/\u05de\u05e1\u05d5\u05e3 \u05db\u05e4\u05e8 \u05d4\u05d4\u05d9\u05d9\u05d8\u05e7-\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd-10",
+     "route_id": "40015",
+     "trip_id": "585643516_021226",
+     "headsign": "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd_\u05d2\u05d1\u05e2\u05ea \u05e8\u05dd",
+     "geometry": "g_baEwqkuEIKSYS[Wc@MWOa@M]I_@K[Ig@Km@Gi@WwD@u@J{AJqARcBZkCRuAXwBnAmIR}Ad@wCdCiQ^kCfAuHtD{Vx@}FBUFc@j@eEF]b@uDl@{DJ{@LaBFsA?A@mAIkDSsFGwCEkBCgBDsCJmCPyBX_CPsARgAl@iC\\oANo@f@yAh@{Ad@iAZy@^gAVq@VcAVeAR{@\\eBRuAJw@Hu@FeA@[@e@@q@?_@?WCs@K}AMeAIq@O_A]wA[gASm@K]Yq@[q@a@u@g@_Aq@mAQ[c@s@]g@o@y@]c@a@g@i@s@{@_AwFsFgDwC}@{@k@o@e@s@c@s@i@gAa@gAOm@Ss@Ik@Ks@Eo@Cg@Cq@@u@BsBBgA@}@BaC?q@EqBIeAM{@OeAIg@WqAO{@Oy@I_@E]G]C_@A[AY@Y@c@D_@Fa@DYHWJYJWNWPUNSRQRO`Aq@dDuBj@_@d@]JIHIPQNUNWNYHWHYFWF]Ha@F]FUFULUNUPUHILKNITIVKFCz@YlA_@rAe@VIRIZQNKRMJI\\]NQt@kAHMFKBGFOh@cBPi@X{@HYFWBQBOF]BYF_ABe@@WBU@UB[BKDMDKDIJOHGJGHEFAHCXCdBOPAFAPEFCLIFGHIFKDKFMBO@G@S?K?MCQEWQmACWCM?M@O@MBMDIBIDIHKJIx@q@^]~@u@rAgAx@}@v@w@|@{@|@cAT[b@u@jCcGHQR]NQRUn@e@NKh@]h@_@LALAXCXAF?H?H?L?P@JBVHRHNFr@^JH\\ZBDDBLPz@|@lBpBz@|@TTDYh@mANY`A_BNULQJMjA{Ad@s@l@_AV]d@k@LSbA}Ad@q@n@_AtAsBFCFANA`@@PJTJVHn@VJDD@LDRFLDNBTDXDN@TBr@BR@P?lBB@?d@?LCJAHCLG^U^SXSRQ`@]",
+     "agency_id": "34",
+     "route_type": 3
+    },
+    {
+     "mode": "WALK",
+     "from": {
+      "name": "\u05d4\u05db\u05e0\u05e1\u05ea/\u05e7\u05e4\u05dc\u05df",
+      "lat": 31.778593,
+      "lon": 35.202397,
+      "stop_id": "9695",
+      "stop_code": "1913",
+      "parent_station": "SYN_10325"
+     },
+     "to": {
+      "name": "Destination",
+      "lat": 31.7785,
+      "lon": 35.2066
+     },
+     "start_time": "2026-12-03T12:06:41.000Z",
+     "end_time": "2026-12-03T12:13:26.000Z",
+     "duration_seconds": 405,
+     "distance_m": 497.02,
+     "geometry": "ew}`E}mzuEAA@AVWDEFI^m@HYHYBUAG@I@GBEDQBOBQ@MAi@???A?g@?K?C?YAMC_@CSIc@GSESO_@KUU]]c@WSMGMEMCDWDW?KAa@?O@G@E@CJYNKTCR@"
+    }
+   ]
+  },
+  {
+   "duration_seconds": 3916,
+   "start_time": "2026-12-03T11:16:25.000Z",
+   "end_time": "2026-12-03T12:21:41.000Z",
+   "transfers": 1,
+   "legs": [
+    {
+     "mode": "WALK",
+     "from": {
+      "name": "Origin",
+      "lat": 32.0744,
+      "lon": 34.792
+     },
+     "to": {
+      "name": "\u05d4\u05e9\u05dc\u05d5\u05dd",
+      "lat": 32.073346,
+      "lon": 34.793256,
+      "stop_id": "37350",
+      "stop_code": "17046",
+      "parent_station": "37350"
+     },
+     "start_time": "2026-12-03T11:16:25.000Z",
+     "end_time": "2026-12-03T11:22:00.000Z",
+     "duration_seconds": 335,
+     "distance_m": 286.82,
+     "geometry": "gpwbEcijsE@CBGDCFAB?FKp@gAt@}@d@k@?C?A?G?Q?E?A_@A?@?Bs@A@M~BD?F"
+    },
+    {
+     "mode": "RAIL",
+     "from": {
+      "name": "\u05d4\u05e9\u05dc\u05d5\u05dd",
+      "lat": 32.073346,
+      "lon": 34.793256,
+      "stop_id": "37350",
+      "stop_code": "17046",
+      "parent_station": "37350"
+     },
+     "to": {
+      "name": "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd/\u05d9\u05e6\u05d7\u05e7 \u05e0\u05d1\u05d5\u05df",
+      "lat": 31.788062,
+      "lon": 35.202545,
+      "stop_id": "42286",
+      "stop_code": "17118",
+      "parent_station": "42286"
+     },
+     "start_time": "2026-12-03T11:23:00.000Z",
+     "end_time": "2026-12-03T12:02:00.000Z",
+     "duration_seconds": 2340,
+     "distance_m": 51575,
+     "route_short_name": "\u05e8\u05db\u05d1\u05ea",
+     "route_long_name": "\u05e0\u05ea\u05e0\u05d9\u05d4-\u05e0\u05ea\u05e0\u05d9\u05d4<->\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd/\u05d9\u05e6\u05d7\u05e7 \u05e0\u05d1\u05d5\u05df-\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd",
+     "route_id": "44802",
+     "trip_id": "1_531429",
+     "headsign": "743",
+     "geometry": "kiwbEypjsE`xBrs@`nIivOzmh@kz_A",
+     "agency_id": "2",
+     "route_type": 2
+    },
+    {
+     "mode": "WALK",
+     "from": {
+      "name": "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd/\u05d9\u05e6\u05d7\u05e7 \u05e0\u05d1\u05d5\u05df",
+      "lat": 31.788062,
+      "lon": 35.202545,
+      "stop_id": "42286",
+      "stop_code": "17118",
+      "parent_station": "42286"
+     },
+     "to": {
+      "name": "\u05e9\u05d3\u05e8\u05d5\u05ea \u05e9\u05d6''\u05e8/\u05d1\u05e0\u05d9\u05d9\u05e0\u05d9 \u05d4\u05d0\u05d5\u05de\u05d4",
+      "lat": 31.787547,
+      "lon": 35.202639,
+      "stop_id": "40026",
+      "stop_code": "463",
+      "parent_station": "SYN_10776"
+     },
+     "start_time": "2026-12-03T12:03:00.000Z",
+     "end_time": "2026-12-03T12:05:20.000Z",
+     "duration_seconds": 140,
+     "distance_m": 127.31,
+     "geometry": "kr_aE{nzuETBHgA?]D?H?F?RAN?J??`@?n@??"
+    },
+    {
+     "mode": "BUS",
+     "from": {
+      "name": "\u05e9\u05d3\u05e8\u05d5\u05ea \u05e9\u05d6''\u05e8/\u05d1\u05e0\u05d9\u05d9\u05e0\u05d9 \u05d4\u05d0\u05d5\u05de\u05d4",
+      "lat": 31.787547,
+      "lon": 35.202639,
+      "stop_id": "40026",
+      "stop_code": "463",
+      "parent_station": "SYN_10776"
+     },
+     "to": {
+      "name": "\u05d4\u05db\u05e0\u05e1\u05ea/\u05e7\u05e4\u05dc\u05df",
+      "lat": 31.778593,
+      "lon": 35.202397,
+      "stop_id": "9695",
+      "stop_code": "1913",
+      "parent_station": "SYN_10325"
+     },
+     "start_time": "2026-12-03T12:11:18.000Z",
+     "end_time": "2026-12-03T12:14:56.000Z",
+     "duration_seconds": 218,
+     "distance_m": 1200,
+     "route_short_name": "97",
+     "route_long_name": "\u05ea\u05d7\u05e0\u05d4 \u05ea\u05e4\u05e2\u05d5\u05dc\u05d9\u05ea/\u05d1\u05d9\u05d8\u05d5\u05d7 \u05dc\u05d0\u05d5\u05de\u05d9-\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd<->\u05de\u05e1\u05d5\u05e3/\u05e8\u05de\u05ea \u05e8\u05d7\u05dc-\u05e8\u05de\u05ea \u05e8\u05d7\u05dc-10",
+     "route_id": "36950",
+     "trip_id": "585437020_021226",
+     "headsign": "\u05e8\u05de\u05ea \u05e8\u05d7\u05dc_\u05de\u05e1\u05d5\u05e3 \u05e8\u05de\u05ea \u05e8\u05d7\u05dc",
+     "geometry": "mo_aEmozuE?S?G?q@A}@CmADa@BIFEBABCH?FAL?^NFBXJVJTFT@P@VAH?JAJANAXEd@Il@OfAULEXCRANBN@J?J@P@LBH@JBLDTJLFPJj@`@p@d@t@d@p@b@r@d@dAr@TNf@^PJTJVHn@VJDD@LDRFLDNBTDXDN@TBr@BR@P?lBB@?d@?LCJAHCLG^U^SXSRQ`@]",
+     "agency_id": "16",
+     "route_type": 3
+    },
+    {
+     "mode": "WALK",
+     "from": {
+      "name": "\u05d4\u05db\u05e0\u05e1\u05ea/\u05e7\u05e4\u05dc\u05df",
+      "lat": 31.778593,
+      "lon": 35.202397,
+      "stop_id": "9695",
+      "stop_code": "1913",
+      "parent_station": "SYN_10325"
+     },
+     "to": {
+      "name": "Destination",
+      "lat": 31.7785,
+      "lon": 35.2066
+     },
+     "start_time": "2026-12-03T12:14:56.000Z",
+     "end_time": "2026-12-03T12:21:41.000Z",
+     "duration_seconds": 405,
+     "distance_m": 497.02,
+     "geometry": "ew}`E}mzuEAA@AVWDEFI^m@HYHYBUAG@I@GBEDQBOBQ@MAi@???A?g@?K?C?YAMC_@CSIc@GSESO_@KUU]]c@WSMGMEMCDWDW?KAa@?O@G@E@CJYNKTCR@"
+    }
+   ]
+  },
+  {
+   "duration_seconds": 4056,
+   "start_time": "2026-12-03T11:16:25.000Z",
+   "end_time": "2026-12-03T12:24:01.000Z",
+   "transfers": 0,
+   "legs": [
+    {
+     "mode": "WALK",
+     "from": {
+      "name": "Origin",
+      "lat": 32.0744,
+      "lon": 34.792
+     },
+     "to": {
+      "name": "\u05d4\u05e9\u05dc\u05d5\u05dd",
+      "lat": 32.073346,
+      "lon": 34.793256,
+      "stop_id": "37350",
+      "stop_code": "17046",
+      "parent_station": "37350"
+     },
+     "start_time": "2026-12-03T11:16:25.000Z",
+     "end_time": "2026-12-03T11:22:00.000Z",
+     "duration_seconds": 335,
+     "distance_m": 286.82,
+     "geometry": "gpwbEcijsE@CBGDCFAB?FKp@gAt@}@d@k@?C?A?G?Q?E?A_@A?@?Bs@A@M~BD?F"
+    },
+    {
+     "mode": "RAIL",
+     "from": {
+      "name": "\u05d4\u05e9\u05dc\u05d5\u05dd",
+      "lat": 32.073346,
+      "lon": 34.793256,
+      "stop_id": "37350",
+      "stop_code": "17046",
+      "parent_station": "37350"
+     },
+     "to": {
+      "name": "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd/\u05d9\u05e6\u05d7\u05e7 \u05e0\u05d1\u05d5\u05df",
+      "lat": 31.788062,
+      "lon": 35.202545,
+      "stop_id": "42286",
+      "stop_code": "17118",
+      "parent_station": "42286"
+     },
+     "start_time": "2026-12-03T11:23:00.000Z",
+     "end_time": "2026-12-03T12:02:00.000Z",
+     "duration_seconds": 2340,
+     "distance_m": 51575,
+     "route_short_name": "\u05e8\u05db\u05d1\u05ea",
+     "route_long_name": "\u05e0\u05ea\u05e0\u05d9\u05d4-\u05e0\u05ea\u05e0\u05d9\u05d4<->\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd/\u05d9\u05e6\u05d7\u05e7 \u05e0\u05d1\u05d5\u05df-\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd",
+     "route_id": "44802",
+     "trip_id": "1_531429",
+     "headsign": "743",
+     "geometry": "kiwbEypjsE`xBrs@`nIivOzmh@kz_A",
+     "agency_id": "2",
+     "route_type": 2
+    },
+    {
+     "mode": "WALK",
+     "from": {
+      "name": "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd/\u05d9\u05e6\u05d7\u05e7 \u05e0\u05d1\u05d5\u05df",
+      "lat": 31.788062,
+      "lon": 35.202545,
+      "stop_id": "42286",
+      "stop_code": "17118",
+      "parent_station": "42286"
+     },
+     "to": {
+      "name": "Destination",
+      "lat": 31.7785,
+      "lon": 35.2066
+     },
+     "start_time": "2026-12-03T12:03:00.000Z",
+     "end_time": "2026-12-03T12:24:01.000Z",
+     "duration_seconds": 1261,
+     "distance_m": 1426.84,
+     "geometry": "kr_aE{nzuETBHgA?]D?H?F?RAN?J??Q?KAu@?cA@I@GBEBCDCF?F?B@FBh@TLDJFJBPDH@J@BOD@H?N?J?Z?PAVCZGv@QJCVGZEVGNCPAJAP?V?T@N@L@HBLBPFLFNFJFHFTNLJHSDOFQHMHQL[FODOBMBM?O?MAQM}@@M@I@EBEDCBAB?BAD?D@JDpBlAFBLFLBN@H?H?PAPCREXKPIVMXC\\Bf@H\\FVFR@RATCXGVMJEdAk@XQx@e@RKJEDCPG\\Mf@IH?H?DWDW?KAa@?O@G@E@CJYNKTCR@"
+    }
+   ]
+  }
+ ]
+}

@@ -17,10 +17,12 @@
 // live-vs-scheduled, the LineRef==route_id join, origin-departure trip
 // identity) are normalized here, in one place, exactly as the old bridge did.
 
+import { config } from "./config";
 import { sql } from "./db";
+import { errorMessage, log } from "./log";
 
-const BASE_URL = process.env.MOT_SIRI_BASE_URL;
-const KEY = process.env.MOT_SIRI_KEY;
+const BASE_URL = config.siri.baseUrl;
+const KEY = config.siri.key;
 
 const STOP_TTL_MS = 10_000;     // per-stop board cache
 // Warm-snapshot freshness window. Kept above the background poll interval (15s)
@@ -131,7 +133,7 @@ export async function getStopArrivals(stopCode: string): Promise<TripArrival[]> 
     } catch (err) {
       // Cache an empty result on failure too, so a blocked/slow SIRI endpoint
       // doesn't make every request wait the full timeout for the TTL window.
-      console.error(`[siri] stop ${stopCode} fetch failed:`, err instanceof Error ? err.message : err);
+      log.warn("siri_stop_failed", { stop: stopCode, error: errorMessage(err) });
       stopCache.set(stopCode, { at: Date.now(), arrivals: [] });
       return [];
     } finally {
@@ -256,7 +258,7 @@ async function refreshSnapshot(): Promise<SnapshotJourney[]> {
       void archivePositions(j); // best-effort, never blocks serving
       return j;
     } catch (err) {
-      console.error("[siri] snapshot fetch failed:", err instanceof Error ? err.message : err);
+      log.warn("siri_snapshot_failed", { error: errorMessage(err) });
       snapJourneys = [];
       snapAt = Date.now();
       return [];
@@ -337,12 +339,12 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 export function startSiriPoller(): void {
   if (pollTimer) return;
-  const interval = Number(process.env.SIRI_POLL_INTERVAL_MS ?? 0);
-  if (!siriEnabled() || !Number.isFinite(interval) || interval <= 0) {
-    console.log("[siri] background poller disabled (on-demand mode)");
+  const interval = config.siri.pollIntervalMs;
+  if (!siriEnabled() || interval <= 0) {
+    log.info("siri_poller", { state: "off", reason: siriEnabled() ? "SIRI_POLL_INTERVAL_MS=0" : "no SIRI settings" });
     return;
   }
-  console.log(`[siri] background snapshot poller every ${interval}ms (archive=${process.env.ARCHIVE_POSITIONS === "true"})`);
+  log.info("siri_poller", { state: "on", every_ms: interval, archive: ARCHIVE });
   void refreshSnapshot(); // prime immediately
   pollTimer = setInterval(() => void refreshSnapshot(), interval);
 }
@@ -353,7 +355,7 @@ export function startSiriPoller(): void {
 // the per-segment travel-time model behind rt_board_eta so position-based ETAs
 // improve with observed history. ENTIRELY best-effort; gated by
 // ARCHIVE_POSITIONS=true. Uses the API's existing Postgres client.
-const ARCHIVE = process.env.ARCHIVE_POSITIONS === "true";
+const ARCHIVE = config.siri.archivePositions;
 let lastPartitionDay = "";
 
 async function ensurePartition(): Promise<void> {
@@ -409,6 +411,6 @@ async function archivePositions(journeys: SnapshotJourney[]): Promise<void> {
       ON CONFLICT (ts, vehicle_ref) DO NOTHING
     `;
   } catch (err) {
-    console.error("[siri] archive write failed (non-fatal):", err instanceof Error ? err.message : err);
+    log.warn("siri_archive_failed", { error: errorMessage(err) });
   }
 }

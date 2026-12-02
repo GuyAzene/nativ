@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { sql } from "../db";
+import { errorMessage, log } from "../log";
 import { siriEnabled, getLineVehicles } from "../siri";
 
 // Straight-line metres (good enough at city scale) for snapping a vehicle to its
@@ -149,7 +150,7 @@ app.get("/path", async (c) => {
         }
       }
     } catch (err) {
-      console.error("[lines] live stop overlay failed:", err);
+      log.warn("lines_live_overlay_failed", { error: errorMessage(err) });
     }
   }
 

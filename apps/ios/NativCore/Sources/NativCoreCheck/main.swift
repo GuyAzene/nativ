@@ -163,6 +163,22 @@ do {
     check(h.resolved(myLoc: me)?.to == me, "form: swapped To resolves to My location")
 }
 
+// ── The current API's /plan response decodes (captured from the rebuilt API,
+//    December 2026: only shown itineraries are sent, no stub fields) ──
+do {
+    let fixture = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/plan_azrieli_jerusalem.json")
+    let resp = try JSONDecoder().decode(PlanV2Response.self, from: try Data(contentsOf: fixture))
+    check(resp.count == resp.cards.count && !resp.cards.isEmpty, "current /plan: count matches cards (\(resp.cards.count))")
+    check(resp.cards.allSatisfy { resp.itineraries.indices.contains($0.representativeIdx) }, "current /plan: every representative_idx points at an itinerary")
+    let cards = resp.cards.map { TripPresentation.cardToTripCard($0, itineraries: resp.itineraries) }
+    check(cards.count == resp.cards.count, "current /plan: every card adapts to a trip card")
+    check(cards.allSatisfy { !$0.linesByLeg.flatMap { $0 }.isEmpty }, "current /plan: every card shows a line")
+} catch {
+    check(false, "current /plan decode threw: \(error)")
+}
+
 // ── APIClient constructs (compile/link check; no network in harness) ──
 check(APIClient(baseURL: URL(string: "https://api.nativ-app.com")!).baseURL.absoluteString == "https://api.nativ-app.com", "APIClient init")
 
