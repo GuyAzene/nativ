@@ -184,14 +184,14 @@ struct TripDetailSheet: View {
                 } else if ride.count > 1 {
                     stopList(ride)
                 } else {
-                    Text("Direct — no intermediate stops")
+                    Text("Direct, no intermediate stops")
                         .font(.caption).foregroundStyle(.secondary).padding(.leading, 4)
                 }
             }
         }
     }
 
-    /// Until the path loads, a neutral "Stops" — never "Direct" (the count is
+    /// Until the path loads, a neutral "Stops", never "Direct" (the count is
     /// unknown, and a multi-stop ride flashing "Direct" was the reported bug).
     private func stopsButtonText(label: String?, path: LinePath?, ride: [LineStop]) -> String {
         guard path != nil else { return label.map { "\($0) · stops" } ?? "Stops" }
@@ -275,7 +275,7 @@ struct TripDetailSheet: View {
 }
 
 /// Compact label for a departure: live runs show a "N min"/"Now" countdown, scheduled
-/// ones a clock time (never a countdown — a tomorrow bus isn't "in 9 min").
+/// ones a clock time (never a countdown, a tomorrow bus isn't "in 9 min").
 private func departureLabel(_ a: TripDetailViewModel.BoardingArrival) -> String {
     a.live ? JerusalemTime.etaLabel(minutes: a.min, gtfs: a.departureTime)
            : JerusalemTime.formatGtfsHms(a.departureTime)
@@ -325,7 +325,7 @@ private struct LineOptionRow: View {
     }
 }
 
-/// The full chronological board for a leg's group — every individual arrival across
+/// The full chronological board for a leg's group, every individual arrival across
 /// all the group's lines, the complete picture behind the slim options pool.
 private struct AllArrivalsSheet: View {
     let board: TripDetailViewModel.LegBoard?

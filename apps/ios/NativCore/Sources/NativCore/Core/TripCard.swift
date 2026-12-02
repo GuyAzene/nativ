@@ -17,14 +17,14 @@ public struct TripCard: Sendable, Identifiable {
     public let lineHeadsignByLeg: [[String: String?]] // key present w/ nil ≠ key absent
     public let truncatedByLeg: [Int]
     public let score: Double?
-    /// Server-assigned card key — unique per card (the API dedups on the displayed
+    /// Server-assigned card key, unique per card (the API dedups on the displayed
     /// chain, so two cards never share a group_key). Used for list identity.
     public let groupKey: String
 
     /// Stable identity. MUST be the server group_key, not the itinerary signature:
     /// distinct bundle cards (e.g. "47→25" and "47→125") can be synthesized from
     /// the SAME exemplar itinerary, so they share `itinerarySignature` and would
-    /// collide as a SwiftUI ForEach id — rendering one card twice (the duplicate
+    /// collide as a SwiftUI ForEach id, rendering one card twice (the duplicate
     /// "47→25" bug). The group_key is distinct per card. Fall back to the signature
     /// only if a card somehow arrives without a key.
     public var id: String {
@@ -239,7 +239,7 @@ public enum TripPresentation {
 // MARK: - Boarding group (trip-detail live arrivals)
 
 public extension TripCard {
-    /// Index of the first transit (non-walk) leg of the representative — the leg the
+    /// Index of the first transit (non-walk) leg of the representative, the leg the
     /// rider boards. nil for a walk-only journey.
     var boardingLegIndex: Int? {
         representative.legs.firstIndex { $0.mode.uppercased() != "WALK" }
@@ -250,7 +250,7 @@ public extension TripCard {
         boardingLegIndex.flatMap { representative.legs[$0].from.stopId }
     }
 
-    /// Union of GTFS `route_id`s for the boarding group — ALL lines of the boarding
+    /// Union of GTFS `route_id`s for the boarding group, ALL lines of the boarding
     /// slot and ALL their variant ids (a `short_name` can map to several, e.g. line
     /// 24 = 22825 + 2362). Pass to `APIClient.upcoming(routes:)` so the live board
     /// shows the next arrival across the whole folded group, soonest first.
@@ -258,14 +258,14 @@ public extension TripCard {
 
     /// Indices of every transit (non-walk) leg of the representative. Each unfolds
     /// into its own group of options in the trip detail (not just the boarding leg
-    /// — the onward "24/25/125/126" group must show all four, not only its rep).
+    /// the onward "24/25/125/126" group must show all four, not only its rep).
     var transitLegIndices: [Int] {
         representative.legs.enumerated()
             .filter { $0.element.mode.uppercased() != "WALK" }
             .map(\.offset)
     }
 
-    /// Union of GTFS `route_id`s for the group serving a given leg index — the
+    /// Union of GTFS `route_id`s for the group serving a given leg index, the
     /// onward leg's folded lines too, so `/upcoming?routes=` returns the whole
     /// group's departures, not just the representative.
     func routeIds(forLeg i: Int) -> [String] {

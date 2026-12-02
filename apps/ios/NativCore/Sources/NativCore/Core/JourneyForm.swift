@@ -10,7 +10,7 @@ public struct JourneyPlace: Equatable, Sendable {
     }
 }
 
-/// Pure From/To state machine for the journey planner — no UIKit/MapKit, so it
+/// Pure From/To state machine for the journey planner, no UIKit/MapKit, so it
 /// is unit-testable. Enforces the invariant that at most one endpoint is "My
 /// location", and exposes `resolved(myLoc:)` for when a search should run.
 public struct JourneyForm: Equatable, Sendable {

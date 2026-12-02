@@ -1,20 +1,15 @@
-# Postgres 16 + PostGIS — the GTFS database. SINGLE SOURCE OF TRUTH (env-neutral base).
-# This one file defines the postgres service for BOTH local dev and Dokploy:
-#   - Local dev:  aggregated by the repo-root compose.yml (+ compose.override.yml adds the
-#                 host port). `make up`.
-#   - Dokploy:    aggregated by infra/dokploy/data.compose.yml (the "data layer" app);
-#                 Dokploy bridges it to the api app over dokploy-network.
-# Init (PostGIS extensions) is baked into the image, so a fresh named volume self-initializes
-# — no init bind-mount anywhere. Host ports live in the local override only.
-name: nativ-postgres
+# Postgres + PostGIS, the GTFS database. Used through `include:` by the
+# repo-root compose.yml (local; compose.override.yml adds the host port) and
+# by infra/dokploy/data.compose.yml (production). PostGIS is set up by the
+# image (init/), so a fresh volume works the same everywhere.
 
 services:
   postgres:
     build: .
     container_name: nativ-pg
     restart: unless-stopped
-    # Memory ceiling: shared_buffers 2.5G + work_mem×conns + bgwriter/wal/shm. Both syntaxes
-    # (docker compose up / swarm stack deploy). Caps pg so it can't crowd out otp2/api/the build.
+    # Room for shared_buffers (2.5 GB), per-query work_mem and the rest; the
+    # cap keeps Postgres from crowding out OTP, the API and the graph build.
     mem_limit: 6g
     deploy:
       resources:
@@ -30,12 +25,10 @@ services:
       POSTGRES_USER: nativ
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       TZ: Asia/Jerusalem
-    # Tuned off the 128MB default. stop_times is ~1.2GB; at 128MB shared_buffers the hot table
-    # never stays cached, so intercity /plan queries (recover_corridor_bundles, build_bundle_trip)
-    # thrashed to cold disk and took 10-25s. 2.5GB keeps stop_times + its indexes resident while
-    # leaving headroom on the 23GB box now shared with Dokploy + the split (it was 4GB, sized for a
-    # dedicated host). If intercity /plan latency regresses, nudge PG_SHARED_BUFFERS up to 3GB —
-    # still under the 6GB container cap. Override per host via env; needs a container recreate.
+    # shared_buffers: stop_times is ~1.2 GB. At the 128 MB default it never
+    # stayed cached and intercity /plan queries took 10-25 s; 2.5 GB keeps it
+    # and its indexes in memory. Override per host with PG_SHARED_BUFFERS
+    # (takes effect when the container is recreated).
     command:
       - postgres
       - "-c"

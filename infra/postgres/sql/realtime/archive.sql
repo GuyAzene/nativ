@@ -1,21 +1,16 @@
--- Raw vehicle-position archive (Stage 2 foundation for congestion-aware ETA).
+-- Raw vehicle-position archive (veh_obs), the input for observed segment
+-- travel times (seg_runtime.sql).
 --
--- The SIRI bridge writes one row per live vehicle per snapshot poll (~30s).
--- This is the training data for per-segment historical travel times
--- (seg_tt), built by a nightly batch that snaps these raw positions to the
--- GTFS shapes and attributes motion to stop-to-stop segments. We store RAW
--- lat/lon (not snapped) at ingest because:
---   * snapping ~7k vehicles to PostGIS every 30s would be far too heavy;
---   * raw points re-snap fine offline against that day's shapes;
---   * raw is future-proof if the segmentation scheme changes.
+-- The API writes one row per live vehicle per SIRI poll (~30 s) when
+-- ARCHIVE_POSITIONS=true. Positions are stored as reported (not snapped to
+-- the route): snapping ~7k vehicles every 30 s would be too heavy, and the
+-- nightly rollup snaps them against that day's shapes instead.
 --
--- VOLUME / DISK: ~7k vehicles x ~2 polls/min x ~19 active h ≈ 16M rows/day,
--- ~1.5 GB/day with indexes. The box has limited disk, so raw is RETENTION-
--- BOUNDED: partitioned BY DAY, and a nightly job drops partitions older than
--- RAW_RETENTION_DAYS after they've been rolled up into seg_tt. The model
--- table stays tiny; only the raw firehose is bounded.
+-- Size: ~16M rows and ~1.5 GB a day, so the table is partitioned by day and
+-- archive_maintain.sql drops partitions older than 30 days after rolling
+-- them up.
 --
--- Idempotent: creates parent + a rolling set of daily partitions if missing.
+-- Idempotent: creates the parent table and the helper functions if missing.
 
 CREATE TABLE IF NOT EXISTS veh_obs (
   ts            timestamptz       NOT NULL,   -- SIRI RecordedAtTime (vehicle clock)

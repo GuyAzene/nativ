@@ -60,7 +60,7 @@ struct FloatingSheet<Content: View>: UIViewControllerRepresentable {
 
         let appearance = SurfaceAppearance()
         appearance.cornerRadius = 22
-        // Clear surface — the SwiftUI content paints a translucent material so
+        // Clear surface, the SwiftUI content paints a translucent material so
         // the map shows faintly behind the sheet (the "clear look"), and the
         // glass toggle has real content to refract.
         appearance.backgroundColor = .clear
@@ -79,7 +79,7 @@ struct FloatingSheet<Content: View>: UIViewControllerRepresentable {
 
         // Pin the edge accessory's bottom to the surface's TOP. FloatingPanel moves
         // the surface via Auto Layout, so the accessory rides the moving edge in the
-        // same layout pass — it never lags or overlaps the sheet mid-drag.
+        // same layout pass, it never lags or overlaps the sheet mid-drag.
         if let edgeAccessory {
             let acc = UIHostingController(rootView: edgeAccessory)
             acc.view.backgroundColor = .clear
@@ -154,7 +154,7 @@ struct FloatingSheet<Content: View>: UIViewControllerRepresentable {
         }
 
         // Live drag: clamp the surface so a grabber drag can't run away (FloatingPanel
-        // only hard-clamps when scrolling content). The TOP is firm (no overshoot — the
+        // only hard-clamps when scrolling content). The TOP is firm (no overshoot, the
         // sheet holds at full); the BOTTOM allows a capped rubbery overshoot so pulling
         // below the tip gives a damped stretch instead of a dead stop. Then fade the
         // accessory.

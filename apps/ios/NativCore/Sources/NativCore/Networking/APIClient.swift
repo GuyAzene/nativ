@@ -23,8 +23,8 @@ public struct APIClient: Sendable {
     public let baseURL: URL
     private let session: URLSession
 
-    // 15s (was 10s): an intercity /plan on a COLD server — first query after an OTP
-    // graph rebuild / API restart loads the graph + warms PG buffers — can take ~11s
+    // 15s (was 10s): an intercity /plan on a COLD server, first query after an OTP
+    // graph rebuild / API restart loads the graph + warms PG buffers, can take ~11s
     // before it settles to ~3s. 10s clipped those into timeouts; 15s clears the cold
     // spike while staying well under a "give up" feel. Fast endpoints never approach it.
     public init(baseURL: URL, timeout: TimeInterval = 15) {
@@ -89,10 +89,10 @@ public struct APIClient: Sendable {
     }
 
     /// Upcoming departures at a stop. Pass `routes` (GTFS route_ids) to scope the
-    /// board to a journey's boarding group — the trip detail's "next arrival across
+    /// board to a journey's boarding group, the trip detail's "next arrival across
     /// the group, soonest first". Pass the UNION of all route_ids per line (a
     /// short_name can map to several), which the plan slot's lines carry.
-    /// `at` (ISO instant) anchors the board at a planned time instead of "now" —
+    /// `at` (ISO instant) anchors the board at a planned time instead of "now",
     /// the trip detail passes a leg's planned departure so a FUTURE-dated journey
     /// shows the scheduled departures around then (server returns realtime:false,
     /// no live dots) rather than the live "next from now" board.
@@ -123,17 +123,14 @@ public struct APIClient: Sendable {
     /// Live vehicles currently running a line (route_id). One or more
     /// route_ids (comma-separated) when both directions are wanted. Returns
     /// an empty list off the SIRI host (realtime:false), never throws on a
-    /// bridge outage.
+    /// SIRI outage.
     public func lineVehicles(routeIds: [String]) async throws -> LineVehiclesResponse {
         try await get("/lines/vehicles", [
             .init(name: "route_id", value: routeIds.joined(separator: ",")),
         ], as: LineVehiclesResponse.self)
     }
 
-    /// OTP2 is THE router: POST /plan. There is NO MOTIS fallback — MOTIS is the
-    /// deprecated comparison engine, not in the app path, and is usually down on the
-    /// server (a "/plan/motis 502" is what the old fallback surfaced). A `/plan`
-    /// failure is almost always transient (the API restarting mid-deploy returns a
+    /// POST /plan. A failure is almost always transient (the API restarting mid-deploy returns a
     /// brief 502), so retry once after a short pause before surfacing the error.
     public func planV2(_ request: PlanRequest) async throws -> PlanV2Response {
         do {
@@ -142,7 +139,7 @@ public struct APIClient: Sendable {
             throw CancellationError()
         } catch {
             // One quiet retry for a transient 5xx / network blip. If it fails again,
-            // the real /plan error propagates (no confusing MOTIS reference).
+            // the real /plan error propagates.
             try await Task.sleep(for: .milliseconds(700))
             return try await post("/plan", body: request, as: PlanV2Response.self)
         }

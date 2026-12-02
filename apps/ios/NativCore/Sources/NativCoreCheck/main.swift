@@ -223,7 +223,7 @@ do {
     check(c0.boardingRouteIds == ["2524"], "boarding: route_ids [2524] (got \(c0.boardingRouteIds))")
 
     // Card identity: every card has a UNIQUE id. Regression for the duplicate-card
-    // bug — two distinct bundle cards ("47→25" and "47→125") can be synthesized
+    // bug, two distinct bundle cards ("47→25" and "47→125") can be synthesized
     // from the SAME exemplar itinerary, so they share itinerarySignature; keying
     // SwiftUI's ForEach on the signature rendered one twice. id must be the unique
     // group_key. Here two cards share representative_idx 0 but differ in group_key.

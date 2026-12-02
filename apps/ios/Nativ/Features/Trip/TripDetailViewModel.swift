@@ -31,7 +31,7 @@ final class TripDetailViewModel {
         var min: Int              // minutes until departure (live rows only)
     }
 
-    /// A distinct LINE in a leg's group — the pool the rider picks from. Collapses
+    /// A distinct LINE in a leg's group, the pool the rider picks from. Collapses
     /// repeats (the "two 25s" become one 25 row carrying both times).
     struct LineOption: Identifiable, Equatable {
         let id: String            // "line|agency"

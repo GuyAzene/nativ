@@ -1,11 +1,10 @@
--- Position-based realtime ETA for the stop board (CP2).
+-- Position-based realtime ETA for the stop board.
 --
 -- The MoT SIRI ExpectedArrivalTime is schedule-bound and goes stale (a stuck
 -- bus keeps a frozen ETA; ETA is even inversely correlated with distance).
 -- The vehicle POSITION, however, is real. So we ignore the agency's predicted
 -- time and recompute from where the bus physically is, using the SCHEDULE's
--- own speed profile rather than an estimated speed (which the research says to
--- defer/tune). This is the standard "schedule + delay-propagation" model
+-- own speed profile rather than an estimated speed. This is the standard "schedule + delay-propagation" model
 -- (OTP2/OneBusAway), but with the delay DERIVED FROM POSITION:
 --
 --   1. Snap the vehicle's GPS onto its trip's shape  -> s_veh (m along route).
@@ -27,7 +26,8 @@
 -- Rail has no shapes in the MoT feed, so shape_geom lookup misses -> NULL ->
 -- caller falls back to the agency time. That naturally implements the mode
 -- split (buses get position ETA; rail/LRT keep provider ETA) without a
--- route_type branch here. CP3 adds the explicit agency-ETA plausibility gate.
+-- route_type branch here. rt_board_eta (below) adds the agency-ETA
+-- plausibility check.
 
 DROP FUNCTION IF EXISTS rt_position_eta(text, text, double precision, double precision, text, timestamptz);
 DROP FUNCTION IF EXISTS rt_position_eta(text, text, double precision, double precision, text, boolean, timestamptz);
@@ -46,7 +46,7 @@ CREATE FUNCTION rt_position_eta(
   p_dist        double precision DEFAULT NULL  -- SIRI DistanceFromStop: cumulative
                                       -- metres from journey start. Same metric as
                                       -- shape_dist_traveled (verified ratio 1.000),
-                                      -- so it IS the along-shape position — exact,
+                                      -- so it IS the along-shape position, exact,
                                       -- and immune to GPS-snap error on self-
                                       -- crossing routes. Preferred over the snap.
 ) RETURNS TABLE(
@@ -94,12 +94,12 @@ BEGIN
   -- Resolve the trip via (route_id, origin departure) active today, matching
   -- the NEAREST origin within ORIGIN_TOL_SEC. SIRI's OriginAimedDepartureTime
   -- can drift ~1 min from our GTFS for the same physical run (feed-publication
-  -- differences); the research uses ±5 min. We use ±180s — enough to absorb
+  -- differences); the research uses ±5 min. We use ±180s, enough to absorb
   -- the drift but tight enough not to grab the next/previous run on a
   -- high-frequency line. Only trips that actually serve the target stop are
   -- considered, so a near origin on a different branch can't win.
   -- Canonical resolution: when the exact trip_id is given (reconstructed from
-  -- SIRI FramedVehicleJourneyRef), use it directly — no (route_id, origin±tol)
+  -- SIRI FramedVehicleJourneyRef), use it directly, no (route_id, origin±tol)
   -- ambiguity. Falls back to the tolerance match when absent or not found.
   IF p_trip_id IS NOT NULL THEN
     SELECT t.trip_id, t.shape_id INTO v_trip, v_shape
@@ -159,7 +159,7 @@ BEGIN
 
   -- NOT-DEPARTED short-circuit. A bus still at its origin is often parked off
   -- the line shape (depot/terminal), which would trip the off-route guard
-  -- below — but its ETA is schedule-anchored and needs no snap. Compute it
+  -- below, but its ETA is schedule-anchored and needs no snap. Compute it
   -- here from max(now, scheduled_origin) + full scheduled travel time, before
   -- any GPS-snap guard can drop it.
   IF NOT p_departed THEN
@@ -195,7 +195,7 @@ BEGIN
   -- position when it's present and in range. It's an exact cumulative-distance
   -- measure in the same metric as the shape, so it (a) avoids GPS-snap error and
   -- (b) RESCUES a vehicle whose GPS snapped off-route (self-crossing route / noisy
-  -- fix) but reports a valid distance — which would otherwise return 'off_route'
+  -- fix) but reports a valid distance, which would otherwise return 'off_route'
   -- and fall back to the agency ETA. Guard: only override when the GPS is itself
   -- off-route OR the two agree within ODO_TOL, so a good on-route snap is never
   -- second-guessed by a bad odometer reading.
@@ -227,7 +227,7 @@ BEGIN
   s_stop        := v_s_stop;
   sched_arr_sec := v_arr_sec;
 
-  -- DEPARTED bus: ADDITIVE ETA (research "Stage 0"). Sum the distance-prorated
+  -- DEPARTED bus: additive ETA. Sum the distance-prorated
   -- travel time of every segment between the vehicle's snapped position and the
   -- target stop, preferring the OBSERVED time-of-day median (seg_runtime, when
   -- it has >= MIN_N samples for this day_type+bucket) and falling back to the
@@ -236,7 +236,7 @@ BEGIN
   --
   -- This is the congestion fix: a segment that historically takes 7 min at
   -- 08:30 contributes 7 min even when the schedule allots 2, and a bus stuck
-  -- mid-segment can no longer freeze the countdown — every DOWNSTREAM segment
+  -- mid-segment can no longer freeze the countdown, every DOWNSTREAM segment
   -- still accrues its full historical time-of-day running time. With
   -- seg_runtime empty the sum reduces to scheduled remaining time, i.e. exactly
   -- today's behaviour (no regression until observed history matures).
@@ -272,7 +272,7 @@ $$;
 
 
 -- ───────────────────────────────────────────────────────────────────────
--- CP3: board-level decision — trust the agency ETA, replace it with our
+-- rt_board_eta: the board-level decision. Trust the agency ETA, replace it with our
 -- position ETA, or fall back to schedule. One call per live SIRI visit.
 --
 -- Inputs: the SIRI visit's (route_id, origin_dep, lat/lon, route_type, and
@@ -280,10 +280,10 @@ $$;
 -- board should display, plus a `source` telling which path was chosen.
 --
 -- Decision policy (mirrors how mature apps treat unreliable agency ETAs):
---   * MODE SPLIT — rail (route_type 2) and light rail/tram (0) are signalled
+--   * Mode split: rail (route_type 2) and light rail/tram (0) are signalled
 --     and schedule-adherent, AND have no GTFS shapes (so position ETA is
 --     impossible anyway): trust the agency ExpectedArrivalTime as-is.
---   * BUS (route_type 3) — compute the position ETA. Then PLAUSIBILITY-GATE
+--   * Buses (route_type 3): compute the position ETA. Then PLAUSIBILITY-GATE
 --     the agency ETA against position:
 --       - if position ETA is unavailable (off-route / no trip / passed):
 --         keep the agency ETA (best we have) -> source 'agency'.

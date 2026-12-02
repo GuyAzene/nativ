@@ -7,18 +7,16 @@
 --   eta_day_type(ts)  -> 'weekday' | 'friday' | 'shabbat'
 --   eta_bucket(ts)    -> smallint 0..95  (15-minute bucket of local wall time)
 --
--- DAY-TYPE — Israel-specific (a classic porting bug elsewhere):
+-- Day type: Israel-specific (a classic porting bug elsewhere):
 --   * Sunday..Thursday = the weekday block. SUNDAY IS A WEEKDAY HERE.
 --   * Friday / erev-chag = 'friday' (short service day).
 --   * Saturday / chag  = 'shabbat' (most service suspended; partial evening).
--- Holidays move on the Gregorian calendar (lunar Hebrew dates), so they can't
--- be derived from day-of-week. We keep an `il_holidays` table that a small
--- @hebcal/core script populates ahead of time; the function LEFT JOINs it and
--- overrides the DOW label. With the table empty the function still works
--- (pure DOW) — holiday tagging is an additive refinement, not a dependency.
+-- Holidays follow the Hebrew calendar, so they can't be derived from the day
+-- of the week. The function also reads an `il_holidays` table that overrides
+-- the label for a listed date. Nothing fills that table today, so every day
+-- is labelled by its day of the week (docs/BACKLOG.md).
 --
--- BUCKET — 15-minute wall-clock bins in Asia/Jerusalem (research's finest in
--- common use). The rollup widens effectively by borrowing neighbouring bins
+-- Bucket: 15-minute wall-clock bins in Asia/Jerusalem. The rollup widens effectively by borrowing neighbouring bins
 -- when a bin is sparse; the bin granularity here stays fixed at 15 min.
 -- Wall-clock (not GTFS 28h service-day) is correct for congestion: 01:00
 -- traffic is 01:00 traffic regardless of which service day owns the trip.

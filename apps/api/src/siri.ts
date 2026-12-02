@@ -1,5 +1,4 @@
-// On-demand MoT SIRI-SM client, called directly by the API (no separate
-// bridge poller). Two access patterns, each with a short in-memory cache so
+// MoT SIRI client. Two access patterns, each with a short in-memory cache so
 // we hit MoT only while a rider is actually looking, and concurrent viewers
 // of the same stop/line share one fetch:
 //
@@ -15,7 +14,7 @@
 // present in the environment. Anywhere else siriEnabled() is false and callers
 // degrade to schedule-only. The feed's documented quirks (ghost trips,
 // live-vs-scheduled, the LineRef==route_id join, origin-departure trip
-// identity) are normalized here, in one place, exactly as the old bridge did.
+// identity) are normalized here, in one place.
 
 import { config } from "./config";
 import { sql } from "./db";
@@ -43,7 +42,7 @@ export function siriEnabled(): boolean {
 // ── Shared shapes (match what the route handlers consume) ──
 
 // One predicted arrival at a stop. Joined to GTFS by the CANONICAL key when
-// possible — tripId, reconstructed from SIRI FramedVehicleJourneyRef
+// possible, tripId, reconstructed from SIRI FramedVehicleJourneyRef
 // (DatedVehicleJourneyRef + DataFrameRef) as the MoT GTFS `trips.trip_id` is
 // literally `<DatedVehicleJourneyRef>_<DDMMYY of DataFrameRef>` (ICD §4.4). The
 // (lineRef == route_id, originDeparture "HH:MM") pair is the documented FALLBACK
@@ -57,10 +56,10 @@ export interface TripArrival {
   departed?: boolean;   // false = vehicle has not started its journey
   lat?: number;
   lon?: number;
-  recordedMs: number;   // RecordedAtTime epoch ms — staleness of this fix (0 = unknown)
+  recordedMs: number;   // RecordedAtTime epoch ms, staleness of this fix (0 = unknown)
   distanceFromStop?: number; // MonitoredCall.DistanceFromStop: cumulative metres
                              // travelled from journey start (MoT redefinition of
-                             // LinkDistance) — an exact along-shape position.
+                             // LinkDistance), an exact along-shape position.
 }
 
 // MoT GTFS trip_id == `<DatedVehicleJourneyRef>_<DDMMYY>` where the date is the
@@ -106,7 +105,7 @@ const stopCache = new Map<string, { at: number; arrivals: TripArrival[] }>();
 const stopInflight = new Map<string, Promise<TripArrival[]>>();
 
 // Bounded eviction: STOP_TTL_MS is a READ-side freshness check only (getStopArrivals returns
-// stale-but-present entries' arrivals on a hit but refetches once expired) — without a sweep,
+// stale-but-present entries' arrivals on a hit but refetches once expired), without a sweep,
 // stopCache grows with cumulative unique stop_codes forever (the slow-accumulation leak behind the
 // OOM). Drop expired entries on an interval; .unref so the timer never holds the process open.
 setInterval(() => {
@@ -226,9 +225,7 @@ async function fetchStopArrivals(stopCode: string): Promise<TripArrival[]> {
 // archive. A single background poller (startSiriPoller) keeps it warm, so a
 // line view is served instantly from memory and is never staler than the poll
 // interval. Without the poller (local dev), getLineVehicles fetches on demand
-// with the same cache/failure semantics. This is the consolidation that
-// retired the separate SIRI->GTFS-RT bridge: the API owns SIRI end to end —
-// serve, snap-to-ETA (Postgres rt_board_eta), and archive.
+// with the same cache/failure semantics.
 
 interface SnapshotJourney {
   recordedAt?: string;
@@ -247,7 +244,7 @@ let snapJourneys: SnapshotJourney[] = [];
 let snapInflight: Promise<SnapshotJourney[]> | null = null;
 
 // Fetch (or coalesce onto an in-flight fetch), update the warm cache, and
-// archive — failures cache empty so a blocked endpoint can't hang callers.
+// archive, failures cache empty so a blocked endpoint can't hang callers.
 async function refreshSnapshot(): Promise<SnapshotJourney[]> {
   if (snapInflight) return snapInflight;
   snapInflight = (async () => {
@@ -376,7 +373,7 @@ async function archivePositions(journeys: SnapshotJourney[]): Promise<void> {
     // MoT vehicles occasionally report a stale (frozen GPS) or future (clock-skew)
     // RecordedAtTime. Such a row falls outside the partition window, and since the
     // archive is ONE batched INSERT, a single bad ts fails the whole batch (and
-    // floods the log). Drop ts outside a sane window around now — those clocks are
+    // floods the log). Drop ts outside a sane window around now, those clocks are
     // junk for the per-segment model anyway.
     const nowMs = Date.now();
     const minTsMs = nowMs - 26 * 3600_000; // 26h back (covers yesterday's partition)

@@ -2,7 +2,7 @@
 #
 # Dokploy's panel is tailnet-only (Oracle blocks public :3000), so GitHub's own webhook can't
 # reach it. Instead this job joins the tailnet as an ephemeral, tag-scoped CI node and calls the
-# Dokploy deploy API directly. Only the API app is redeployed — the stateful data layer
+# Dokploy deploy API directly. Only the API app is redeployed, the stateful data layer
 # (postgres + otp2) is never touched.
 #
 # Repo secrets required (Settings -> Secrets and variables -> Actions):

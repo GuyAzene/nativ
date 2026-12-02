@@ -3,13 +3,13 @@ import { config } from "./config";
 import { planRequest } from "./schemas";
 
 // OpenAPI 3.1 document for the Nativ API, served at GET /openapi and explored
-// interactively at GET /docs (Scalar). The complex part — the POST /plan request
-// body — is GENERATED from the real Zod schema (z.toJSONSchema), so it can't
+// interactively at GET /docs (Scalar). The complex part, the POST /plan request
+// body, is GENERATED from the real Zod schema (z.toJSONSchema), so it can't
 // drift from what the endpoint accepts. The simple GET query params are described
 // inline below; keep them in step with the route files (they're trivial).
 //
 // Note: /docs + /openapi are NOT in the public Cloudflare allowlist (see index.ts),
-// so they're reachable over the tailnet / direct only — an admin API explorer.
+// so they're reachable over the tailnet / direct only, an admin API explorer.
 
 const planBody = z.toJSONSchema(planRequest, { target: "draft-2020-12" });
 
@@ -82,7 +82,7 @@ export const openapiDoc = {
           { name: "id", in: "path", required: true, ...str("stop_id") },
           { name: "minutes", in: "query", ...num("Look-ahead window (1..360), default 60") },
           { name: "limit", in: "query", ...num("Max departures (1..100), default 20") },
-          { name: "routes", in: "query", ...str("Comma-separated route_ids — scope the board to a line group (e.g. the boarding bundle)") },
+          { name: "routes", in: "query", ...str("Comma-separated route_ids: scope the board to a line group (e.g. the boarding bundle)") },
           { name: "at", in: "query", ...str("ISO instant to anchor the board at instead of 'now' (future-dated trips show schedule, no live dots)", { format: "date-time" }) },
         ],
         responses: { "200": { description: "Departures (realtime flag per row)" }, "400": { description: "Invalid query" } },

@@ -4,7 +4,6 @@
 # `nativ-api` Dokploy app, which CI redeploys).
 # It reaches Postgres and OTP by container name (nativ-pg, nativ-otp2).
 # Every setting is explained in apps/api/src/config.ts.
-name: nativ-api
 
 services:
   api:

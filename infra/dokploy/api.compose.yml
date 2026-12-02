@@ -1,15 +1,8 @@
-# Nativ API as its OWN Dokploy Compose app — the independent, CI-auto-deployed unit.
-#
-# This is the composePath of the dedicated `nativ-api` Dokploy app. It redeploys on its own
-# (a code push rebuilds + restarts ONLY this), never touching the stateful data layer
-# (postgres + otp2, infra/dokploy/data.compose.yml).
-#
-# Thin adapter: the API service body is defined ONCE in infra/api/compose.yml (single source,
-# also used by local dev). This file just pins it onto the shared dokploy-network so:
-#   - the API reaches nativ-pg / nativ-otp2 (the data app) by container name, and
-#   - cloudflared (also on dokploy-network) reaches nativ-api:3000 for the public tunnel.
-# Explicit + redeploy-proof (no dependency on a Dokploy domain). The base stays
-# network-neutral so the repo-root local stack is unaffected.
+# Production: the `nativ-api` Dokploy app, which CI redeploys on every push
+# to main that touches the API (the data app is never touched).
+# It takes the API service from infra/api/compose.yml and puts it on
+# dokploy-network, where it reaches nativ-pg and nativ-otp2 by name and
+# cloudflared reaches it for the public tunnel.
 include:
   - ../api/compose.yml
 

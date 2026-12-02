@@ -55,7 +55,7 @@ public struct PlanLeg: Codable, Sendable, Hashable {
     public let routeShortName: String?
     public let routeLongName: String?
     public let routeId: String?          // GTFS route_id (this run's variant)
-    public let tripId: String?           // GTFS trip_id — matches live data + /lines/path
+    public let tripId: String?           // GTFS trip_id, matches live data + /lines/path
     public let headsign: String?
     public let agencyId: String?
     public let routeType: Int?

@@ -28,8 +28,8 @@ function gtfsSeconds(t: string): number {
 //                                   polyline) + its ordered stops, in the
 //                                   direction of the tapped trip.
 //   GET /lines/vehicles?route_id -> live vehicle positions currently running
-//                                   that route_id, proxied from the SIRI
-//                                   bridge's in-memory snapshot.
+//                                   that route_id, from the SIRI snapshot
+//                                   the API keeps in memory (siri.ts).
 //
 // A "line" the rider sees (route_short_name like "33א") maps to many
 // route_ids in the MoT feed (one per directional/variant). The screen is

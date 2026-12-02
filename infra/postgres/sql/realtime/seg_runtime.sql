@@ -1,4 +1,4 @@
--- Observed segment travel times — the engine that turns the veh_obs position
+-- Observed segment travel times, the engine that turns the veh_obs position
 -- archive into the congestion knowledge the additive ETA consumes.
 --
 -- PIPELINE
@@ -26,7 +26,7 @@
 --
 -- TRIP RESOLUTION: a vehicle's day is grouped into trip instances by
 --   (vehicle_ref, line_ref, origin_dep) and resolved to a GTFS trip via the
---   durable (route_id == line_ref, nearest origin-departure within 180s) key —
+--   durable (route_id == line_ref, nearest origin-departure within 180s) key,
 --   the same join rt_position_eta uses. route_id is directional in the MoT
 --   feed, so this picks the right direction.
 --
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS seg_runtime (
 
 -- ── Extract one service day's segment-crossing observations ──────────────
 -- Idempotent per day (re-running replaces that day's rows). Returns the row
--- count inserted. Best-effort caller (refresh.sh) treats failure as non-fatal.
+-- count inserted. Called by archive_maintain.sql, an optional load step.
 CREATE OR REPLACE FUNCTION eta_extract_seg_obs(p_day date)
 RETURNS integer LANGUAGE plpgsql AS $$
 DECLARE

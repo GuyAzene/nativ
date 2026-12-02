@@ -1,6 +1,6 @@
 -- seg_def: per-shape stop-to-stop segments with the schedule-implied travel
--- time. Foundation for the additive ETA (research "Stage 0": ETA = now +
--- Σ segment_time + Σ dwell) and for the seg_runtime observed-time rollup.
+-- time. The base of the additive ETA (ETA = now + sum of segment times, see
+-- rt_eta.sql) and of the seg_runtime observed-time rollup.
 --
 -- WHY THIS EXISTS
 -- The current position ETA is algebraically `now + scheduled_remaining_time`.

@@ -17,7 +17,7 @@ struct DepartureGroup: Identifiable {
         let id = UUID()
         let min: Int
         let live: Bool
-        /// GTFS "HH:MM:SS" the ETA was computed from — lets a >60 min wait render
+        /// GTFS "HH:MM:SS" the ETA was computed from, lets a >60 min wait render
         /// as a clock time instead of a long minute count.
         let departureTime: String
     }
@@ -38,7 +38,7 @@ final class HomeViewModel {
     var expandedStopId: String?
     var departures: [String: DepState] = [:]
     /// Cached grouped departures per stop. Recomputed only on load and on the
-    /// ~15s tick — NOT on every render (avoids re-sorting during sheet drags).
+    /// ~15s tick, NOT on every render (avoids re-sorting during sheet drags).
     private(set) var groupsByStop: [String: [DepartureGroup]] = [:]
 
     private let api = AppConfig.api
@@ -55,7 +55,7 @@ final class HomeViewModel {
                 Task { await self.loadUpcoming(st.stopId, silent: false) }
             }
         } catch is CancellationError {
-            // ignore — view task was cancelled
+            // ignore, view task was cancelled
         } catch {
             stopsError = "\(error)"
         }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Warm the API → OTP graph → Postgres buffer cache after a deploy or a nightly
 # graph/feed rebuild. The FIRST query on a cold corridor pays the OTP graph load
-# AND cold PG pages (the enrichment + recovery queries scan stop_times) — that can
+# AND cold PG pages (the enrichment + recovery queries scan stop_times), that can
 # be 10-25s, which trips the app's request timeout. Firing a spread of real ODs
 # (intercity in every direction + a couple urban) pulls the hot pages into cache so
 # the rider's first real query is warm (~1-3s). Best-effort, never fails a deploy.
@@ -16,7 +16,7 @@ for _ in $(seq 1 40); do
   sleep 1
 done
 
-# from_lat,from_lon,to_lat,to_lon — heavy corridors first (they touch the most pages).
+# from_lat,from_lon,to_lat,to_lon, heavy corridors first (they touch the most pages).
 ODS=(
   "32.0853,34.7818,31.788,35.202"          # TLV -> Jerusalem (Navon)
   "32.088813,34.779313,31.788187,35.202562" # Jabotinsky -> Jerusalem

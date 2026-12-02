@@ -1,8 +1,8 @@
 # OpenTripPlanner: the router behind POST /plan. It serves a pre-built graph
 # from the otp2-data volume; infra/otp2/build-graph.sh builds the graph and
 # copies it (and the matching OTP jar) into that volume.
-# Used by the repo-root compose.yml (local) and infra/dokploy/data.compose.yml (production).
-name: nativ-otp2
+# Used through `include:` by the repo-root compose.yml (local) and
+# infra/dokploy/data.compose.yml (production).
 
 services:
   otp2:
