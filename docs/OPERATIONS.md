@@ -24,7 +24,8 @@ host's Java (21 or newer): `OTP_BUILD_NATIVE=1 make build-graph`.
 
 ## Script logging
 
-Every ops script sources `infra/lib.sh` and runs its work as named steps. A
+The ops scripts (`load-feed.sh`, `build-graph.sh`, `nativ-ops.sh`) source
+`infra/lib.sh` and run their work as named steps. A
 run prints one line per step with its duration, ends with a summary, and
 writes the same to `data/logs/<script>.log`. A failing step stops the run
 with a non-zero exit, prints the step's last 25 lines of output, and says

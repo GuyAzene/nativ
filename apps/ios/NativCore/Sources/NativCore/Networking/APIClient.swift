@@ -15,18 +15,15 @@ public enum APIError: Error, Sendable, CustomStringConvertible {
     }
 }
 
-/// Async client for the Nativ server. Consumes the unchanged API; mirrors the
-/// RN `lib/api.ts` (10s timeout, planV2 = /plan/otp2 with /plan?pipeline=v2
-/// fallback). Cancellation is structured (URLSession throws on task cancel);
-/// planV2 never falls back on cancellation, only on a real failure.
+/// Async client for the Nativ server. Every request times out after 15 s by
+/// default. `planV2` is POST /plan, retried once after a short pause on a
+/// real failure (never on cancellation).
 public struct APIClient: Sendable {
     public let baseURL: URL
     private let session: URLSession
 
-    // 15s (was 10s): an intercity /plan on a COLD server, first query after an OTP
-    // graph rebuild / API restart loads the graph + warms PG buffers, can take ~11s
-    // before it settles to ~3s. 10s clipped those into timeouts; 15s clears the cold
-    // spike while staying well under a "give up" feel. Fast endpoints never approach it.
+    // 15 s: the first intercity /plan after a graph rebuild or API restart can
+    // take about 11 s while caches warm (then about 3 s).
     public init(baseURL: URL, timeout: TimeInterval = 15) {
         self.baseURL = baseURL
         let cfg = URLSessionConfiguration.ephemeral

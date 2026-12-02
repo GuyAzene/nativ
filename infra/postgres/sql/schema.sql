@@ -9,8 +9,8 @@
 -- bundle matviews); the load script rebuilds them right after.
 --
 -- Foreign keys only on real relationships (trips -> routes, trips -> calendar).
--- stop_times -> trips is deliberately left out: it slows the 12M-row load and
--- buys nothing at this scale.
+-- stop_times -> trips is deliberately left out: it slows the biggest load and
+-- buys nothing here.
 
 DROP TABLE IF EXISTS shapes, stop_times, trips, calendar, routes, stops, agency CASCADE;
 

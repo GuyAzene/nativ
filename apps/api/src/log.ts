@@ -2,7 +2,7 @@
 // `docker logs` and is still easy to grep or parse:
 //
 //   2026-12-02T18:31:05.123Z info request method=POST path=/plan status=200 ms=812 cards=6
-//   2026-12-02T18:31:05.120Z warn plan.step_failed req=k3f9 step=bundles error="timeout after 2500ms"
+//   2026-12-02T18:31:05.120Z warn step_failed req=k3f9 step=bundles error="timeout after 2500ms"
 //
 // Every HTTP request produces exactly one "request" line (see index.ts) with
 // its timing and outcome. Anything that goes wrong inside a request is logged

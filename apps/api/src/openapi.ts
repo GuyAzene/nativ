@@ -91,7 +91,7 @@ export const openapiDoc = {
     "/plan": {
       post: {
         tags: ["plan"],
-        summary: "Plan a journey (OTP2 + 14-stage curation)",
+        summary: "Plan a journey (OTP2, then curation into cards)",
         description: "Returns up to 6 curated cards + itineraries (PlanV2Response; the iOS types in apps/ios/NativCore/Sources/NativCore/Models/Plan.swift).",
         requestBody: {
           required: true,

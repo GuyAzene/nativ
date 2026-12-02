@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Warm the API → OTP graph → Postgres buffer cache after a deploy or a nightly
-# graph/feed rebuild. The FIRST query on a cold corridor pays the OTP graph load
-# AND cold PG pages (the enrichment + recovery queries scan stop_times), that can
-# be 10-25s, which trips the app's request timeout. Firing a spread of real ODs
-# (intercity in every direction + a couple urban) pulls the hot pages into cache so
-# the rider's first real query is warm (~1-3s). Best-effort, never fails a deploy.
+# Warm OTP and the Postgres cache after a deploy or a nightly rebuild: the
+# first /plan on a cold server can take 10 to 25 s, past the app's timeout.
+# A spread of real trips makes the rider's first query fast. Never fails.
 #
 # Usage: warmup.sh [BASE_URL]   (default http://127.0.0.1:3000)
 set -uo pipefail

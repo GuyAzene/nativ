@@ -33,7 +33,8 @@
 -- PERSISTENT observed store (seg_runtime) instead keys on the stable national
 -- (from_stop_id, to_stop_id) pair so it survives republication.
 --
--- Idempotent: DROP + rebuild each refresh, immediately after shapes_post.sql.
+-- Idempotent: dropped and rebuilt by every load (load-feed.sh), from the
+-- loaded trips and stop_times.
 
 DROP TABLE IF EXISTS seg_def CASCADE;
 

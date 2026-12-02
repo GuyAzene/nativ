@@ -11,7 +11,7 @@ import UIKit
 /// gate, no Map recognizer) → `valueChanged` on the very first tap, every time.
 /// So the bug lives in SwiftUI's Picker→UISegmentedControl bridge, and going
 /// straight to UIKit dodges it while keeping the identical native (Liquid Glass)
-/// appearance. See docs: two-tap-picker-research.md.
+/// appearance.
 struct NativeSegmentedControl<Selection: Hashable>: UIViewRepresentable {
     struct Segment { let title: String; let value: Selection }
     let segments: [Segment]

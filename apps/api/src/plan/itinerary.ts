@@ -86,7 +86,7 @@ export async function addStopAndRouteInfo(its: Itinerary[]): Promise<void> {
 // Getting off a line to board the same line number again is a number clash
 // in the feed or a pointless change. Such itineraries are dropped unless
 // nothing else is left (late at night). Every train is labelled "רכבת", so a
-// change of trains is dropped too, as before the rebuild (docs/BACKLOG.md).
+// change of trains is dropped too (docs/BACKLOG.md).
 export function changesToSameLine(it: Itinerary): boolean {
   const names = transitLegs(it).map((l) => l.route_short_name ?? "");
   return names.some((n, i) => i > 0 && n !== "" && n === names[i - 1]);

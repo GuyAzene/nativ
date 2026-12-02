@@ -1,8 +1,9 @@
 # Backlog
 
 Known problems and deferred work, one line each. The December 2026 rebuild
-only removed dead weight and kept `/plan` card for card the same as before,
-so everything below still behaves as it did on main.
+only removed dead weight and kept the cards `/plan` shows the same as before
+(exceptions in REBUILD.md), so everything below still behaves as it did on
+main.
 
 ## Routing (`/plan`)
 
@@ -30,7 +31,11 @@ so everything below still behaves as it did on main.
 - `index.ts`: list the real step order in the header and make line tidying one named step after the rules.
 - `/plan` request line: add from, to, time and arriveBy; give field-level reasons on a 400; validate `LOG_LEVEL`.
 
-## Infra (nightly, hosting)
+## Infra (nightly, hosting, the other endpoints, the app)
+
+- `/stops/:id/upcoming` (`routes/stops.ts`) is one 440-line handler; split it into named steps like `/plan`.
+- iOS: `PlanLeg` decodes `intermediate_stops`, `realtime`, `scheduled_start_time` and `scheduled_end_time`, which the server never sends, so the live plan-leg row in `TripCardView` never runs; prune it with its fixture-only checks (needs an Xcode build).
+- `shape_geom` has two GiST indexes; drop them only after EXPLAIN shows no query uses them.
 
 - A failed nightly has no way back: record the last good database dump and the serving graph, jar and configs under one recovery id, keep `graph.obj.prev`, and add one restore command (with a drill) to OPERATIONS.md.
 - Validate the national feed on its own, before the Tel Aviv merge (today the weekend calendar can hide the national expiry warning).

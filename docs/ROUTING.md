@@ -134,6 +134,9 @@ line cut from the route's shape.
 
 `quality/` checks 27 real trips against Moovit and Google (see its
 README). December 2026: 46 nonsense cards of 108 and 39 of 52 routes both
-apps agree on, card for card the same as before the rebuild (raw OTP alone:
-78 of 160 and 41 of 52). Every request logs one line with each step's time
+apps agree on (raw OTP alone: 78 of 160 and 41 of 52). On those 27 trips the
+rebuild shows the same cards as before it, in the same order, with the same
+lines, stops and minute timings. Not the same: 9 of 202 per-line headways
+(the rebuild looks one up for every shown line), the score of direct cards
+of 3 min or less, and a few JSON fields (REBUILD.md). Every request logs one line with each step's time
 and which rules removed how many cards.

@@ -28,13 +28,16 @@ rebuilds OTP's routing graph from the same feed.
 | `infra/api/` | API container definition and the post-deploy warmup |
 | `infra/dokploy/` | Production: the two Dokploy apps, the nightly job, allowed ops |
 | `infra/cloudflared/` | The tunnel that makes the API public |
-| `infra/lib.sh` | Logging and step handling shared by every ops script |
+| `infra/lib.sh` | Logging and step handling for the ops scripts |
 | `quality/` | Routing quality check against reference trips |
 | `docs/` | Architecture, routing, operations, secrets, backlog |
 
 ## Run it locally
 
-Needs Docker with about 10 GB of memory, and python3.
+Needs python3 and Docker with enough memory for the OTP graph build: it
+peaks at 11.2 GB and its container is limited to 12 GiB (docs/OPERATIONS.md).
+With a smaller Docker VM, build the graph with the host's Java instead
+(`OTP_BUILD_NATIVE=1 make build-graph`).
 
 ```sh
 cp infra/postgres/.env.example infra/postgres/.env   # set POSTGRES_PASSWORD

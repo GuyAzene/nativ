@@ -36,7 +36,8 @@ Every night `infra/dokploy/nightly.sh` reloads the feed
 - **No new infrastructure** (services, databases, tooling) without asking Guy.
 - **No em dashes in user-facing text and docs.** Use commas, periods or
   parentheses. Hebrew stop and line names stay verbatim.
-- **Scripts** source `infra/lib.sh` and run their work as named `step`s, so
+- **Ops scripts** (`load-feed.sh`, `build-graph.sh`, `nativ-ops.sh`, and any
+  new one) source `infra/lib.sh` and run their work as named `step`s, so
   every run logs timings and fails loudly. Keep them idempotent.
 - **Don't edit Postgres data directories or OTP config on a running host.**
   Change the files here and rebuild.
@@ -47,9 +48,9 @@ Routing quality is measured, not eyeballed. After any change to `/plan`:
 
 ```sh
 make api-deploy                               # or run the API locally
-bun quality/src/nativ.ts rebuild              # ask the API every test trip
-bun quality/src/report.ts rebuild             # nonsense + agreed-route counts
-bun quality/src/compare.ts baseline rebuild   # what changed, trip by trip
+bun quality/src/nativ.ts mychange             # ask the API every test trip
+bun quality/src/report.ts mychange            # nonsense + agreed-route counts
+bun quality/src/compare.ts baseline mychange  # what changed, trip by trip
 ```
 
 A change must not raise the nonsense count or lower the agreed-route count

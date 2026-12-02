@@ -69,8 +69,8 @@ BEGIN
   END LOOP;
 
   -- Fast path: the file has exactly the table's columns in the table's order
-  -- and nothing needs converting. COPY straight in (this is the 12M-row
-  -- stop_times case, where a second pass would double the load time).
+  -- and nothing needs converting. COPY straight in (this is the
+  -- stop_times case, the biggest file, where a second pass would double the load time).
   IF file_cols = table_cols AND NOT EXISTS (
        SELECT 1 FROM pg_attribute a
         WHERE a.attrelid = target AND a.attnum > 0 AND NOT a.attisdropped

@@ -85,7 +85,7 @@ const report = [
   "",
   "✓ also shown by Moovit or Google · · only Nativ · ✗ nonsense",
   "",
-  ...(details.length ? details : ["Nothing changed."]),
+  ...(details.length ? details : ["Same route choices and quality counts on every trip."]),
 ].join("\n");
 
 mkdirSync(join(root, "reports"), { recursive: true });

@@ -1,7 +1,7 @@
 # Nativ for iOS
 
-Native SwiftUI app (iOS 26, MapKit). It talks to the same API as before
-(`https://api.nativ-app.com`): `POST /plan`, `/stops`, `/lines`. Place search
+Native SwiftUI app (iOS 26, MapKit). It talks to the API at
+`https://api.nativ-app.com`: `POST /plan`, `/stops`, `/lines`. Place search
 runs on the device (MapKit `MKLocalSearch`); the server has no geocoder.
 
 - `NativCore/`: a Foundation-only Swift package with everything that is not

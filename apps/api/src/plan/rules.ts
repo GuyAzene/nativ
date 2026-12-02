@@ -1,9 +1,8 @@
 // Removal rules: which cards are not worth showing.
 //
 // Each rule is a small function that asks one question about one card
-// against the other cards. Rules run in passes, in the order the
-// pre-rebuild handler used, so the results match it. A pass judges only the
-// cards the earlier passes kept, and every rule in a pass judges against the
+// against the other cards. Rules run in passes, in a fixed order. A pass
+// judges only the cards the earlier passes kept, and every rule in a pass judges against the
 // same list (so rule order inside a pass does not matter):
 //
 //   1. unnamedRide, longWalkDirect

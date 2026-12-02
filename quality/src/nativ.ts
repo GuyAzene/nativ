@@ -2,7 +2,7 @@
 // same shape as the Moovit/Google captures.
 //
 //   bun quality/src/nativ.ts                     uses http://localhost:3000
-//   NATIV_API=http://localhost:3100 bun quality/src/nativ.ts rebuild
+//   NATIV_API=http://localhost:3100 bun quality/src/nativ.ts mychange
 //
 // Writes quality/captures/<date>.<label>.jsonl (one line per trip); the label
 // is the first argument, "nativ" when left out. Score it with
