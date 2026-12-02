@@ -21,9 +21,9 @@ import { serviceSecToIso } from "../time";
 import { isoOf, isRail, type Card, type Leg, type PlanContext } from "../types";
 
 // recover_corridor_bundles: boarding stops within this many metres of the
-// origin, transfers within this many metres between the two lines.
+// origin. (The change between the two lines is at one station or within
+// 50 m; that rule lives in bundles.sql.)
 const ORIGIN_RADIUS_M = 400;
-const TRANSFER_RADIUS_M = 150;
 // Build at most this many bundles per request (each is one timetable query).
 const MAX_BUNDLES = 16;
 // Of which at most this many single-line feeders (e.g. 90 > 347).
@@ -90,7 +90,7 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[], trace: Trac
            boarding_lines, boarding_route_ids, boarding_headways_sec, boarding_ride_sec
     FROM recover_corridor_bundles(${ctx.from.lat}, ${ctx.from.lon}, ${ctx.to.lat}, ${ctx.to.lon},
                                   ${ctx.dayType}, ${ctx.hour}, ${[...destRoutes].join(",")},
-                                  ${ORIGIN_RADIUS_M}, ${TRANSFER_RADIUS_M}, 1)
+                                  ${ORIGIN_RADIUS_M}, p_min_lines => 1)
   `) as BundleRow[];
   const routeIds = rows.flatMap((r) => [...(r.boarding_route_ids ?? []), r.dest_route_id]).filter(Boolean);
 
@@ -203,12 +203,11 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[], trace: Trac
       variants: [idx],
       combined_headway_sec: s.combinedHeadway,
       first_wait_sec: s.waitSec,
-      transfer_stop: s.row.transfer_stop,
       gc: 0,
       slots: [
-        { mode: "BUS", from_name: board.name, to_name: transfer.name, from_stop_id: board.stop_id, to_stop_id: transfer.stop_id,
+        { mode: "BUS", from_stop_id: board.stop_id, to_stop_id: transfer.stop_id,
           lines: s.members.map((m) => ({ route_short_name: m.route_short_name, route_id: m.route_id, headsign: t.board_headsign ?? undefined })) },
-        { mode: "BUS", from_name: transfer.name, to_name: alight.name, from_stop_id: transfer.stop_id, to_stop_id: alight.stop_id,
+        { mode: "BUS", from_stop_id: transfer.stop_id, to_stop_id: alight.stop_id,
           lines: [{ route_short_name: s.row.dest_short_name, route_id: s.row.dest_route_id, headsign: t.dest_headsign ?? undefined }] },
       ],
     });

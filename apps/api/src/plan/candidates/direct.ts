@@ -135,7 +135,7 @@ export async function addDirectRides(ctx: PlanContext, otpCards: Card[], bundles
       variants: [idx],
       gc: 0,
       slots: [{
-        mode: "BUS", from_name: board.name, to_name: alight.name, from_stop_id: board.stop_id, to_stop_id: alight.stop_id,
+        mode: "BUS", from_stop_id: board.stop_id, to_stop_id: alight.stop_id,
         lines: [{ route_short_name: r.route_short_name, route_id: r.route_id, headsign }],
       }],
     } satisfies Card;

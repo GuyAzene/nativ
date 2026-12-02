@@ -1,20 +1,14 @@
 import Foundation
 
-/// Render-side shape for a result card. Ports `AggregatedItinerary` from
-/// results.tsx. On the v2 path the server has already aggregated, so this is
-/// purely a projection of one `PlanCard` onto its representative itinerary's
-/// per-leg index (walk legs contribute empty arrays).
+/// Render-side shape for a result card: one `PlanCard` projected onto its
+/// representative itinerary's legs (walk legs get empty arrays). The server
+/// has already grouped the itineraries.
 public struct TripCard: Sendable, Identifiable {
     /// Representative with transit legs augmented so `alternateLines` carries
     /// the card's full slot-line union (trip detail reads it off the leg).
     public let representative: Itinerary
     public let linesByLeg: [[String]]                 // capped, for the list glyph
     public let lineInfosByLeg: [[PlanCardLineInfo]]
-    public let fullLinesByLeg: [[String]]             // uncapped, for trip detail
-    public let enrichedLinesByLeg: [[String]]
-    public let lineAgencyByLeg: [[String: String]]
-    public let lineRouteTypeByLeg: [[String: Int]]
-    public let lineHeadsignByLeg: [[String: String?]] // key present w/ nil ≠ key absent
     public let truncatedByLeg: [Int]
     public let score: Double?
     /// Server-assigned card key, unique per card (the API dedups on the displayed
@@ -54,67 +48,30 @@ public enum TripPresentation {
         guard card.representativeIdx >= 0, card.representativeIdx < itineraries.count else {
             return TripCard(
                 representative: Itinerary(durationSeconds: 0, startTime: "", endTime: "", transfers: 0, legs: []),
-                linesByLeg: [], lineInfosByLeg: [], fullLinesByLeg: [], enrichedLinesByLeg: [],
-                lineAgencyByLeg: [], lineRouteTypeByLeg: [], lineHeadsignByLeg: [], truncatedByLeg: [],
+                linesByLeg: [], lineInfosByLeg: [], truncatedByLeg: [],
                 score: card.score, groupKey: card.groupKey
             )
         }
         let rep = itineraries[card.representativeIdx]
-        let fullByTransitSlot: [[String]] = card.transitSlots.map { $0.lines.map(\.routeShortName) }
-        let enrichedByTransitSlot: [Set<String>] = card.transitSlots.map {
-            Set($0.lines.filter(\.isEnriched).map(\.routeShortName))
-        }
-
         var slotIdx = 0
         var linesByLeg: [[String]] = []
         var lineInfosByLeg: [[PlanCardLineInfo]] = []
-        var fullLinesByLeg: [[String]] = []
-        var enrichedLinesByLeg: [[String]] = []
-        var lineAgencyByLeg: [[String: String]] = []
-        var lineRouteTypeByLeg: [[String: Int]] = []
-        var lineHeadsignByLeg: [[String: String?]] = []
         var truncatedByLeg: [Int] = []
         var augmentedLegs: [PlanLeg] = []
 
         for leg in rep.legs {
-            if leg.isWalk {
-                linesByLeg.append([]); lineInfosByLeg.append([]); fullLinesByLeg.append([])
-                enrichedLinesByLeg.append([]); lineAgencyByLeg.append([:]); lineRouteTypeByLeg.append([:])
-                lineHeadsignByLeg.append([:]); truncatedByLeg.append(0); augmentedLegs.append(leg)
-                continue
-            }
-            let slot = slotIdx < card.transitSlots.count ? card.transitSlots[slotIdx] : nil
-            let fullLines = slotIdx < fullByTransitSlot.count ? fullByTransitSlot[slotIdx] : []
-            let enrichedSet = slotIdx < enrichedByTransitSlot.count ? enrichedByTransitSlot[slotIdx] : []
-            slotIdx += 1
-
+            let slot = !leg.isWalk && slotIdx < card.transitSlots.count ? card.transitSlots[slotIdx] : nil
+            if !leg.isWalk { slotIdx += 1 }
             guard let slot else {
-                linesByLeg.append([]); lineInfosByLeg.append([]); fullLinesByLeg.append(fullLines)
-                enrichedLinesByLeg.append(Array(enrichedSet)); lineAgencyByLeg.append([:])
-                lineRouteTypeByLeg.append([:]); lineHeadsignByLeg.append([:]); truncatedByLeg.append(0)
+                linesByLeg.append([]); lineInfosByLeg.append([]); truncatedByLeg.append(0)
                 augmentedLegs.append(leg)
                 continue
             }
-            linesByLeg.append(slot.lines.map(\.routeShortName))
+            let names = slot.lines.map(\.routeShortName)
+            linesByLeg.append(names)
             lineInfosByLeg.append(slot.lines)
-            fullLinesByLeg.append(fullLines)
-            enrichedLinesByLeg.append(Array(enrichedSet))
-
-            var agencyMap: [String: String] = [:]
-            var routeTypeMap: [String: Int] = [:]
-            var headsignMap: [String: String?] = [:]
-            for li in slot.lines {
-                if !li.agencyId.isEmpty { agencyMap[li.routeShortName] = li.agencyId }
-                routeTypeMap[li.routeShortName] = li.routeType
-                // updateValue keeps the key present even when headsign is nil
-                // (distinguishes "explicitly null" from "missing").
-                headsignMap.updateValue(li.headsign, forKey: li.routeShortName)
-            }
-            lineAgencyByLeg.append(agencyMap)
-            lineRouteTypeByLeg.append(routeTypeMap)
-            lineHeadsignByLeg.append(headsignMap)
             truncatedByLeg.append(slot.truncatedCount)
-            augmentedLegs.append(leg.withAlternateLines(fullLines))
+            augmentedLegs.append(leg.withAlternateLines(names))
         }
 
         let augmentedRep = Itinerary(
@@ -123,10 +80,7 @@ public enum TripPresentation {
         )
         return TripCard(
             representative: augmentedRep,
-            linesByLeg: linesByLeg, lineInfosByLeg: lineInfosByLeg,
-            fullLinesByLeg: fullLinesByLeg, enrichedLinesByLeg: enrichedLinesByLeg,
-            lineAgencyByLeg: lineAgencyByLeg, lineRouteTypeByLeg: lineRouteTypeByLeg,
-            lineHeadsignByLeg: lineHeadsignByLeg, truncatedByLeg: truncatedByLeg,
+            linesByLeg: linesByLeg, lineInfosByLeg: lineInfosByLeg, truncatedByLeg: truncatedByLeg,
             score: card.score, groupKey: card.groupKey
         )
     }
@@ -153,19 +107,6 @@ public enum TripPresentation {
 
     private static func arrivalMs(_ it: Itinerary) -> Double {
         JerusalemTime.parseISO(it.endTime)?.timeIntervalSince1970 ?? .greatestFiniteMagnitude
-    }
-
-    /// Natural line sort: numeric ascending, then non-numeric lexical.
-    public static func sortLines(_ lines: [String]) -> [String] {
-        lines.sorted { a, b in
-            let na = Int(a), nb = Int(b)
-            switch (na, nb) {
-            case let (.some(x), .some(y)): return x < y
-            case (.some, .none): return true
-            case (.none, .some): return false
-            default: return a < b
-            }
-        }
     }
 
     // ── Sort ────────────────────────────────────────────────────────────────

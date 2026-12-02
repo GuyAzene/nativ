@@ -84,7 +84,7 @@ do {
     let resp = try JSONDecoder().decode(PlanV2Response.self, from: Data(planJSON.utf8))
     check(resp.cards.count == 1, "decode: 1 card")
     check(resp.cards[0].score == 1425.0, "decode: card score")
-    check(resp.cards[0].transitSlots[0].lines[0].isEnriched, "decode: enriched flag")
+    check(resp.cards[0].transitSlots[0].lines[0].source == "enriched", "decode: enriched flag")
     check(resp.cards[0].transitSlots[0].lines[0].routeShortName == "25", "decode: line 25")
     let it = resp.itineraries[0]
     check(it.legs.count == 2, "decode: 2 legs")
@@ -182,7 +182,8 @@ do {
 // ── APIClient constructs (compile/link check; no network in harness) ──
 check(APIClient(baseURL: URL(string: "https://api.nativ-app.com")!).baseURL.absoluteString == "https://api.nativ-app.com", "APIClient init")
 
-// ── TripPresentation: adapter + sort + labels (golden, real /plan/otp2) ──
+// ── TripPresentation: adapter + sort + labels (historical fixture: a real
+//    response saved from the old /plan/otp2 endpoint, same shape as /plan) ──
 do {
     // Fixtures/ sits two dirs up from Sources/NativCoreCheck/main.swift.
     let fixture = URL(fileURLWithPath: #filePath)
@@ -210,7 +211,6 @@ do {
 
     // linesByLeg index aligns 1:1 with representative legs.
     check(c0.linesByLeg.count == c0.representative.legs.count, "adapter c0: per-leg arrays aligned to legs")
-    check(c0.lineHeadsignByLeg.count == c0.representative.legs.count, "adapter c0: headsign map aligned")
 
     // PlanLeg now decodes trip_id + route_id (for live matching + /lines/path).
     let firstTransit = c0.representative.legs.first { !$0.isWalk }!

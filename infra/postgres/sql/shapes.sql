@@ -23,8 +23,7 @@ SELECT
   ST_MakeLine(
     ARRAY_AGG(ST_SetSRID(ST_MakePoint(shape_pt_lon, shape_pt_lat), 4326)
               ORDER BY shape_pt_sequence)
-  ) AS geom_geom,
-  COUNT(*) AS n_points
+  ) AS geom_geom
 FROM shapes
 GROUP BY shape_id
 HAVING COUNT(*) >= 2;  -- a LineString needs >=2 points; drop degenerate shapes

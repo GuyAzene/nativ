@@ -10,7 +10,7 @@
 --
 -- dow_bucket values: 'weekday' (Sun-Thu), 'fri', 'sat'. The API asks for
 -- 'friday' and 'saturday', so on weekends it finds no row and uses its
--- default headway, as it did before the rebuild (docs/BACKLOG.md).
+-- default headway (docs/BACKLOG.md).
 --
 -- Built in two materialized views: a single combined view made Postgres pick
 -- a plan that ran 10+ minutes; split, the whole thing takes about a minute.
@@ -70,7 +70,6 @@ arrivals AS (
     t.route_id,
     COALESCE(t.direction_id, 0) AS direction_id,
     sb.dow_bucket,
-    rs.representative_stop_id,
     EXTRACT(EPOCH FROM st.arrival_time::interval)::int AS arr_sec
   FROM route_rep_stop rs
   JOIN trips t
@@ -93,7 +92,6 @@ deltas AS (
     route_id,
     direction_id,
     dow_bucket,
-    representative_stop_id,
     (((arr_sec + LAG(arr_sec) OVER w) / 2) / 3600) % 24 AS hour_of_day,
     arr_sec - LAG(arr_sec) OVER w AS delta_sec
   FROM arrivals
@@ -109,13 +107,7 @@ SELECT
   hour_of_day,
   PERCENTILE_DISC(0.50) WITHIN GROUP (ORDER BY delta_sec)::int
     AS median_headway_seconds,
-  PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY delta_sec)::int
-    AS p25_headway_seconds,
-  PERCENTILE_DISC(0.75) WITHIN GROUP (ORDER BY delta_sec)::int
-    AS p75_headway_seconds,
-  COUNT(*)::int AS sample_count,
-  -- representative_stop_id is invariant within (route, direction).
-  MAX(representative_stop_id) AS representative_stop_id
+  COUNT(*)::int AS sample_count
 FROM deltas
 WHERE delta_sec IS NOT NULL
   AND delta_sec > 0

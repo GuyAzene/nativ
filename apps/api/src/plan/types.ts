@@ -52,15 +52,13 @@ export type Line = {
 // One ride of a card. Lines are interchangeable: take whichever comes first.
 // Only OTP cards know the stations (from_station/to_station). Bundle and
 // direct cards leave them empty, so they get no parallel lines and form no
-// family in the rules, as before the rebuild.
+// family in the rules.
 export type Slot = {
   mode: string;
   from_stop_id?: string;
   to_stop_id?: string;
   from_station?: string; // parent station of the boarding pole
   to_station?: string;
-  from_name: string;
-  to_name: string;
   lines: Line[];
 };
 
@@ -81,13 +79,12 @@ export type Card = {
   gc: number; // generalized cost in seconds, lower is better (cost.ts)
   combined_headway_sec?: number; // bundles: how often SOME line of the first ride comes
   first_wait_sec?: number; // bundles: expected wait for the first ride, from the timetable query's headways
-  transfer_stop?: string; // bundles: where you change
 };
 
 export type Coord = { lat: number; lon: number };
 // route_headway's own rows are named "weekday", "fri" and "sat", so on Fridays
-// and Saturdays no headway is found and lines get the default one, as before
-// the rebuild (docs/BACKLOG.md).
+// and Saturdays no headway is found and lines get the default one
+// (docs/BACKLOG.md).
 export type DayType = "weekday" | "friday" | "saturday";
 
 // Everything about one /plan request that the steps share.

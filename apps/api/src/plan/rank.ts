@@ -8,7 +8,7 @@ import type { Card, PlanContext } from "./types";
 const MIN = 60;
 
 // What the rider sees: the first (lowest) line of each ride, "24 > 347".
-export function displayedChain(c: Card): string {
+function displayedChain(c: Card): string {
   if (isWalkCard(c)) return "WALK";
   return c.slots
     .map((s) => s.lines.map((l) => l.route_short_name).filter(Boolean).sort(compareLineNames)[0] ?? "")

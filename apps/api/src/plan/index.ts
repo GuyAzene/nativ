@@ -27,7 +27,7 @@ import { applyRules } from "./rules";
 import type { Coord } from "./types";
 
 // The app shows at most this many cards.
-export const MAX_CARDS = 6;
+const MAX_CARDS = 6;
 // Ranked cards kept before parallel lines are added. Adding lines can make
 // two cards look the same (then one goes), so keep a few spare.
 const SPARE_CARDS = 4;

@@ -78,7 +78,7 @@ final class TripDetailViewModel {
     private(set) var boards: [Int: LegBoard] = [:]
     /// Stop-list paths keyed by trip_id, shared by every leg's stops disclosure.
     private(set) var pathByTrip: [String: LinePath] = [:]
-    private(set) var loadingPaths: Set<String> = []
+    private var loadingPaths: Set<String> = []
 
     init(card: TripCard) { self.card = card }
 
@@ -168,9 +168,6 @@ final class TripDetailViewModel {
     }
 
     func path(for tripId: String?) -> LinePath? { tripId.flatMap { pathByTrip[$0] } }
-    func isLoadingPath(_ tripId: String?) -> Bool {
-        tripId.map { loadingPaths.contains($0) } ?? false
-    }
 
     // MARK: - ETA (mirrors HomeViewModel.arrival)
     private func eta(_ d: UpcomingDeparture, now: Date) -> (Int, Bool) {

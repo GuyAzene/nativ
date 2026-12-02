@@ -3,7 +3,8 @@ import { z } from "zod";
 import { config } from "../config";
 import { sql } from "../db";
 import { errorMessage, log } from "../log";
-import { siriEnabled, getStopArrivals, type TripArrival as SiriTripArrival } from "../siri";
+import { metresBetween } from "../plan/geo";
+import { siriEnabled, getStopArrivals, type TripArrival } from "../siri";
 
 const app = new Hono();
 
@@ -25,12 +26,9 @@ app.get("/", async (c) => {
   }
   const { lat, lon, radius, limit } = parsed.data;
 
-  // Exclude synthetic parent stations (location_type=1). The GTFS
-  // enrichment script adds those so the router treats clustered poles as one
-  // logical station for transfer purposes, they share their averaged
-  // location with their member poles, but have NO stop_times rows. If
-  // we surface them in the nearby list, the user sees a stop with zero
-  // upcoming departures and the home screen renders empty.
+  // Stations (location_type 1, added by stop_clusters.sql to group nearby
+  // poles) have no departures of their own, so they are left out: a nearby
+  // stop with an empty board would make the home screen look broken.
   const stops = await sql`
     SELECT
       stop_id,
@@ -38,9 +36,7 @@ app.get("/", async (c) => {
       stop_name,
       stop_lat,
       stop_lon,
-      -- Phase 2 plumbing: every stop is its own parent if no SYN_ or
-      -- native parent exists. Consumers (mobile aggregation, Phase 3+)
-      -- can group nearby stops by parent without null-handling.
+      -- A pole without a station is its own station.
       COALESCE(parent_station, stop_id) AS parent_station,
       ROUND(
         ST_Distance(geom, ST_MakePoint(${lon}, ${lat})::geography)::numeric,
@@ -141,30 +137,15 @@ app.get("/:id/upcoming", async (c) => {
   const anchorIso = new Date(anchorMs).toISOString();
   const liveMode = Math.abs(anchorMs - Date.now()) <= LIVE_HORIZON_SEC * 1000;
 
-  // Compare departures as seconds-since-midnight, not strings. GTFS
-  // encodes after-midnight service-day extensions as HH >= 24 (e.g.
-  // "24:30:00" for 00:30 the next morning), and at 23:50 local the user
-  // expects the next 60 minutes of buses, including those encoded
-  // "24:00"–"24:50". A string-compare BETWEEN with `until_str` formatted
-  // back to "00:50:00" would also fail because "00:50:00" < "23:50:00"
-  // lexically. Parsing both sides as integers fixes both cases.
-  // Use Jerusalem-local date for calendar matching too, CURRENT_DATE
-  // uses the server's session timezone, which can disagree with the
-  // local calendar across midnight UTC.
-  // Widen the lower bound by LATE_GRACE so a bus running behind schedule
-  // (its scheduled time already passed, but it physically hasn't arrived)
-  // still has a row to carry its live prediction. Without this, late buses
-  // vanish from the board while the reference app (busnearby) keeps them at
-  // the top, the source of the "off by a few minutes" mismatch, since the
-  // user's soonest live bus is exactly one that ran late. Non-live rows are
-  // re-filtered to strictly-future below, so the grace only resurfaces buses
-  // that have a live prediction. scheduled_epoch is the absolute UTC instant
-  // of the scheduled departure, so we can sort live + scheduled rows on one
-  // comparable time axis.
-  // For a live (now) board, widen the lower bound by LATE_GRACE so a late bus
-  // keeps its row. For a future scheduled board there's no live prediction to
-  // resurface, so anchor the window at the planned time forward (only a small
-  // grace), else a "leave 08:00" board would lead with 07:00 departures.
+  // Departure times are compared as seconds after service midnight, not as
+  // strings: GTFS writes 00:30 the next morning as "24:30:00". The calendar
+  // date is the Jerusalem one, not the database session's.
+  // LATE_GRACE: a live board also looks up to an hour back, so a late bus
+  // whose scheduled time has passed keeps its row and its live prediction
+  // (rows with no live prediction are cut back to the future below). A
+  // future board looks back only 5 min, so "leave 08:00" does not open with
+  // 07:00 departures. scheduled_epoch puts live and scheduled rows on one
+  // time axis for sorting.
   const LATE_GRACE = liveMode ? 3600 : 300;
   const departures = await sql`
     WITH now_local AS (
@@ -251,18 +232,6 @@ app.get("/:id/upcoming", async (c) => {
   // route_id, originDeparture "HH:MM"). Staleness: each arrival carries the
   // vehicle's RecordedAtTime; a fix older than STALE_MS no longer counts as live
   // (kills the "frozen Now", a quiet vehicle stops claiming a position ETA).
-  type TripArrival = {
-    lineRef: string;
-    originDeparture: string;
-    tripId?: string;
-    eta: number;          // agency ExpectedArrivalTime (epoch sec)
-    live: boolean;
-    departed?: boolean;
-    lat?: number;
-    lon?: number;
-    recordedMs?: number;
-    distanceFromStop?: number;
-  };
   // A position fix older than this no longer backs a live "Now". The MoT feed's
   // RecordedAtTime is bursty (median seen 26s..112s), and a fix even ~90s old still
   // yields a USEFUL, slightly-pessimistic position ETA (the bus moved closer, so
@@ -287,7 +256,7 @@ app.get("/:id/upcoming", async (c) => {
       stopLon = codeRows[0]?.stop_lon != null ? Number(codeRows[0].stop_lon) : null;
       if (stopCode) {
         // Direct on-demand SIRI query (cached ~10s, shared across viewers).
-        siriArrivals = (await getStopArrivals(stopCode)) as SiriTripArrival[];
+        siriArrivals = await getStopArrivals(stopCode);
       }
     } catch (err) {
       log.warn("siri_overlay_failed", { stop: id, error: errorMessage(err) });
@@ -304,15 +273,9 @@ app.get("/:id/upcoming", async (c) => {
       hour12: false,
     });
 
-  // CP4: replace the agency ExpectedArrivalTime with a POSITION-BASED ETA for
-  // buses (rt_board_eta in Postgres). The agency ETA is schedule-bound and
-  // goes stale (frozen countdown, ETA inverse to distance); rt_board_eta
-  // snaps the vehicle's GPS to its shape, derives a live schedule-deviation,
-  // and gates the agency value, substituting the position ETA only when the
-  // agency one is implausible/stale, and trusting the operator otherwise. Rail
-  // / light rail (route_type 0,2, no shapes) keep the agency ETA by design.
-  // One batched call: feed every live arrival's (route_id, origin, lat/lon,
-  // route_type, agency_eta) through the function; map result back by trip key.
+  // Buses get a position-based arrival time from rt_board_eta (Postgres,
+  // realtime/rt_eta.sql) instead of MoT's ExpectedArrivalTime, which follows
+  // the timetable and goes stale. Rail and light rail keep MoT's time.
   const correctedEta = new Map<string, number>(); // "route_id|origin" -> epoch sec
   const liveArrivals = siriArrivals.filter(
     (a) => a.live && a.lat != null && a.lon != null && fresh(a),
@@ -497,15 +460,6 @@ app.get("/:id/upcoming", async (c) => {
     }
   }
 
-  // Straight-line metres between two lat/lon (good enough at city scale).
-  const metersBetween = (la1: number, lo1: number, la2: number, lo2: number): number => {
-    const R = 6371000, toRad = (d: number) => (d * Math.PI) / 180;
-    const dLat = toRad(la2 - la1), dLon = toRad(lo2 - lo1);
-    const x =
-      Math.sin(dLat / 2) ** 2 +
-      Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLon / 2) ** 2;
-    return 2 * R * Math.asin(Math.sqrt(x));
-  };
   const NEAR_M = 1500; // a live bus this close is a real arrival, never drop it
   const BUS_MPS = 5; // ~18 km/h incl. stops, for a coarse near-bus ETA fallback
 
@@ -518,7 +472,7 @@ app.get("/:id/upcoming", async (c) => {
       // is physically NEAR the stop is a real arrival the rider can see, keep
       // it with a coarse straight-line ETA rather than throwing it away.
       if (stopLat == null || stopLon == null) return;
-      const dist = metersBetween(stopLat, stopLon, a.lat!, a.lon!);
+      const dist = metresBetween(stopLat, stopLon, a.lat!, a.lon!);
       if (dist > NEAR_M) return; // far -> drop (phantom)
       eta = nowEpoch + Math.round(dist / BUS_MPS);
     }

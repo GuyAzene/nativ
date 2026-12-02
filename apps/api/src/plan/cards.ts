@@ -35,8 +35,6 @@ function slotOf(l: Leg, lines: Line[]): Slot {
     to_stop_id: l.to.stop_id,
     from_station: l.from.parent_station ?? l.from.stop_id,
     to_station: l.to.parent_station ?? l.to.stop_id,
-    from_name: l.from.name,
-    to_name: l.to.name,
     lines,
   };
 }

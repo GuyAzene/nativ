@@ -16,7 +16,7 @@
 // Headway variability (coefficient of variation), the same for every line.
 // Urban buses measure about 0.5; the ranking is not sensitive to the exact
 // value.
-export const HEADWAY_CV = 0.4;
+const HEADWAY_CV = 0.4;
 const ALPHA = 0.5;
 
 export function combinedWaitSec(headways: number[]): number {

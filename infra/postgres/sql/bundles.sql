@@ -53,14 +53,11 @@ CREATE MATERIALIZED VIEW route_rep_trip AS
   ORDER BY route_id, n DESC, trip_id;
 CREATE UNIQUE INDEX route_rep_trip_route_idx ON route_rep_trip(route_id);
 
--- ── Per-route representative stop sequence, as an INDEXED matview ────────────
--- This is exactly what the function's `rseq` CTE computed per request, but a CTE
--- referenced multiple times is ALWAYS materialized by PostgreSQL WITHOUT indexes,
--- which forced the xfer join into a giant nested-loop over a materialized blob
--- (the 6-9s / 30s combinatorial cost). Precomputing it as a real matview with
--- B-tree indexes on route_id/stop_id/parent + a GiST on geom lets the per-request
--- xfer join use index scans. Built from route_rep_trip (one rep trip per route),
--- so it is byte-identical to the old per-request rseq for any route.
+-- ── Each route's stops in order, from its representative trip ───────────────
+-- A materialized view with indexes (route, stop, station, and a GiST on geom)
+-- so the transfer join below uses index scans. Computed inside the function
+-- instead, Postgres materialized it without indexes and one request took
+-- 6 to 30 s.
 DROP MATERIALIZED VIEW IF EXISTS route_stop_seq CASCADE;
 CREATE MATERIALIZED VIEW route_stop_seq AS
   SELECT rt.route_id, r.route_short_name, st.stop_id,
@@ -99,7 +96,7 @@ CREATE OR REPLACE FUNCTION recover_corridor_bundles(
   p_hour    int  DEFAULT 9,                 -- route_headway hour_of_day
   p_dest_routes text DEFAULT NULL,          -- comma-separated destination-line route_ids OTP used (avoids array-binding quirks)
   p_walk_m  double precision DEFAULT 400,   -- access/egress catchment
-  p_xfer_m  double precision DEFAULT 150,   -- transfer walk between A's stop and B's stop
+  p_xfer_m  double precision DEFAULT 150,   -- kept for the previous API; not used
   p_min_lines int DEFAULT 2                 -- only bundles of >=N parallel lines
 ) RETURNS TABLE(
   dest_route_id   text,
@@ -110,7 +107,7 @@ CREATE OR REPLACE FUNCTION recover_corridor_bundles(
   boarding_route_ids  text[],
   boarding_headways_sec double precision[],-- median headway of A at p_dow/p_hour
   boarding_ride_sec   double precision[],  -- scheduled ride A: board stop -> transfer stop
-  transfer_walk_m double precision
+  transfer_walk_m double precision        -- kept for the previous API; not used
 ) LANGUAGE sql STABLE AS $$
 WITH
 og AS (SELECT ST_SetSRID(ST_MakePoint(p_o_lon, p_o_lat), 4326)::geography g),
@@ -118,10 +115,6 @@ dg AS (SELECT ST_SetSRID(ST_MakePoint(p_d_lon, p_d_lat), 4326)::geography g),
 o_stops AS (SELECT s.stop_id, s.geom, COALESCE(s.parent_station, s.stop_id) AS parent
             FROM stops s, og WHERE ST_DWithin(s.geom, og.g, p_walk_m)),
 d_stops AS (SELECT s.stop_id FROM stops s, dg WHERE ST_DWithin(s.geom, dg.g, p_walk_m)),
--- rseq is now the precomputed route_stop_seq matview (indexed); relevant_routes /
--- rep / inline rseq are gone. route_stop_seq is global, scoped to the origin/dest
--- routes by the o_stops/d_stops joins and the route_id index joins below, so the
--- xfer join uses index scans instead of a materialized nested-loop blob.
 -- Destination lines: routes that reach a stop near the destination.
 dest_lines AS (
   SELECT DISTINCT rq.route_id AS b_route, rq.route_short_name AS b_name, rq.seq AS d_seq
@@ -148,11 +141,9 @@ xfer AS (
   JOIN route_stop_seq ra ON ra.route_id = al.a_route AND ra.seq > al.board_seq    -- A after boarding
              AND ra.du <> 1                                                       -- can ALIGHT A here
   JOIN dest_lines dl ON dl.b_name <> al.a_name
-  -- SAME STATION transfer: A alights and B boards at the same parent_station,
-  -- or within 50m when the feed groups co-located poles without a parent. The
-  -- old 150m radius wrongly bundled lines stopping at genuinely DIFFERENT
-  -- nearby stations (the 66-vs-90 -> 347 bug + mislabeled get-off). A bundle is
-  -- "board any of these at the SAME place"; 50m is one stop, not a street away.
+  -- The change is at one place: A's stop and B's stop have the same station
+  -- (route_stop_seq.parent), or are within 50 m. A wider radius bundled lines
+  -- that stop at different stations a street apart.
   JOIN route_stop_seq rb ON rb.route_id = dl.b_route
              AND (rb.parent = ra.parent OR ST_DWithin(ra.geom, rb.geom, 50))      -- same station
              AND rb.seq < dl.d_seq                                                -- B before dest
@@ -183,11 +174,8 @@ WHERE hw IS NOT NULL          -- only lines that actually run at this day/hour
 GROUP BY b_route, b_name, transfer_stop, board_parent
 HAVING count(DISTINCT a_name) >= p_min_lines;
 $$;
--- Real-schedule trip construction for recovered corridor bundles. OTP prunes the bundle's member lines, so the bundle card has no real
--- itinerary and we used to SYNTHESIZE one from headway medians -> blank boarding
--- stop, no access walk, no headsign, and a too-late/imprecise board time.
---
--- This function builds the ACTUAL next journey from stop_times:
+-- build_bundle_trip: the real next journey for one bundle, from stop_times,
+-- so the bundle card shows real stops, times and headsigns:
 --   walk(origin -> board stop) -> member line (soonest real departure that
 --   reaches the transfer) -> dest line (soonest real departure from the transfer
 --   after arrival + transfer slack that reaches near the destination) ->
@@ -195,8 +183,8 @@ $$;
 -- with real stop ids/names/coords, real departure/arrival seconds, and real
 -- trip headsigns. The caller turns this into the card's representative itinerary.
 --
--- Returns 0 rows when no real connection exists in the window (caller falls back
--- to the old synth). Pure read, STABLE. Idempotent.
+-- Returns 0 rows when no connection exists in the window; the API then offers
+-- no card for that bundle. Pure read, STABLE.
 
 DROP FUNCTION IF EXISTS build_bundle_trip(
   double precision, double precision, double precision, double precision,

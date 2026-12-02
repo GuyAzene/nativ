@@ -178,11 +178,6 @@ psql_file() {
     psql -X -q -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" -f - <"$1"
 }
 
-# psql_cmd <sql>: run one statement, stop on error.
-psql_cmd() {
-  docker exec -i "$PG_CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" -c "$1"
-}
-
 # psql_value <sql>: print a single value (no headers, no padding).
 psql_value() {
   docker exec -i "$PG_CONTAINER" psql -X -tA -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" -c "$1"

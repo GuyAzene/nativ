@@ -5,8 +5,7 @@
 FROM docker:27-cli
 
 RUN apk add --no-cache \
-      bash curl python3 make unzip tar gzip coreutils tzdata \
-      docker-cli-compose
+      bash curl python3 unzip tar gzip coreutils tzdata
 
 WORKDIR /repo
 ENV TZ=Asia/Jerusalem

@@ -1,33 +1,27 @@
--- Position-based realtime ETA for the stop board.
+-- Position-based arrival times for the stop board. Read by the API's
+-- /stops/:id/upcoming (apps/api/src/routes/stops.ts) once per live SIRI
+-- visit; installed by the nightly load (load-feed.sh).
 --
--- The MoT SIRI ExpectedArrivalTime is schedule-bound and goes stale (a stuck
--- bus keeps a frozen ETA; ETA is even inversely correlated with distance).
--- The vehicle POSITION, however, is real. So we ignore the agency's predicted
--- time and recompute from where the bus physically is, using the SCHEDULE's
--- own speed profile rather than an estimated speed. This is the standard "schedule + delay-propagation" model
--- (OTP2/OneBusAway), but with the delay DERIVED FROM POSITION:
+-- MoT's own ExpectedArrivalTime follows the timetable and goes stale (a stuck
+-- bus keeps counting down). The vehicle's position is real, so a bus's
+-- arrival is computed from where it is.
 --
---   1. Snap the vehicle's GPS onto its trip's shape  -> s_veh (m along route).
---   2. From stop_times (shape_dist_traveled = s, departure_time = scheduled),
---      interpolate the time the bus was SCHEDULED to be at s_veh -> t_sched.
---   3. deviation = now - t_sched           (positive = running late)
---   4. eta = scheduled_arrival_at_target + deviation
---
--- A stuck bus -> s_veh not advancing -> deviation grows -> eta pushes later
--- (correct), defeating the frozen-countdown lie. ETA is monotonic in position.
---
--- Guards:
---   - off-route > MAX_OFFROUTE_M  -> NULL (snap untrustworthy; caller keeps schedule)
---   - s_veh >= s_stop             -> bus already passed this stop -> NULL (suppress)
---   - pre-departure layover (vehicle at/near origin, now < origin departure)
---                                 -> deviation 0 (trust schedule, don't predict early)
---   - deviation clamped to [-120s, +3600s] so a bad snap can't produce garbage.
---
--- Rail has no shapes in the MoT feed, so shape_geom lookup misses -> NULL ->
--- caller falls back to the agency time. That naturally implements the mode
--- split (buses get position ETA; rail/LRT keep provider ETA) without a
--- route_type branch here. rt_board_eta (below) adds the agency-ETA
--- plausibility check.
+-- rt_position_eta(route, origin departure, lat, lon, stop, ...):
+--   1. Find the trip: the exact trip_id when SIRI gives one, else the trip
+--      of that route running today, serving the stop, whose first departure
+--      is nearest the SIRI origin time (within 180 s).
+--   2. No shape (rail and light rail) -> no estimate ('no_shape').
+--   3. Not departed yet -> max(now, scheduled first departure) + the
+--      scheduled travel time to the stop ('not_departed').
+--   4. Place the bus along the shape: the SIRI odometer (DistanceFromStop)
+--      when it is in range and agrees with the GPS, else the GPS snapped to
+--      the shape. More than 100 m off the shape -> 'off_route'; already past
+--      the stop -> 'passed'. Both give no estimate.
+--   5. Arrival = now + the time of every segment left between the bus and
+--      the stop, prorated for the partial ones. A segment's time is its
+--      observed median for this day type and quarter hour (seg_runtime,
+--      when it has at least 5 samples), else its scheduled time (seg_def).
+--      deviation_sec = that remaining time minus the scheduled remaining time.
 
 DROP FUNCTION IF EXISTS rt_position_eta(text, text, double precision, double precision, text, timestamptz);
 DROP FUNCTION IF EXISTS rt_position_eta(text, text, double precision, double precision, text, boolean, timestamptz);
@@ -55,15 +49,12 @@ CREATE FUNCTION rt_position_eta(
   off_route_m   double precision,
   s_stop        double precision,   -- meters along shape of the target stop
   sched_arr_sec integer,            -- scheduled arrival at target, sec-since-midnight
-  sched_at_sveh double precision,   -- scheduled sec-since-midnight at s_veh (interpolated)
   deviation_sec double precision,
   eta_ts        timestamptz,        -- predicted arrival (NULL => use schedule/agency)
   reason        text
 ) LANGUAGE plpgsql STABLE AS $$
 DECLARE
   MAX_OFFROUTE_M constant double precision := 100;   -- reject snaps beyond this
-  DEV_MIN        constant double precision := -120;  -- allow up to 2 min early
-  DEV_MAX        constant double precision := 3600;  -- cap lateness at 60 min
   MIN_N          constant int := 5;                  -- min seg_runtime samples to trust observed
   v_today        date;
   v_dow          int;
@@ -78,12 +69,6 @@ DECLARE
   v_s_stop       double precision;
   v_arr_sec      int;
   v_origin_sec   double precision;
-  v_lo_s         double precision;
-  v_lo_sec       double precision;
-  v_hi_s         double precision;
-  v_hi_sec       double precision;
-  v_sched        double precision;
-  v_dev          double precision;
   v_remaining    double precision;
   v_reason       text := 'ok';
 BEGIN
@@ -91,16 +76,11 @@ BEGIN
   v_dow     := EXTRACT(DOW FROM (p_now AT TIME ZONE 'Asia/Jerusalem'))::int;
   v_now_sec := EXTRACT(EPOCH FROM (p_now AT TIME ZONE 'Asia/Jerusalem')::time);
 
-  -- Resolve the trip via (route_id, origin departure) active today, matching
-  -- the NEAREST origin within ORIGIN_TOL_SEC. SIRI's OriginAimedDepartureTime
-  -- can drift ~1 min from our GTFS for the same physical run (feed-publication
-  -- differences); the research uses ±5 min. We use ±180s, enough to absorb
-  -- the drift but tight enough not to grab the next/previous run on a
-  -- high-frequency line. Only trips that actually serve the target stop are
-  -- considered, so a near origin on a different branch can't win.
-  -- Canonical resolution: when the exact trip_id is given (reconstructed from
-  -- SIRI FramedVehicleJourneyRef), use it directly, no (route_id, origin±tol)
-  -- ambiguity. Falls back to the tolerance match when absent or not found.
+  -- The exact trip_id when given (from SIRI's FramedVehicleJourneyRef).
+  -- Otherwise the route's trip running today, serving the target stop, with
+  -- the nearest first departure within ORIGIN_TOL_SEC: SIRI's origin time can
+  -- drift about a minute from the feed, and 180 s still never reaches the
+  -- next run of a frequent line.
   IF p_trip_id IS NOT NULL THEN
     SELECT t.trip_id, t.shape_id INTO v_trip, v_shape
     FROM trips t WHERE t.trip_id = p_trip_id;
@@ -227,24 +207,13 @@ BEGIN
   s_stop        := v_s_stop;
   sched_arr_sec := v_arr_sec;
 
-  -- DEPARTED bus: additive ETA. Sum the distance-prorated
-  -- travel time of every segment between the vehicle's snapped position and the
-  -- target stop, preferring the OBSERVED time-of-day median (seg_runtime, when
-  -- it has >= MIN_N samples for this day_type+bucket) and falling back to the
-  -- SCHEDULED time (seg_def.scheduled_sec) per segment otherwise.
-  --   eta = now + Σ segment_time · (prorated remaining fraction)
-  --
-  -- This is the congestion fix: a segment that historically takes 7 min at
-  -- 08:30 contributes 7 min even when the schedule allots 2, and a bus stuck
-  -- mid-segment can no longer freeze the countdown, every DOWNSTREAM segment
-  -- still accrues its full historical time-of-day running time. With
-  -- seg_runtime empty the sum reduces to scheduled remaining time, i.e. exactly
-  -- today's behaviour (no regression until observed history matures).
-  --
-  -- Bucket/day_type are evaluated at p_now (current conditions); over a typical
-  -- trip the bucket shifts by at most 1-2, refined in a later stage. The
-  -- per-segment fraction handles both the partial CURRENT segment (overlap
-  -- begins at s_veh) and the target stop landing on a segment boundary.
+  -- Departed bus: now + the time of every segment between the bus and the
+  -- stop, prorated for the partial ones. A segment's time is its observed
+  -- median for this day type and quarter hour (seg_runtime, at least MIN_N
+  -- samples), else its scheduled time; so a segment that usually takes 7 min
+  -- at 08:30 counts 7 even when the timetable allots 2. With no observations
+  -- this is the scheduled remaining time. Day type and quarter hour are taken
+  -- at p_now for the whole remaining ride.
   SELECT COALESCE(SUM(
            COALESCE(sr.p50, sd.scheduled_sec)
            * (LEAST(sd.end_m, v_s_stop) - GREATEST(sd.start_m, v_s_veh))
@@ -260,10 +229,8 @@ BEGIN
     AND sd.end_m   > v_s_veh
     AND sd.start_m < v_s_stop;
 
-  sched_at_sveh := NULL;   -- legacy field; the additive model does not interpolate
   eta_ts        := p_now + make_interval(secs => v_remaining);
-  -- "deviation" reinterpreted as predicted-minus-scheduled remaining time
-  -- (positive => we predict slower than the timetable).
+  -- Positive: slower than the timetable.
   deviation_sec := v_remaining - (v_arr_sec - v_now_sec);
   reason        := v_reason;
   RETURN NEXT;
@@ -272,30 +239,13 @@ $$;
 
 
 -- ───────────────────────────────────────────────────────────────────────
--- rt_board_eta: the board-level decision. Trust the agency ETA, replace it with our
--- position ETA, or fall back to schedule. One call per live SIRI visit.
---
--- Inputs: the SIRI visit's (route_id, origin_dep, lat/lon, route_type, and
--- the agency's own ExpectedArrivalTime). Output: the single arrival time the
--- board should display, plus a `source` telling which path was chosen.
---
--- Decision policy (mirrors how mature apps treat unreliable agency ETAs):
---   * Mode split: rail (route_type 2) and light rail/tram (0) are signalled
---     and schedule-adherent, AND have no GTFS shapes (so position ETA is
---     impossible anyway): trust the agency ExpectedArrivalTime as-is.
---   * Buses (route_type 3): compute the position ETA. Then PLAUSIBILITY-GATE
---     the agency ETA against position:
---       - if position ETA is unavailable (off-route / no trip / passed):
---         keep the agency ETA (best we have) -> source 'agency'.
---       - if the agency ETA implies an impossible average speed to cover the
---         remaining distance (too fast >120 km/h, or "arriving" while far),
---         or disagrees with the position ETA by more than DISAGREE_SEC:
---         the agency ETA is stale/implausible -> use position ETA ->
---         source 'position'.
---       - otherwise the two agree: keep the agency ETA (smoother, operator-
---         blessed) -> source 'agency'.
--- This makes the board self-correct exactly where the agency lies (the stale
--- frozen-ETA / far-but-soon case) while not second-guessing good agency data.
+-- rt_board_eta: the one arrival time the board shows for a live SIRI visit,
+-- and which source it came from:
+--   * rail and light rail (route_type 2, 0): MoT's time ('agency');
+--   * no position estimate (no trip, no shape, off route, passed): MoT's time;
+--   * no MoT time: the position estimate ('position');
+--   * a position estimate between 2 min ago and 2 h ahead: that estimate;
+--   * anything else (a bad snap): MoT's time.
 
 DROP FUNCTION IF EXISTS rt_board_eta(text, text, double precision, double precision, text, int, timestamptz, timestamptz);
 DROP FUNCTION IF EXISTS rt_board_eta(text, text, double precision, double precision, text, int, timestamptz, boolean, timestamptz);
@@ -321,11 +271,7 @@ CREATE FUNCTION rt_board_eta(
   detail        text
 ) LANGUAGE plpgsql STABLE AS $$
 DECLARE
-  DISAGREE_SEC  constant double precision := 180;   -- >3 min apart => distrust agency
-  MAX_SPEED_MS  constant double precision := 33.3;  -- 120 km/h ceiling for buses
   r             record;
-  v_agency_secs double precision;
-  v_implied_v   double precision;
 BEGIN
   -- Rail / light rail: trust the operator. (Also they have no shapes.)
   IF p_route_type IN (0, 2) THEN
@@ -370,13 +316,9 @@ $$;
 
 
 -- ───────────────────────────────────────────────────────────────────────
--- CP4 fix: position-only ETA for a LIVE vehicle whose SIRI trip metadata
--- (OriginAimedDepartureTime / ExpectedArrivalTime) can't be trusted or
--- matched. The earlier "leftover-coverage orphan" path trusted SIRI's raw
--- ExpectedArrivalTime, so a bus physically 15 km from the stop (1.5 km into
--- a 17 km route) but tagged exp=13:44 showed as "3 min", duplicating the
--- real bus. Here we ignore SIRI's claimed times entirely and let the
--- vehicle's GPS decide:
+-- rt_orphan_eta: arrival time for a live bus whose SIRI trip details can't be
+-- matched or trusted. SIRI's own times are ignored (one such bus 15 km away
+-- once showed as "3 min"); only its GPS counts:
 --
 --   1. Find the route's active trips today that serve the target stop.
 --   2. Snap the GPS to each candidate shape; keep the best on-route match

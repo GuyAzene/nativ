@@ -1,9 +1,7 @@
 import Foundation
 
-// DTOs for the routing endpoints, decoded verbatim from the unchanged server
-// (POST /plan/otp2, fallback /plan?pipeline=v2). Only fields the UI reads are
-// decoded; envelope extras (diagnostics/tier/variants/score_breakdown) are
-// intentionally omitted so a backend addition can't break decoding.
+// DTOs for POST /plan (apps/api/src/plan/response.ts). Only fields the UI
+// reads are decoded, so a field the server adds can't break decoding.
 
 public struct PlanRequest: Codable, Sendable {
     public struct Point: Codable, Sendable {
@@ -117,7 +115,6 @@ public struct PlanCardLineInfo: Codable, Sendable, Hashable {
     public let routeType: Int
     public let headsign: String?
     public let source: String?           // "enriched" | nil
-    public var isEnriched: Bool { source == "enriched" }
     enum CodingKeys: String, CodingKey {
         case routeShortName = "route_short_name", routeIds = "route_ids"
         case headwaySeconds = "headway_seconds", agencyId = "agency_id"
