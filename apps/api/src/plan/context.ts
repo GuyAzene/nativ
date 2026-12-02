@@ -1,5 +1,5 @@
-// The per-request context every /plan step reads: the query in Israel time,
-// and the headways and headway variability of the lines involved.
+// The per-request context every /plan step reads: the query in Israel time
+// and the headways of the lines involved.
 
 import { sql } from "../db";
 import { metresBetween } from "./geo";
@@ -29,7 +29,6 @@ export function newContext(from: Coord, to: Coord, time: Date): PlanContext {
     intercity: metresBetween(from.lat, from.lon, to.lat, to.lon) >= INTERCITY_M,
     itineraries: [],
     headways: new Map(),
-    cvs: new Map(),
   };
 }
 
@@ -48,18 +47,4 @@ export async function loadHeadways(ctx: PlanContext, its: Itinerary[], extraRout
     GROUP BY route_id
   `) as Array<{ route_id: string; headway: number }>;
   for (const r of rows) ctx.headways.set(r.route_id, Number(r.headway));
-}
-
-// line_reliability names its day buckets differently from route_headway.
-const RELIABILITY_DAY = { weekday: "weekday", fri: "friday", sat: "saturday" } as const;
-
-// Measured headway variability per line number (from historic vehicle
-// positions). Lines without enough samples use DEFAULT_CV (common-lines.ts).
-export async function loadHeadwayVariability(ctx: PlanContext): Promise<void> {
-  const rows = (await sql`
-    SELECT route_short_name, headway_cv
-    FROM line_reliability
-    WHERE dow_bucket = ${RELIABILITY_DAY[ctx.dayType]} AND headway_cv IS NOT NULL AND sample_count >= 20
-  `) as Array<{ route_short_name: string; headway_cv: number }>;
-  for (const r of rows) ctx.cvs.set(r.route_short_name, Number(r.headway_cv));
 }

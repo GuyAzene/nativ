@@ -9,29 +9,21 @@
 // (Welding 1957; Osuna & Newell 1972):
 //   E[W] = 0.5 * (1 + CV_eff^2) / F
 //   F = sum(1 / h_i)                     combined frequency
-//   CV_eff^2 = sum((f_i / F)^2 * cv_i^2)  combined headway variability
+//   CV_eff^2 = sum((f_i / F)^2 * cv^2)   combined headway variability
 // One line: (h / 2) * (1 + cv^2). Several lines: a smaller wait AND a smaller
 // variability, which is why four lines beat one.
 
-// Headway variability (coefficient of variation) when line_reliability has no
-// measurement for a line. Urban buses measure ~0.5; 0.4 is a ranking constant
-// the results are not sensitive to.
-export const DEFAULT_CV = 0.4;
+// Headway variability (coefficient of variation), the same for every line.
+// Urban buses measure about 0.5; the ranking is not sensitive to the exact
+// value.
+export const HEADWAY_CV = 0.4;
 const ALPHA = 0.5;
 
-export function combinedWaitSec(headways: number[], cvs: number[]): number {
-  const hs: number[] = [];
-  const cs: number[] = [];
-  headways.forEach((h, i) => {
-    if (h > 0) {
-      hs.push(h);
-      cs.push(cvs[i] ?? DEFAULT_CV);
-    }
-  });
-  if (hs.length === 0) return 0;
-  const fs = hs.map((h) => 1 / h);
+export function combinedWaitSec(headways: number[]): number {
+  const fs = headways.filter((h) => h > 0).map((h) => 1 / h);
+  if (fs.length === 0) return 0;
   const F = fs.reduce((a, b) => a + b, 0);
-  const cvEffSq = fs.reduce((sum, f, i) => sum + (f / F) ** 2 * cs[i] ** 2, 0);
+  const cvEffSq = fs.reduce((sum, f) => sum + (f / F) ** 2 * HEADWAY_CV ** 2, 0);
   return (ALPHA * (1 + cvEffSq)) / F;
 }
 
@@ -40,7 +32,6 @@ export type CandidateLine = {
   route_short_name: string;
   headwaySec: number;
   rideSec: number; // ride from the boarding stop to the transfer stop
-  cv: number;
 };
 
 // Which of several parallel lines to the same transfer are worth waiting for
@@ -55,7 +46,7 @@ export function attractiveSet(lines: CandidateLine[]): { members: CandidateLine[
   for (const line of sorted) {
     if (members.length > 0 && line.rideSec >= cost) break;
     members.push(line);
-    waitSec = combinedWaitSec(members.map((m) => m.headwaySec), members.map((m) => m.cv));
+    waitSec = combinedWaitSec(members.map((m) => m.headwaySec));
     const F = members.reduce((a, m) => a + 1 / m.headwaySec, 0);
     const avgRide = members.reduce((a, m) => a + m.rideSec / m.headwaySec, 0) / F;
     cost = waitSec + avgRide;

@@ -2,7 +2,7 @@
 // shown. (Removal is rules.ts, order is rank.ts.)
 
 import { facts } from "./facts";
-import { transitLegs, type Card, type Line, type PlanContext } from "./types";
+import type { Card, Line, PlanContext } from "./types";
 
 // Numbers first, in numeric order ("2" < "24" < "125"), then names.
 export function compareLineNames(a: string, b: string): number {
@@ -14,19 +14,6 @@ export function compareLineNames(a: string, b: string): number {
   if (an) return -1;
   if (bn) return 1;
   return a.localeCompare(b);
-}
-
-// Bundle and direct cards are built from timetable rows, so their slots don't
-// know the station each stop belongs to. Take it from the card's itinerary,
-// which addStopAndRouteInfo has completed.
-export function fillSlotStations(card: Card, ctx: PlanContext): void {
-  const rides = transitLegs(ctx.itineraries[card.itinerary]);
-  card.slots.forEach((slot, i) => {
-    const ride = rides[i];
-    if (!ride) return;
-    slot.from_station ??= ride.from.parent_station ?? ride.from.stop_id;
-    slot.to_station ??= ride.to.parent_station ?? ride.to.stop_id;
-  });
 }
 
 // ── Last-ride merge ───────────────────────────────────────────────────────
@@ -41,6 +28,12 @@ const EGRESS_BAND_SEC = 12 * 60;
 export function mergeLastRides(cards: Card[], ctx: PlanContext): Card[] {
   const keyOf = (c: Card) => {
     if (c.transfers !== 1) return null;
+    // A bundle's key holds its boarding station and change stop
+    // ("BUNDLE:<station>><stop>><line>").
+    if (c.kind === "bundle") {
+      const [board, change] = c.key.slice(c.key.indexOf(":") + 1).split(">");
+      return board && change ? `${c.mode_pattern}|${board}>${change}` : null;
+    }
     const first = c.slots[0];
     const board = first?.from_station;
     const change = first?.to_stop_id ?? first?.to_station;
@@ -66,7 +59,7 @@ export function mergeLastRides(cards: Card[], ctx: PlanContext): Card[] {
     }
     const last = keep.slots[keep.slots.length - 1];
     last.lines = [...lines.values()].sort((a, b) => compareLineNames(a.route_short_name, b.route_short_name));
-    keep.key = `MERGE:${key.split("|")[1]}>${[...lines.keys()].sort().join("/")}`;
+    keep.key = `${keep.kind === "bundle" ? "BUNDLE" : "MERGE"}:${key.split("|")[1]}>${[...lines.keys()].sort().join("/")}`;
   }
   return cards.filter((c) => !absorbed.has(c));
 }
@@ -95,22 +88,6 @@ export function oneCardPerFirstLine(cards: Card[], ctx: PlanContext): void {
       const boarded = facts(c, ctx).firstLine;
       c.slots[0].lines = c.slots[0].lines.filter((l) => owner.get(l.route_short_name) === c || l.route_short_name === boarded);
     }
-  }
-}
-
-// ── Don't offer a direct line as a feeder ────────────────────────────────
-// In "24/25/125/126 > 47" where 24 also goes straight to the destination,
-// boarding 24 to change to 47 makes no sense: remove 24 from the feeders.
-// (A card whose every feeder is direct is removed by the rideDirectThenTransfer
-// rule instead.) The shown itinerary's own line stays.
-export function removeDirectLinesFromFeeders(cards: Card[], ctx: PlanContext, directLines: Set<string>): void {
-  for (const c of cards) {
-    if (c.transfers === 0 || !c.slots[0]) continue;
-    const boarded = facts(c, ctx).firstLine;
-    const feeders = c.slots[0].lines;
-    const nonDirect = feeders.filter((l) => !directLines.has(l.route_short_name));
-    if (nonDirect.length > 0 && nonDirect.length < feeders.length)
-      c.slots[0].lines = feeders.filter((l) => !directLines.has(l.route_short_name) || l.route_short_name === boarded);
   }
 }
 

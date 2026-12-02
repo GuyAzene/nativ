@@ -8,14 +8,17 @@
 // result becomes a "bundle" card with a real, timetabled itinerary.
 //
 // This step only adds cards. Whether they are shown is decided later by the
-// same rules and ranking as every other card.
+// same rules and ranking as every other card. It also returns every route id
+// the Postgres lookup named, so their headways are loaded with OTP's.
 
 import { sql } from "../../db";
+import type { Trace } from "../../trace";
 import { attractiveSet, type CandidateLine } from "../common-lines";
-import { cvOf, DEFAULT_HEADWAY_SEC } from "../cost";
+import { facts } from "../facts";
+import { DEFAULT_HEADWAY_SEC } from "../cost";
 import { walkSeconds } from "../geo";
 import { serviceSecToIso } from "../time";
-import { isoOf, isRail, isWalk, type Card, type Leg, type PlanContext } from "../types";
+import { isoOf, isRail, type Card, type Leg, type PlanContext } from "../types";
 
 // recover_corridor_bundles: boarding stops within this many metres of the
 // origin, transfers within this many metres between the two lines.
@@ -59,11 +62,8 @@ type TripRow = {
 
 const lineNames = (c: Card, slot: number) => (c.slots[slot]?.lines ?? []).map((l) => l.route_short_name).filter(Boolean);
 
-export async function addBundles(ctx: PlanContext, otpCards: Card[]): Promise<Card[]> {
-  const accessWalk = (c: Card) => {
-    const first = ctx.itineraries[c.itinerary]?.legs[0];
-    return first && isWalk(first.mode) ? first.duration_seconds : 0;
-  };
+export async function addBundles(ctx: PlanContext, otpCards: Card[], trace: Trace): Promise<{ cards: Card[]; routeIds: string[] }> {
+  const accessWalk = (c: Card) => facts(c, ctx).accessWalkSec;
 
   // The last-ride lines OTP chose. Trains are skipped: a train line spans the
   // country, the timetable query for it is the slow path, and OTP already
@@ -74,10 +74,12 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[]): Promise<Ca
     if (!last || isRail(last.mode)) continue;
     for (const l of last.lines) if (l.route_id) destRoutes.add(l.route_id);
   }
-  if (destRoutes.size === 0) return [];
+  if (destRoutes.size === 0) return { cards: [], routeIds: [] };
 
   // Lines you can ride directly from your door: a bundle into one of them is pointless.
-  const doorstepDirect = new Set(otpCards.filter((c) => c.transfers === 0 && accessWalk(c) <= DOORSTEP_WALK_SEC).flatMap((c) => lineNames(c, 0)));
+  const doorstepDirect = new Set(
+    otpCards.filter((c) => c.transfers === 0 && accessWalk(c) <= DOORSTEP_WALK_SEC).flatMap((c) => lineNames(c, 0)),
+  );
   // Lines that board near the origin: "25/125 > 24" is pointless when 24 boards right there too.
   const boardableHere = new Set(otpCards.filter((c) => accessWalk(c) <= ORIGIN_BOARD_WALK_SEC).flatMap((c) => lineNames(c, 0)));
   // Line combinations OTP already shows.
@@ -90,6 +92,7 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[]): Promise<Ca
                                   ${ctx.dayType}, ${ctx.hour}, ${[...destRoutes].join(",")},
                                   ${ORIGIN_RADIUS_M}, ${TRANSFER_RADIUS_M}, 1)
   `) as BundleRow[];
+  const routeIds = rows.flatMap((r) => [...(r.boarding_route_ids ?? []), r.dest_route_id]).filter(Boolean);
 
   // One row per (boarding station, transfer, destination line); a single
   // feeder line keeps only its fastest transfer.
@@ -109,7 +112,7 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[]): Promise<Ca
     return sa !== sb ? sa - sb : fastestRide(a) - fastestRide(b);
   });
 
-  type Spec = { row: BundleRow; members: CandidateLine[]; combinedHeadway: number };
+  type Spec = { row: BundleRow; members: CandidateLine[]; combinedHeadway: number; waitSec: number };
   const specs: Spec[] = [];
   const seen = new Set<string>();
   let singles = 0;
@@ -121,11 +124,11 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[]): Promise<Ca
       route_short_name: row.boarding_lines[i] ?? "",
       headwaySec: Number(row.boarding_headways_sec[i]) || DEFAULT_HEADWAY_SEC,
       rideSec: Number(row.boarding_ride_sec[i]) || 0,
-      cv: cvOf(ctx, row.boarding_lines[i]),
     }));
     // Two route ids can share a number (the "32 problem"); show each number once.
     const names = new Set<string>();
-    const members = attractiveSet(candidates).members.filter((m) => !names.has(m.route_short_name) && !!names.add(m.route_short_name));
+    const set = attractiveSet(candidates);
+    const members = set.members.filter((m) => !names.has(m.route_short_name) && !!names.add(m.route_short_name));
     if (members.length === 0) continue;
     if (members.length === 1 && singles >= MAX_SINGLE_FEEDERS) continue;
     const sig = `${members.map((m) => m.route_short_name).sort().join(",")}|${row.dest_short_name}`;
@@ -133,11 +136,12 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[]): Promise<Ca
     seen.add(sig);
     if (members.length === 1) singles++;
     const F = members.reduce((a, m) => a + 1 / m.headwaySec, 0);
-    specs.push({ row, members, combinedHeadway: 1 / F });
+    specs.push({ row, members, combinedHeadway: 1 / F, waitSec: set.waitSec });
   }
 
   // The real next journey for every bundle, in parallel. No connection in the
-  // window (or too slow to find) = no card; never an invented one.
+  // window (or too slow to find, or a failed query) = no card for that bundle;
+  // never an invented one.
   const after = ctx.nowSec + MIN_ACCESS_SEC;
   const trips = await Promise.all(
     specs.map((s) =>
@@ -146,7 +150,13 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[]): Promise<Ca
           SELECT * FROM build_bundle_trip(${ctx.from.lat}, ${ctx.from.lon}, ${ctx.to.lat}, ${ctx.to.lon},
             ${s.members.map((m) => m.route_id).join(",")}, ${s.row.transfer_stop}, ${s.row.dest_route_id},
             ${ctx.serviceDate}::date, ${after})
-        ` as Promise<TripRow[]>).then((r) => r[0] ?? null),
+        ` as Promise<TripRow[]>).then(
+          (rows) => rows[0] ?? null,
+          (err) => {
+            trace.skipped("bundle_trip", err);
+            return null;
+          },
+        ),
         new Promise<null>((resolve) => setTimeout(() => resolve(null), BUILD_TIMEOUT_MS)),
       ]),
     ),
@@ -192,6 +202,7 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[]): Promise<Ca
       itinerary: idx,
       variants: [idx],
       combined_headway_sec: s.combinedHeadway,
+      first_wait_sec: s.waitSec,
       transfer_stop: s.row.transfer_stop,
       gc: 0,
       slots: [
@@ -202,5 +213,5 @@ export async function addBundles(ctx: PlanContext, otpCards: Card[]): Promise<Ca
       ],
     });
   });
-  return cards;
+  return { cards, routeIds };
 }

@@ -7,6 +7,8 @@
 // off near the destination, soonest departure in the next 45 minutes.
 //
 // This step only adds cards; the rules and ranking decide if they are shown.
+// It runs after the bundles, because "competitive" is judged against OTP's
+// and the bundles' arrivals.
 
 import { sql } from "../../db";
 import { facts } from "../facts";
@@ -19,8 +21,8 @@ const DESTINATION_RADIUS_M = 400; // drop-off stops this close to the destinatio
 const WINDOW_SEC = 45 * 60; // departures from now (+ a short walk) to this much later
 const MIN_ACCESS_SEC = 240; // earliest boarding: now plus a short walk
 const MAX_DIRECT = 3;
-// Only offer a direct ride that arrives at most this much later than OTP's
-// earliest arrival; beyond that it is a slow detour, not an alternative.
+// Only offer a direct ride that arrives at most this much later than the
+// earliest arrival so far; beyond that it is a slow detour, not an alternative.
 const COMPETITIVE_SEC = 25 * 60;
 
 type Row = {
@@ -29,7 +31,7 @@ type Row = {
   alight_stop: string; aname: string; alat: number; alon: number; arr_sec: number;
 };
 
-export async function addDirectRides(ctx: PlanContext, otpCards: Card[]): Promise<Card[]> {
+export async function addDirectRides(ctx: PlanContext, otpCards: Card[], bundles: Card[]): Promise<Card[]> {
   const after = ctx.nowSec + MIN_ACCESS_SEC;
   const windowEnd = after + WINDOW_SEC;
 
@@ -90,7 +92,7 @@ export async function addDirectRides(ctx: PlanContext, otpCards: Card[]): Promis
     ORDER BY x.route_id, x.dep_sec, x.arr_sec
   `) as Row[];
 
-  const bestArrMs = Math.min(...otpCards.map((c) => facts(c, ctx).arriveMs));
+  const bestArrMs = Math.min(...[...otpCards, ...bundles].map((c) => facts(c, ctx).arriveMs));
   const picks = rows
     .filter((r) => !shown.has(r.route_short_name))
     .map((r) => ({ r, arrMs: ctx.serviceMidnightMs + Number(r.arr_sec) * 1000 }))

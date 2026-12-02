@@ -33,11 +33,17 @@ export class Trace {
     try {
       return await run();
     } catch (err) {
-      log.warn("step_failed", { req: this.id, step: name, error: errorMessage(err) });
-      this.fields[`${name}`] = "failed";
+      this.skipped(name, err);
       return fallback;
     } finally {
       this.fields[`${name}_ms`] = Math.round(performance.now() - t0);
     }
+  }
+
+  // One part of a step failed and was left out (one bundle, one map line);
+  // the step goes on with the rest.
+  skipped(name: string, err: unknown): void {
+    log.warn("step_failed", { req: this.id, step: name, error: errorMessage(err) });
+    this.fields[name] = "failed";
   }
 }

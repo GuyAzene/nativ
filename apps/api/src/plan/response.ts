@@ -13,6 +13,7 @@
 // into that list.
 
 import { sql } from "../db";
+import type { Trace } from "../trace";
 import { loadHeadways } from "./context";
 import { compareLineNames } from "./merge";
 import { isWalk, type Card, type Itinerary, type Leg, type Line, type PlanContext } from "./types";
@@ -30,7 +31,8 @@ export type PlanResponse = {
 // line. Take a real trip of the route and cut its shape between the two stops.
 // One small query per ride: there are only a few, and bun:sql does not bind
 // JS arrays as Postgres arrays reliably, so a batched form returned nothing.
-async function addTripAndShape(legs: Leg[]): Promise<void> {
+// A ride whose lookup fails just goes without.
+async function addTripAndShape(legs: Leg[], trace: Trace): Promise<void> {
   await Promise.all(
     legs.map(async (leg) => {
       const [row] = (await sql`
@@ -52,7 +54,7 @@ async function addTripAndShape(legs: Leg[]): Promise<void> {
       if (!row) return;
       leg.trip_id ??= row.trip_id;
       leg.geometry ??= row.geometry ?? undefined;
-    }),
+    }).map((p) => p.catch((err) => trace.skipped("trip_shape", err))),
   );
 }
 
@@ -66,7 +68,9 @@ async function routeInfo(routeIds: string[]): Promise<Map<string, { agency_id: s
   return new Map(rows.map((r) => [r.route_id, r]));
 }
 
-export async function buildResponse(cards: Card[], ctx: PlanContext): Promise<PlanResponse> {
+// Every lookup here only completes the answer, so each one that fails is
+// left out on its own instead of failing the request.
+export async function buildResponse(cards: Card[], ctx: PlanContext, trace: Trace): Promise<PlanResponse> {
   // Keep only the itineraries the cards show, in card order.
   const itineraries = cards.map((c) => ctx.itineraries[c.itinerary]);
 
@@ -74,9 +78,9 @@ export async function buildResponse(cards: Card[], ctx: PlanContext): Promise<Pl
   const missing = [...new Set(lines.filter((l) => l.route_id && (!l.agency_id || l.route_type == null)).map((l) => l.route_id!))];
   const legsWithoutTrip = itineraries.flatMap((it) => it.legs.filter((l) => !isWalk(l.mode) && l.route_id && (!l.trip_id || !l.geometry)));
   const [routes] = await Promise.all([
-    routeInfo(missing),
-    addTripAndShape(legsWithoutTrip),
-    loadHeadways(ctx, [], lines.map((l) => l.route_id).filter((id): id is string => !!id)),
+    trace.optional("route_info", () => routeInfo(missing), new Map()),
+    addTripAndShape(legsWithoutTrip, trace),
+    trace.optional("line_headways", () => loadHeadways(ctx, [], lines.map((l) => l.route_id).filter((id): id is string => !!id)), undefined),
   ]);
 
   const headway = (routeId: string | undefined) => {

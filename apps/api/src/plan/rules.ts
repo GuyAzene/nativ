@@ -1,54 +1,43 @@
 // Removal rules: which cards are not worth showing.
 //
-// Each rule is a small function that asks one question about one card,
-// against a fixed list of the other cards. Rules never see each other's
-// results half-way: they run in three stages, and every rule in a stage
-// judges against the same list, so the order of rules inside a stage does
-// not matter.
+// Each rule is a small function that asks one question about one card
+// against the other cards. Rules run in passes, in the order the
+// pre-rebuild handler used, so the results match it. A pass judges only the
+// cards the earlier passes kept, and every rule in a pass judges against the
+// same list (so rule order inside a pass does not matter):
 //
-//   1. broken     wrong on its face, judged alone
-//   2. junk       clearly worse than another card that is not broken
-//   3. redundant  a valid card that adds nothing next to the cards that are
-//                 not junk; the alternative floor may bring it back
+//   1. unnamedRide, longWalkDirect
+//   2. pointlessMiddleRide
+//   3. absurdAccessWalk
+//   4. leavesTooLate
+//   5. walksFarMoreForNothing, absurdWalk; slowerTwinInFamily, farBehindBest
+//   6. rideDirectThenTransfer, then direct lines leave the feeders
+//   7. the alternative floor
 //
-// Walk-only cards are never removed (they are ranked like any other card).
-// Thresholds are named constants next to the rule that uses them.
+// Most rules remove a card for good. The "redundant" ones (a valid card that
+// adds nothing) only set it aside: it still counts as an other card for the
+// later passes, and the floor may bring it back.
+//
+// Walk-only cards are never removed. Thresholds are named constants next to
+// the rule that uses them.
 
 import { facts, sameDestination } from "./facts";
 import { isWalkCard } from "./cards";
 import { isRail, transitLegs, type Card, type PlanContext } from "./types";
 
-type Stage = "broken" | "junk" | "redundant";
-// `others` is every card of the reference list except `card`.
-type Rule = { name: string; stage: Stage; drops: (card: Card, others: Card[], ctx: PlanContext) => boolean };
+// `others` is every card of the pass's list except `card`.
+type Rule = { name: string; redundant?: true; drops: (card: Card, others: Card[], ctx: PlanContext) => boolean };
 
 const MIN = 60; // seconds
 const transit = (cards: Card[]) => cards.filter((c) => !isWalkCard(c));
 
-// ── 1. Broken ─────────────────────────────────────────────────────────────
-
-// Getting off a bus to board the same line number again is a number clash
-// in the feed or a pointless change. Trains are exempt: changing trains at
-// a station is real, and every train is labelled "רכבת". Kept when nothing
-// else exists (late at night).
-function ridesSameBusTwice(card: Card, ctx: PlanContext): boolean {
-  const rides = transitLegs(ctx.itineraries[card.itinerary]);
-  return rides.some((l, i) => i > 0 && !isRail(l.mode) && !isRail(rides[i - 1].mode) && !!l.route_short_name && l.route_short_name === rides[i - 1].route_short_name);
-}
-const sameBusTwice: Rule = {
-  name: "sameBusTwice",
-  stage: "broken",
-  drops: (c, others, ctx) => ridesSameBusTwice(c, ctx) && transit(others).some((d) => !ridesSameBusTwice(d, ctx)),
-};
+// ── Pass 1 ────────────────────────────────────────────────────────────────
 
 // A ride with no line name is an OTP leg we could not match to the feed.
 const unnamedRide: Rule = {
   name: "unnamedRide",
-  stage: "broken",
   drops: (c) => c.slots.some((s) => !s.lines.some((l) => l.route_short_name)),
 };
-
-// ── 2. Junk ───────────────────────────────────────────────────────────────
 
 // A direct line with an absurd walk (one walk over 25 min, or 40 min in
 // total), when some other way exists. A 16-22 min walk to a direct line is
@@ -62,9 +51,10 @@ const isLongWalkDirect = (c: Card, ctx: PlanContext) => {
 };
 const longWalkDirect: Rule = {
   name: "longWalkDirect",
-  stage: "junk",
   drops: (c, others, ctx) => isLongWalkDirect(c, ctx) && transit(others).some((d) => !isLongWalkDirect(d, ctx)),
 };
+
+// ── Pass 2 ────────────────────────────────────────────────────────────────
 
 // Riding one or two stops between two other rides: a middle ride of 3 min
 // or less over a distance you could walk in ~8 min. First and last rides
@@ -78,9 +68,10 @@ const hasPointlessMiddleRide = (c: Card, ctx: PlanContext) => {
 };
 const pointlessMiddleRide: Rule = {
   name: "pointlessMiddleRide",
-  stage: "junk",
   drops: (c, others, ctx) => hasPointlessMiddleRide(c, ctx) && transit(others).filter((d) => !hasPointlessMiddleRide(d, ctx)).length >= 2,
 };
+
+// ── Pass 3 ────────────────────────────────────────────────────────────────
 
 // A walk to the first stop that is long (over 15 min) AND 12 min longer
 // than the shortest first walk on offer: a 28-min hike to line 910 when
@@ -90,7 +81,6 @@ const LONG_ACCESS_WALK_SEC = 15 * MIN;
 const ACCESS_WALK_EXCESS_SEC = 12 * MIN;
 const absurdAccessWalk: Rule = {
   name: "absurdAccessWalk",
-  stage: "junk",
   drops: (c, others, ctx) => {
     if (isWalkCard(c)) return false;
     const access = facts(c, ctx).accessWalkSec;
@@ -98,6 +88,8 @@ const absurdAccessWalk: Rule = {
     return access > LONG_ACCESS_WALK_SEC && access > shortest + ACCESS_WALK_EXCESS_SEC;
   },
 };
+
+// ── Pass 4 ────────────────────────────────────────────────────────────────
 
 // Leaves much later than the soonest option. How much later is allowed
 // depends on how much choice there is: with 6+ distinct routes (boarding
@@ -109,7 +101,6 @@ const WINDOW_RAIL_SEC = 120 * MIN;
 const MANY_ROUTES = 6;
 const leavesTooLate: Rule = {
   name: "leavesTooLate",
-  stage: "junk",
   drops: (c, others, ctx) => {
     if (isWalkCard(c)) return false;
     const list = [c, ...transit(others)];
@@ -121,6 +112,8 @@ const leavesTooLate: Rule = {
   },
 };
 
+// ── Pass 5 ────────────────────────────────────────────────────────────────
+
 // A direct line whose walk is the price of having no transfer, when another
 // card arrives 15+ min earlier and walks 8+ min less. "No transfer" is
 // meant to save effort; here it costs more of it.
@@ -129,7 +122,6 @@ const MUCH_EARLIER_SEC = 15 * MIN;
 const MUCH_LESS_WALK_SEC = 8 * MIN;
 const walksFarMoreForNothing: Rule = {
   name: "walksFarMoreForNothing",
-  stage: "junk",
   drops: (c, others, ctx) => {
     const fc = facts(c, ctx);
     if (isWalkCard(c) || c.transfers !== 0 || fc.longestWalkSec <= DIRECT_LONG_WALK_SEC) return false;
@@ -147,7 +139,6 @@ const ABSURD_WALK_ARRIVAL_SLACK_SEC = 5 * MIN;
 const ABSURD_WALK_SAVING_SEC = 15 * MIN;
 const absurdWalk: Rule = {
   name: "absurdWalk",
-  stage: "junk",
   drops: (c, others, ctx) => {
     const fc = facts(c, ctx);
     if (isWalkCard(c) || fc.longestWalkSec <= ABSURD_WALK_SEC) return false;
@@ -158,27 +149,7 @@ const absurdWalk: Rule = {
   },
 };
 
-// A transfer has to earn its place. Riders count a transfer as 5-10 min of
-// riding (Wardman 2004; Guo & Wilson 2011), so a card with more transfers
-// than another that arrives at most 5 min later buys nothing for the extra
-// change. Not when the simpler card walks 10+ min more: then the transfer
-// is what saves the walk.
-const TRANSFER_MUST_SAVE_SEC = 5 * MIN;
-const SIMPLER_WALK_SLACK_SEC = 10 * MIN;
-const extraTransferNotEarned: Rule = {
-  name: "extraTransferNotEarned",
-  stage: "junk",
-  drops: (c, others, ctx) => {
-    if (isWalkCard(c) || c.transfers === 0) return false;
-    const fc = facts(c, ctx);
-    return transit(others).some((d) => {
-      const fd = facts(d, ctx);
-      return d.transfers < c.transfers && fd.arriveMs <= fc.arriveMs + TRANSFER_MUST_SAVE_SEC * 1000 && fd.walkSec <= fc.walkSec + SIMPLER_WALK_SLACK_SEC;
-    });
-  },
-};
-
-// ── 3. Redundant ──────────────────────────────────────────────────────────
+// Pass 5, redundant:
 
 // Same family (same boarding station, same last stop station, same main
 // line), leaving within 20 min of another family member that arrives 12+
@@ -191,7 +162,7 @@ const familyOf = (c: Card, ctx: PlanContext) =>
   `${c.slots[0]?.from_station}|${c.slots[c.slots.length - 1]?.to_station}|${facts(c, ctx).trunk}`;
 const slowerTwinInFamily: Rule = {
   name: "slowerTwinInFamily",
-  stage: "redundant",
+  redundant: true,
   drops: (c, others, ctx) => {
     if (isWalkCard(c)) return false;
     const fc = facts(c, ctx);
@@ -217,7 +188,7 @@ const FAR_BEHIND_MANY_SEC = 35 * MIN;
 const FAR_BEHIND_FEW_SEC = 50 * MIN;
 const farBehindBest: Rule = {
   name: "farBehindBest",
-  stage: "redundant",
+  redundant: true,
   drops: (c, others, ctx) => {
     if (isWalkCard(c) || ctx.intercity) return false;
     const list = transit(others);
@@ -227,12 +198,14 @@ const farBehindBest: Rule = {
   },
 };
 
+// ── Pass 6 ────────────────────────────────────────────────────────────────
+
 // Every line you could board first goes to the destination by itself
 // (61 > 161 when 61 is direct): ride it to the end instead, unless the
 // change saves 10+ min (about what a transfer is worth, Wardman 2004).
 const DIRECT_ACCESS_MAX_SEC = 10 * MIN;
 const TRANSFER_WORTH_SEC = 10 * MIN;
-export function directLinesOf(cards: Card[], ctx: PlanContext): { lines: Set<string>; bestArriveMs: number } {
+function directLinesOf(cards: Card[], ctx: PlanContext): { lines: Set<string>; bestArriveMs: number } {
   const lines = new Set<string>();
   let bestArriveMs = Infinity;
   for (const c of transit(cards)) {
@@ -245,7 +218,7 @@ export function directLinesOf(cards: Card[], ctx: PlanContext): { lines: Set<str
 }
 const rideDirectThenTransfer: Rule = {
   name: "rideDirectThenTransfer",
-  stage: "redundant",
+  redundant: true,
   drops: (c, others, ctx) => {
     if (isWalkCard(c) || c.transfers === 0 || !c.slots[0]) return false;
     const direct = directLinesOf(others, ctx);
@@ -258,51 +231,48 @@ const rideDirectThenTransfer: Rule = {
   },
 };
 
-export const RULES: Rule[] = [
-  sameBusTwice, unnamedRide,
-  longWalkDirect, pointlessMiddleRide, absurdAccessWalk, leavesTooLate, walksFarMoreForNothing, absurdWalk, extraTransferNotEarned,
-  slowerTwinInFamily, farBehindBest, rideDirectThenTransfer,
+// In "24/25/125/126 > 47" where 24 also goes straight to the destination,
+// boarding 24 to change to 47 makes no sense: 24 leaves the feeders. (A card
+// whose every feeder is direct is set aside by rideDirectThenTransfer
+// instead.) The shown itinerary's own line stays.
+function removeDirectLinesFromFeeders(cards: Card[], ctx: PlanContext): void {
+  const direct = directLinesOf(cards, ctx).lines;
+  for (const c of cards) {
+    if (c.transfers === 0 || !c.slots[0]) continue;
+    const boarded = facts(c, ctx).firstLine;
+    const feeders = c.slots[0].lines;
+    const nonDirect = feeders.filter((l) => !direct.has(l.route_short_name));
+    if (nonDirect.length > 0 && nonDirect.length < feeders.length)
+      c.slots[0].lines = feeders.filter((l) => !direct.has(l.route_short_name) || l.route_short_name === boarded);
+  }
+}
+
+const PASSES: Rule[][] = [
+  [unnamedRide, longWalkDirect],
+  [pointlessMiddleRide],
+  [absurdAccessWalk],
+  [leavesTooLate],
+  [walksFarMoreForNothing, absurdWalk, slowerTwinInFamily, farBehindBest],
+  [rideDirectThenTransfer],
 ];
 
-// ── Alternative floor ─────────────────────────────────────────────────────
+// ── Pass 7: the alternative floor ─────────────────────────────────────────
 // The redundancy rules can leave a trip with one or two cards. Riders still
-// want a few options (Moovit shows 4-7), so below the floor the best
-// redundant cards come back, earliest arrival first, unless a shown card
-// already beats them outright (same destination, arrives no later, no more
-// transfers; on intercity trips only if it also leaves within 15 min, since
-// a later train is a real option).
+// want a few options (Moovit shows 4-7), so below the floor the redundant
+// cards come back, earliest arrival first, unless a kept card already beats
+// them outright (same destination, arrives no later, no more transfers; on
+// intercity trips only if it also leaves within 15 min, since a later train
+// is a real option).
 const FLOOR_URBAN = 4;
 const FLOOR_INTERCITY = 6;
 const SAME_WAVE_SEC = 15 * MIN;
 
-export type RuleResult = { kept: Card[]; removed: Array<{ card: Card; rule: string }>; restored: number };
-
-function applyStage(stage: Stage, list: Card[], ctx: PlanContext) {
-  const removed: Array<{ card: Card; rule: string }> = [];
-  const rules = RULES.filter((r) => r.stage === stage);
-  for (const card of list) {
-    const others = list.filter((d) => d !== card);
-    const rule = rules.find((r) => r.drops(card, others, ctx));
-    if (rule) removed.push({ card, rule: rule.name });
-  }
-  const gone = new Set(removed.map((r) => r.card));
-  return { kept: list.filter((c) => !gone.has(c)), removed };
-}
-
-export function applyRules(cards: Card[], ctx: PlanContext): RuleResult {
-  const broken = applyStage("broken", cards, ctx);
-  const junk = applyStage("junk", broken.kept, ctx);
-  // Safety net: the junk rules only remove a card in favour of another, but
-  // if together they would leave no transit card at all, keep the stage's input.
-  const notJunk = transit(junk.kept).length > 0 || transit(broken.kept).length === 0 ? junk : { kept: broken.kept, removed: [] };
-  const redundant = applyStage("redundant", notJunk.kept, ctx);
-
-  const shown = redundant.kept;
-  const survivors = transit(shown);
-  const floor = ctx.intercity ? FLOOR_INTERCITY : FLOOR_URBAN;
-  const beaten = (c: Card) =>
-    survivors.some((d) => {
-      const fc = facts(c, ctx);
+function bringBackAlternatives(kept: Card[], setAside: Card[], ctx: PlanContext): Set<Card> {
+  const survivors = transit(kept);
+  const room = (ctx.intercity ? FLOOR_INTERCITY : FLOOR_URBAN) - survivors.length;
+  const beaten = (c: Card) => {
+    const fc = facts(c, ctx);
+    return survivors.some((d) => {
       const fd = facts(d, ctx);
       return (
         sameDestination(c, d, ctx) &&
@@ -311,15 +281,39 @@ export function applyRules(cards: Card[], ctx: PlanContext): RuleResult {
         (!ctx.intercity || Math.abs(fd.departMs - fc.departMs) <= SAME_WAVE_SEC * 1000)
       );
     });
+  };
   const back = new Set<Card>();
-  const candidates = redundant.removed.map((r) => r.card).sort((a, b) => facts(a, ctx).arriveMs - facts(b, ctx).arriveMs);
-  for (const c of candidates) {
-    if (survivors.length + back.size >= floor) break;
+  for (const c of transit(setAside).sort((a, b) => facts(a, ctx).arriveMs - facts(b, ctx).arriveMs)) {
+    if (back.size >= room) break;
     if (!beaten(c)) back.add(c);
   }
-  return {
-    kept: notJunk.kept.filter((c) => shown.includes(c) || back.has(c)),
-    removed: [...broken.removed, ...notJunk.removed, ...redundant.removed.filter((r) => !back.has(r.card))],
-    restored: back.size,
-  };
+  return back;
+}
+
+export type RuleResult = { kept: Card[]; removed: Array<{ card: Card; rule: string }>; restored: number };
+
+export function applyRules(cards: Card[], ctx: PlanContext): RuleResult {
+  let list = cards;
+  const removed: Array<{ card: Card; rule: string }> = [];
+  const setAside = new Map<Card, string>(); // redundant cards, by rule
+  for (const rules of PASSES) {
+    const gone = new Set<Card>();
+    for (const card of list) {
+      const others = list.filter((d) => d !== card);
+      const rule = rules.find((r) => r.drops(card, others, ctx));
+      if (!rule) continue;
+      if (rule.redundant) {
+        if (!setAside.has(card)) setAside.set(card, rule.name);
+      } else {
+        gone.add(card);
+        removed.push({ card, rule: rule.name });
+      }
+    }
+    list = list.filter((c) => !gone.has(c));
+  }
+  removeDirectLinesFromFeeders(list, ctx);
+
+  const back = bringBackAlternatives(list.filter((c) => !setAside.has(c)), [...setAside.keys()], ctx);
+  for (const [card, rule] of setAside) if (!back.has(card)) removed.push({ card, rule });
+  return { kept: list.filter((c) => !setAside.has(c) || back.has(c)), removed, restored: back.size };
 }

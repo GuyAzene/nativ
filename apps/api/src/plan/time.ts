@@ -27,10 +27,10 @@ export function israelHour(d: Date): number {
   return Number(parts(d, { hour: "2-digit" }).hour) % 24;
 }
 
-// Headway bucket used by route_headway / line_reliability.
+// Sun-Thu, Friday or Saturday in Israel.
 export function dayTypeOf(d: Date): DayType {
   const wd = parts(d, { weekday: "short" }).weekday;
-  return wd === "Fri" ? "fri" : wd === "Sat" ? "sat" : "weekday";
+  return wd === "Fri" ? "friday" : wd === "Sat" ? "saturday" : "weekday";
 }
 
 // Seconds after service midnight -> ISO time.

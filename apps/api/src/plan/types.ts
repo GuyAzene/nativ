@@ -50,6 +50,9 @@ export type Line = {
 };
 
 // One ride of a card. Lines are interchangeable: take whichever comes first.
+// Only OTP cards know the stations (from_station/to_station). Bundle and
+// direct cards leave them empty, so they get no parallel lines and form no
+// family in the rules, as before the rebuild.
 export type Slot = {
   mode: string;
   from_stop_id?: string;
@@ -77,11 +80,15 @@ export type Card = {
   slots: Slot[];
   gc: number; // generalized cost in seconds, lower is better (cost.ts)
   combined_headway_sec?: number; // bundles: how often SOME line of the first ride comes
+  first_wait_sec?: number; // bundles: expected wait for the first ride, from the timetable query's headways
   transfer_stop?: string; // bundles: where you change
 };
 
 export type Coord = { lat: number; lon: number };
-export type DayType = "weekday" | "fri" | "sat";
+// route_headway's own rows are named "weekday", "fri" and "sat", so on Fridays
+// and Saturdays no headway is found and lines get the default one, as before
+// the rebuild (docs/BACKLOG.md).
+export type DayType = "weekday" | "friday" | "saturday";
 
 // Everything about one /plan request that the steps share.
 export type PlanContext = {
@@ -91,12 +98,11 @@ export type PlanContext = {
   serviceDate: string; // YYYY-MM-DD in Israel, the timetable day to search
   serviceMidnightMs: number; // epoch ms of that day's 00:00 in Israel
   nowSec: number; // the query time as seconds after serviceMidnight (GTFS style)
-  dayType: DayType; // headway bucket (route_headway.dow_bucket)
+  dayType: DayType; // for route_headway and the bundle lookup
   hour: number; // 0-23 in Israel
   intercity: boolean; // origin and destination 40 km or more apart
   itineraries: Itinerary[]; // OTP's, then synthesized ones; cards point into this
   headways: Map<string, number>; // route_id -> median headway (s) at this hour
-  cvs: Map<string, number>; // route_short_name -> headway variability
 };
 
 export const isWalk = (mode: string) => mode.toUpperCase() === "WALK";

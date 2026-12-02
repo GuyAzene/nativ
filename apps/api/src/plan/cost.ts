@@ -16,7 +16,7 @@
 // (Guo & Wilson 2011, MBTA ~9.5 min), and each further one hurts more
 // (Garcia-Martinez et al. 2018: the 2nd transfer +22%).
 
-import { combinedWaitSec, DEFAULT_CV } from "./common-lines";
+import { combinedWaitSec } from "./common-lines";
 import { facts } from "./facts";
 import { isWalk, type Card, type PlanContext } from "./types";
 
@@ -47,20 +47,12 @@ function headwayOf(ctx: PlanContext, routeId: string | undefined): number {
   return (routeId && ctx.headways.get(routeId)) || DEFAULT_HEADWAY_SEC;
 }
 
-export function cvOf(ctx: PlanContext, shortName: string | undefined): number {
-  return (shortName && ctx.cvs.get(shortName)) || DEFAULT_CV;
-}
-
+// Walk-only cards go through the same formula: no ride, so no wait, and the
+// whole walk counts as the walk to the first stop.
 export function generalizedCost(card: Card, ctx: PlanContext): number {
-  if (card.mode_pattern === "WALK") {
-    return WALK_WEIGHT * facts(card, ctx).walkSec;
-  }
   const f = facts(card, ctx);
   const firstLines = card.slots[0]?.lines ?? [];
-  const expectedWait = combinedWaitSec(
-    firstLines.map((l) => headwayOf(ctx, l.route_id)),
-    firstLines.map((l) => cvOf(ctx, l.route_short_name)),
-  );
+  const expectedWait = card.first_wait_sec ?? combinedWaitSec(firstLines.map((l) => headwayOf(ctx, l.route_id)));
   // If you can't leave for an hour but the line "comes every 10 minutes", the
   // real wait counts, not the headway.
   const realWait = Math.max(0, (f.soonestDepartMs - ctx.queryMs) / 1000);
