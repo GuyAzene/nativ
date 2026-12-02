@@ -39,7 +39,8 @@ build-graph:
 	./infra/otp2/build-graph.sh
 
 api-deploy:
-	./infra/dokploy/nativ-ops.sh api-deploy
+	$(SECRETS) docker compose up -d --build api
+	bash infra/api/warmup.sh
 
 psql:
 	docker exec -it nativ-pg psql -U nativ -d nativ

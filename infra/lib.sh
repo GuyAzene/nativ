@@ -14,7 +14,14 @@
 #     and shows the last lines of the step's output
 #   - an unexpected error outside a step is reported with its line number
 #   - warnings are collected and repeated in the final summary, so a
-#     degraded run never looks like a clean one
+#     degraded run never looks like a clean one. A run made of several
+#     scripts (the nightly) sets NATIV_RUN_WARNINGS to a file; every script
+#     then also appends its warnings there, for the run's own summary.
+#
+# One rule for callers: never write a step as part of `if`, `||` or `&&`
+# (`step ... || true`, `[ -f x ] && step ...`). Bash then turns errexit off
+# inside the step, so a step that fails half-way reports OK. Put the step
+# inside an `if` block instead.
 
 set -Eeuo pipefail
 
@@ -46,6 +53,7 @@ log() {
 
 warn() {
   WARNINGS+=("$*")
+  if [ -n "${NATIV_RUN_WARNINGS:-}" ]; then echo "[$LOG_TAG] $*" >>"$NATIV_RUN_WARNINGS"; fi
   log "WARN  $*"
 }
 
@@ -126,6 +134,7 @@ _run_step() {
   rm -f "$out"
   if [ "$kind" = "optional" ]; then
     WARNINGS+=("$name failed ($why)")
+    if [ -n "${NATIV_RUN_WARNINGS:-}" ]; then echo "[$LOG_TAG] $name failed ($why)" >>"$NATIV_RUN_WARNINGS"; fi
     return 0
   fi
   exit "$code"

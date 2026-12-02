@@ -13,7 +13,6 @@
 #   warmup       fire a few real trips so the first rider query is fast
 #   health       /health and one real /plan through the API
 #   memory       print each container's memory use (to spot slow growth)
-#   api-deploy   rebuild and restart the API container (local stack)
 set -Eeuo pipefail
 REPO="${NATIV_REPO_PATH:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 cd "$REPO"
@@ -47,12 +46,8 @@ case "$op" in
   load-feed) exec infra/postgres/load-feed.sh ;;
   build-graph) exec infra/otp2/build-graph.sh ;;
   backup | health | warmup | memory) ;;
-  api-deploy)
-    ./infra/secrets-run.sh docker compose up -d --build api
-    exec bash infra/api/warmup.sh
-    ;;
   *)
-    echo "nativ-ops: refused '$op' (allowed: backup load-feed build-graph warmup health memory api-deploy)" >&2
+    echo "nativ-ops: refused '$op' (allowed: backup load-feed build-graph warmup health memory)" >&2
     exit 2
     ;;
 esac
