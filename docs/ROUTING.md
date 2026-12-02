@@ -17,13 +17,17 @@ these buses" options).
 
 The answer is completed from Postgres: our stop names, the station each
 pole belongs to, operator and vehicle type, and a "רכבת" label for trains
-(Israel Railways routes have no number). Tel Aviv weekend stops are mapped
-to national stops through `stop_aliases`.
+(Israel Railways routes have no number).
 
 One known street-map gap is repaired: next to a few train stations a
 missing footpath makes OTP add a 1-stop bus (Haifa Center: 454 m in a
 straight line is a 67 min walk in the graph). A short bus right after or
 before a train, within 750 m of the trip's end, becomes a walk.
+
+An itinerary that changes to the same line number again is dropped (a
+number clash in the feed, or a pointless change), unless that leaves
+nothing. Every train is labelled "רכבת", so a change of trains is dropped
+too.
 
 ## 2. Group into cards (`cards.ts`)
 
@@ -31,6 +35,13 @@ Itineraries that ride the same way fold into one card. Rides are matched by
 boarding **station** and alighting **stop**: lines from the same corner add
 up on one card, lines that drop you at different stops stay separate. The
 card shows the soonest departure.
+
+Transfers must be earned: every card with the fewest transfers stays, and a
+card with more stays only if it arrives 5+ min earlier than the simpler
+cards or costs no more by a quick measure (riding + 1.75 x walking + waiting
++ 300 s per transfer). With fewer than 3 cards, the next level of transfers
+comes in too. This lets in a fast train with two changes and keeps out slow
+chains of buses.
 
 ## 3. Add what OTP pruned (`candidates/`)
 
@@ -47,7 +58,10 @@ things riders want:
   within 350 m of the origin, getting off within 400 m of the destination,
   leaving in the next 45 min, at most 25 min after the best arrival.
 
-These steps only add cards. Both read OTP's cards only, never each other's.
+These steps only add cards. Bundles run first; direct rides then judge
+"competitive" against OTP's and the bundles' arrivals. Bundle and direct
+cards carry no stations, so they get no parallel lines (step 8) and form
+no family in the rules.
 
 ## 4. Cost (`cost.ts`, `common-lines.ts`)
 
@@ -60,8 +74,9 @@ The expected wait for "whichever of several lines comes first" is the
 common-lines formula (Spiess and Florian 1989): with headways h_i and their
 variability, E[W] = 0.5 (1 + CV^2) / sum(1/h_i). Four lines every 10 min
 mean a short wait; one line every 10 min does not. Headways come from the
-timetable (`route_headway`), variability from observed vehicles
-(`line_reliability`, default 0.4).
+timetable (`route_headway`) for the lines OTP and the bundle lookup named;
+a line without one counts as every 15 min. The variability CV is 0.4 for
+every line.
 
 ## 5. Merge (`merge.ts`)
 
@@ -73,28 +88,28 @@ timetable (`route_headway`), variability from observed vehicles
 
 ## 6. Remove (`rules.ts`)
 
-Each rule asks one question about one card against a fixed list, in three
-stages, so no rule depends on another's result:
+Each rule asks one question about one card against the other cards. The
+rules run in passes, in this order; a pass judges only the cards the earlier
+passes kept. "Redundant" cards are only set aside: they still count as
+other cards, and the floor below may bring them back.
 
-| Stage | Rule | Removes a card that |
+| Pass | Rule | Removes a card that |
 |---|---|---|
-| broken | sameBusTwice | changes from a bus to the same bus number |
-| broken | unnamedRide | has a ride OTP couldn't match to the feed |
-| junk | longWalkDirect | is a direct line with a 25+ min walk, when anything else exists |
-| junk | pointlessMiddleRide | rides 3 min or less (under 600 m) between two other rides |
-| junk | absurdAccessWalk | walks 15+ min to the first stop, 12+ min more than the best |
-| junk | leavesTooLate | leaves 60-120 min after the soonest option (more slack when choice is thin) |
-| junk | walksFarMoreForNothing | is a direct line with a 15+ min walk, when another arrives 15 min earlier walking 8 min less |
-| junk | absurdWalk | has a 22+ min walk, when another arrives within 5 min with a 15 min shorter walk |
-| junk | extraTransferNotEarned | has more transfers than another card that arrives at most 5 min later |
-| redundant | slowerTwinInFamily | arrives 12+ min after a sibling (same stations and main line) leaving within 20 min |
-| redundant | farBehindBest | arrives 35-50 min after another with no more transfers (not on intercity trips) |
-| redundant | rideDirectThenTransfer | boards only lines that go to the destination anyway, to save under 10 min |
+| 1 | unnamedRide | has a ride OTP couldn't match to the feed |
+| 1 | longWalkDirect | is a direct line with a 25+ min walk (40+ in total), when anything else exists |
+| 2 | pointlessMiddleRide | rides 3 min or less (under 600 m) between two other rides |
+| 3 | absurdAccessWalk | walks 15+ min to the first stop, 12+ min more than the best |
+| 4 | leavesTooLate | leaves 60-120 min after the soonest option (more slack when choice is thin) |
+| 5 | walksFarMoreForNothing | is a direct line with a 15+ min walk, when another arrives 15 min earlier walking 8 min less |
+| 5 | absurdWalk | has a 22+ min walk, when another arrives within 5 min with a 15 min shorter walk |
+| 5 | slowerTwinInFamily (redundant) | arrives 12+ min after a sibling (same stations and main line) leaving within 20 min |
+| 5 | farBehindBest (redundant) | arrives 35-50 min after another with no more transfers (not on intercity trips) |
+| 6 | rideDirectThenTransfer (redundant) | boards only lines that go to the destination anyway, to save under 10 min |
 
-If fewer than 4 cards survive (6 on intercity trips, 40+ km), the best
-redundant ones come back unless a shown card beats them outright. Then a
-line that goes to the destination by itself is removed from transfer
-cards' first ride, and the train routes collapse to one "רכבת" badge.
+Then a line that goes to the destination by itself is removed from transfer
+cards' first ride. If fewer than 4 cards are left (6 on intercity trips,
+40+ km), the best redundant ones come back unless a shown card beats them
+outright. Finally the train routes collapse to one "רכבת" badge.
 
 ## 7. Rank (`rank.ts`)
 
@@ -118,7 +133,7 @@ line cut from the route's shape.
 ## Measuring a change
 
 `quality/` checks 27 real trips against Moovit and Google (see its
-README). December 2026: the old pipeline showed 46 nonsense cards of 108
-and 39 of 52 routes both apps agree on; this pipeline shows 21 of 85 and
-40 of 52. Raw OTP alone: 78 of 160 and 41 of 52. Every request logs one
-line with each step's time and which rules removed how many cards.
+README). December 2026: 46 nonsense cards of 108 and 39 of 52 routes both
+apps agree on, card for card the same as before the rebuild (raw OTP alone:
+78 of 160 and 41 of 52). Every request logs one line with each step's time
+and which rules removed how many cards.

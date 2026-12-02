@@ -30,7 +30,7 @@ rebuilds OTP's routing graph from the same feed.
 | `infra/cloudflared/` | The tunnel that makes the API public |
 | `infra/lib.sh` | Logging and step handling shared by every ops script |
 | `quality/` | Routing quality check against reference trips |
-| `docs/` | Architecture, routing, operations, secrets |
+| `docs/` | Architecture, routing, operations, secrets, backlog |
 
 ## Run it locally
 
@@ -52,4 +52,5 @@ curl -s localhost:3000/health
 - [docs/ROUTING.md](docs/ROUTING.md): how `/plan` picks the trips it shows
 - [docs/OPERATIONS.md](docs/OPERATIONS.md): running, deploying, the nightly job, memory
 - [docs/SECRETS.md](docs/SECRETS.md): where passwords and keys live
+- [docs/BACKLOG.md](docs/BACKLOG.md): known problems and deferred work
 - [REBUILD.md](REBUILD.md): what the December 2026 rebuild changed

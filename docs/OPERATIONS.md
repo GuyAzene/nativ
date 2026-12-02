@@ -40,12 +40,12 @@ Measured December 2026, Israel feed (17M stop_times) and OSM:
 | Postgres | 6 GB (`shared_buffers` 2.5 GB) | the full feed load ran fine under a 3 GB limit |
 | OTP serving | 4 GB container, 3 GB heap | a 3 GB heap serves the Israel graph |
 | API | 1.5 GB | 0.1 to 0.4 GB in production |
-| OTP graph build | 8 GB heap, container limit 10 GB | 9.0 GB peak for about 100 s |
+| OTP graph build | 10 GB heap, container limit 12 GB | 11.2 GB peak for about 150 s |
 
 On the 12 GB production host the build and the OTP server don't fit
 together, so `build-graph.sh` checks free memory first and, if needed, stops
 OTP for the build and always starts it again (routing is down for a few
-minutes at 23:30). A 5 GB heap is not enough to build the graph.
+minutes at 23:30). An 8 GB heap runs out of memory building the graph.
 
 ## Production (Dokploy)
 
@@ -86,8 +86,9 @@ containers through the Docker socket and never mount host paths, so they
 work the same from inside this container.
 
 `infra/dokploy/nativ-ops.sh <op>` is the list of operations allowed on the
-server (`backup`, `load-feed`, `build-graph`, `warmup`, `health`, `memory`,
-`api-deploy`); anything else is refused. Run one by hand the same way, e.g.
+server (`backup`, `load-feed`, `build-graph`, `warmup`, `health`,
+`memory`); anything else is refused. The API is deployed by Dokploy only.
+Run one by hand the same way, e.g.
 `... nativ-ops:latest bash infra/dokploy/nativ-ops.sh health`.
 
 ### Gotchas (each one cost an outage once)

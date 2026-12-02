@@ -7,7 +7,7 @@ OPERATIONS.md; for how `/plan` chooses trips, ROUTING.md.
 
 | Piece | Runs as | Holds |
 |---|---|---|
-| Postgres + PostGIS | container `nativ-pg` | The MoT feed (national + Tel Aviv weekend), shapes, headways, bundles, line reliability, the archive of live vehicle positions |
+| Postgres + PostGIS | container `nativ-pg` | The MoT feed (national + Tel Aviv weekend), shapes, headways, bundles, the archive of live vehicle positions |
 | OTP (OpenTripPlanner 2) | container `nativ-otp2` | A routing graph built from the same feed plus OpenStreetMap |
 | API (Bun + Hono + Zod) | container `nativ-api` | Nothing; stateless |
 | iOS app (SwiftUI, MapKit) | phones | Nothing on the server; place search runs on the device |
@@ -25,8 +25,10 @@ one compose project (`make up`); in production they are two Dokploy apps
 2. `load-feed.sh`: download the national feed and the Tel Aviv weekend
    (Busofash) feed, load them, merge Tel Aviv into the national tables,
    rebuild the derived tables, validate. A broken feed stops the run here.
-3. `build-graph.sh`: build OTP's graph from the same two zips, swap it in,
-   wait until OTP answers
+3. `build-graph.sh`: build OTP's graph from the same national zip, swap it
+   in, wait until OTP answers. The Tel Aviv weekend lines are in Postgres
+   only: departure boards and line pages show them, and `/plan` can find a
+   one-seat ride on one, but OTP never routes on them (docs/BACKLOG.md).
 4. warm the caches, check `/plan` end to end
 
 The feed and the graph always come from the same download. A graph built
