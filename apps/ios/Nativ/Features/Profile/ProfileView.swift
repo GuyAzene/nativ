@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// User tab. No auth in v1 (Convex/Better Auth deferred), so this is a ready
+/// User tab. No auth in v1, so this is a ready
 /// shell: a guest identity card + preference/about stubs. When auth lands, the
 /// header card becomes the sign-in / account entry point.
 struct ProfileView: View {

@@ -16,3 +16,6 @@ infra/postgres/pgdata/
 infra/postgres/data*/
 infra/otp2/data/
 *.jar
+
+# Foglamp scan metadata includes a secret edit token.
+.foglamp/

@@ -71,9 +71,7 @@ empty results about a week later.
 - **No monorepo tool.** The API has its own Bun lockfile and the iOS code is
   a SwiftPM package; there is nothing for a workspace tool to link.
 - **Secrets in Infisical, config in `.env`** (SECRETS.md).
-- **User accounts** (Better Auth + Convex) are planned but not built; the app
-  has no login in v1. An unused Convex scaffold was removed in the December
-  2026 rebuild and can be recovered from git.
+- **User accounts** are not built; the app has no login in v1.
 
 ## Known gaps
 
