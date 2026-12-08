@@ -1,21 +1,18 @@
-node_modules/
 .DS_Store
+node_modules/
 *.log
-# Secret-bearing / machine-specific files: never commit.
+
+# Secrets: never commit.
+.env
 *.env.bak
 .infisical-auth.env
 .infisical.json
-infra/investigations/
 
-# Claude Code plugin skills (global, not project state)
-.claude/skills/
-# Feed downloads, graph builds and script logs (infra scripts write here).
+# Downloads: MoT's feed zips and unpacked files.
 /data/
-# Where older checkouts kept local data; never commit it.
-infra/postgres/pgdata/
-infra/postgres/data*/
-infra/otp2/data/
-*.jar
+
+# Claude Code plugin skills (global, not project state).
+.claude/skills/
 
 # Foglamp scan metadata includes a secret edit token.
 .foglamp/

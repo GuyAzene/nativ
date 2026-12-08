@@ -67,7 +67,7 @@ export function loadReferences(date: string): Map<string, { moovit: Option[]; go
   return refs;
 }
 
-// A Nativ run saved by nativ.ts or otp-raw.ts: captures/<date>.<label>.jsonl
+// A Nativ run saved by nativ.ts: captures/<date>.<label>.jsonl
 export function captureFile(date: string, label: string): string {
   return join(root, "captures", `${date}.${label}.jsonl`);
 }
