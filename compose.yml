@@ -1,0 +1,68 @@
+# Everything Nativ runs, in Docker (OrbStack on Guy's Mac):
+#
+#   db      the database (db/README.md)
+#   motis   the journey search (motis/README.md)
+#
+# The API will join them here. Both listen on this Mac only (127.0.0.1) and
+# start again on their own when OrbStack or the Mac restarts.
+#
+#   docker compose up -d --wait db   start the database
+#   scripts/refresh.sh               load MoT's feed, build MOTIS's data, start MOTIS
+#   docker compose ps                what's running
+#   docker compose logs motis        what it said
+#   docker compose down              stop everything (the data stays)
+
+# Not "nativ": the old stack still on this Mac (nativ-pg, nativ-otp2,
+# nativ-api) uses that name.
+name: nativ-rebuild
+
+services:
+  db:
+    image: postgres:18
+    container_name: nativ-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nativ
+      POSTGRES_USER: nativ
+      # Not a secret: the port below only listens on this Mac.
+      POSTGRES_PASSWORD: nativ
+    ports:
+      - "127.0.0.1:5433:5432"   # 5432 is the old stack's
+    volumes:
+      # Postgres 18 images keep their data under /var/lib/postgresql.
+      - db:/var/lib/postgresql
+    healthcheck:
+      # So `up --wait` returns only once the database takes connections.
+      # Over TCP: while Postgres sets itself up, it listens on a socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "nativ", "-d", "nativ"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  motis:
+    # One pinned release: the tag says which, the digest makes sure it's
+    # exactly that image. To upgrade, see motis/README.md.
+    image: &motis ghcr.io/motis-project/motis:2.11.4@sha256:594eff881d4319549387563a28dffb2ac48650df5422325a44a6c2f69f79e9b9
+    container_name: nativ-motis
+    restart: unless-stopped
+    # The data motis/build.sh swapped in last. It reads it once, at start.
+    command: ["/motis", "server", "-d", "/data/current"]
+    ports:
+      - "127.0.0.1:8090:8080"
+    volumes:
+      - ./data/motis:/data:ro
+
+  # The import that builds MOTIS's data from MoT's feed. motis/build.sh runs
+  # it (`docker compose run motis-build`); `docker compose up` leaves it out.
+  motis-build:
+    image: *motis
+    profiles: [build]
+    command: ["/motis", "import", "-c", "/config.yml", "-d", "/data/new"]
+    volumes:
+      - ./motis/config.yml:/config.yml:ro
+      - ./data/mot/current:/feed:ro   # MoT's feed, from db/load-raw.sh
+      - ./data/motis:/data
+
+volumes:
+  db:
+    name: nativ-db   # a fixed name, so the data stays if the project is renamed

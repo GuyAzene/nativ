@@ -1,59 +1,48 @@
 # Nativ
 
-A public transport app for Israel: plan a trip, see live departures, follow a
-line on the map. Built on the national GTFS feed from the Ministry of
-Transport (MoT), with live data from MoT's SIRI service.
+A public transport app for Israel: a cleaner, faster Moovit.
 
-## How it fits together
+It is being rebuilt from scratch (December 2026), one piece at a time, so
+that every piece is understood and has a reason to exist. The old design
+(OTP as the router, a curation layer on top, Dokploy hosting) is on the
+`main` branch, kept only as a source of ideas.
 
-```
-iOS app (SwiftUI)  ──HTTPS──>  API (Bun, Hono)  ──>  OTP (OpenTripPlanner 2, the router)
-                                   │
-                                   ├──>  Postgres + PostGIS (the feed, headways, shapes)
-                                   └──>  MoT SIRI (live departures and vehicle positions)
-```
+## What's here
 
-Every night a script downloads the newest feed, loads it into Postgres and
-rebuilds OTP's routing graph from the same feed.
+| Folder | What | Status |
+|---|---|---|
+| `compose.yml` | What runs, in Docker: the database and MOTIS (the API later). | Working |
+| `db/` | The database: MoT's timetable in Postgres, loaded as is, then cleaned by named rules. Start with `db/README.md` and `db/FEED.md`. | Working |
+| `motis/` | The journey search: MOTIS, one pinned release in Docker, built from MoT's feed. Start with `motis/README.md`. | Working, timetable only |
+| `scripts/refresh.sh` | The refresh: MoT's new feed, into the database, then into MOTIS. A bad feed leaves yesterday's data. | Working, run by hand |
+| `scripts/launchd.sh` | Runs the refresh every night at 04:00 on this Mac. | Written, not installed |
+| `quality/` | The route test: 27 real trips compared with what Moovit and Google show. | Working |
+| `apps/ios/` | The iPhone app (SwiftUI). | Unchanged |
+| `data/` | Downloads and built data. Never committed. | |
 
-## Where things are
+## What comes next
 
-| Path | What |
-|---|---|
-| `apps/api/` | The API: `POST /plan`, `GET /stops/...`, `GET /lines/...`, `GET /health` |
-| `apps/ios/` | The iOS app (`NativCore/` is the UI-free Swift package) |
-| `infra/postgres/` | Database image and `load-feed.sh` (download, load, validate the feed) |
-| `infra/postgres/sql/` | The SQL that `load-feed.sh` runs, one file per job |
-| `infra/otp2/` | OTP container and `build-graph.sh` |
-| `infra/api/` | API container definition and the post-deploy warmup |
-| `infra/dokploy/` | Production: the two Dokploy apps, the nightly job, allowed ops |
-| `infra/cloudflared/` | The tunnel that makes the API public |
-| `infra/lib.sh` | Logging and step handling for the ops scripts |
-| `quality/` | Routing quality check against reference trips |
-| `docs/` | Architecture, routing, operations, secrets, backlog |
+The first milestone is routes that match Moovit and Google, measured with
+`quality/`. MOTIS finds the journeys; next it gets a street map for walking,
+and then Nativ decides which journeys become cards.
 
-## Run it locally
+Static timetable only for now. Live data, the Tel Aviv weekend buses and
+fares come later.
 
-Needs python3 and Docker with enough memory for the OTP graph build: it
-peaks at 11.2 GB and its container is limited to 12 GiB (docs/OPERATIONS.md).
-With a smaller Docker VM, build the graph with the host's Java instead
-(`OTP_BUILD_NATIVE=1 make build-graph`).
+## Run it
+
+Needs Docker (OrbStack on Guy's Mac).
 
 ```sh
-cp infra/postgres/.env.example infra/postgres/.env   # set POSTGRES_PASSWORD
-cp infra/api/.env.example infra/api/.env             # same password
-make up          # Postgres, OTP, API
-make refresh     # download the feeds, load them, build the routing graph (~5 min)
-curl -s localhost:3000/health
+docker compose up -d --wait db   # start the database
+db/load-raw.sh                   # download MoT's current feed and load it
+db/build-clean.sh                # build the clean layer and check it (~1 min)
+db/test-clean.sh                 # prove every cleaning rule works (~10 s)
+motis/build.sh                   # build MOTIS's data and start it, on 127.0.0.1:8090 (~10 s)
+
+scripts/refresh.sh               # all of it again, with tomorrow's feed (~1.5 min)
+docker compose ps                # what's running
 ```
 
-`make` lists the other targets. Details: [docs/OPERATIONS.md](docs/OPERATIONS.md).
-
-## Docs
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the pieces, and why they are the way they are
-- [docs/ROUTING.md](docs/ROUTING.md): how `/plan` picks the trips it shows
-- [docs/OPERATIONS.md](docs/OPERATIONS.md): running, deploying, the nightly job, memory
-- [docs/SECRETS.md](docs/SECRETS.md): where passwords and keys live
-- [docs/BACKLOG.md](docs/BACKLOG.md): known problems and deferred work
-- [REBUILD.md](REBUILD.md): what the December 2026 rebuild changed
+The database and MOTIS restart on their own with OrbStack, so after the
+first run there's nothing to start by hand.
