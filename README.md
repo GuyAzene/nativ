@@ -15,7 +15,6 @@ that every piece is understood and has a reason to exist. The old design
 | `db/` | The database: MoT's timetable in Postgres, loaded as is, then cleaned by named rules. Start with `db/README.md` and `db/FEED.md`. | Working |
 | `motis/` | The journey search: MOTIS, one pinned release in Docker, built from MoT's feed. Start with `motis/README.md`. | Working, timetable only |
 | `scripts/refresh.sh` | The refresh: MoT's new feed, into the database, then into MOTIS. A bad feed leaves yesterday's data. | Working, run by hand |
-| `scripts/launchd.sh` | Runs the refresh every night at 04:00 on this Mac. | Written, not installed |
 | `quality/` | The route test: 27 real trips compared with what Moovit and Google show. | Working |
 | `apps/ios/` | The iPhone app (SwiftUI). | Unchanged |
 | `data/` | Downloads and built data. Never committed. | |

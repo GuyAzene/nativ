@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The nightly job: take MoT's new feed and rebuild everything made from it.
+# The refresh: take MoT's new feed and rebuild everything made from it.
 # Each step runs only if the one before it worked, so a bad feed leaves
 # yesterday's data in place.
 #
@@ -10,8 +10,8 @@
 #                         than 1% of runs would be dropped
 #   3. motis/build.sh     rebuild MOTIS's data, check it, restart MOTIS
 #
-# Run by hand for now; scripts/launchd.sh can run it every night. Needs
-# Docker running (the database, see compose.yml).
+# Run by hand for now. MoT publishes a new feed every night, around 19:40.
+# Needs Docker running (the database, see compose.yml).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
