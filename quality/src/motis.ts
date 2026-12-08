@@ -2,14 +2,15 @@
 // shape as the Moovit/Google captures, so MOTIS's journeys are scored the same
 // way. By default it asks Nativ's own MOTIS (motis/, http://127.0.0.1:8090).
 //
-//   bun quality/src/motis.ts mychange numLegAlternatives=5 useRoutedTransfers=true
+//   bun quality/src/motis.ts mychange
+//   bun quality/src/motis.ts mychange maxPostTransitTime=900   one option changed
 //   bun quality/src/motis.ts mychange --dry      prints the requests, sends nothing
 //   bun quality/src/motis.ts mychange --saved    re-reads the saved answers, sends nothing
 //   MOTIS_API=https://api.transitous.org MOTIS_UA="..." bun quality/src/motis.ts transitous
 //
-// The first argument is the run's label; any `name=value` after it is passed
-// to MOTIS's /plan as is (see MOTIS's openapi.yaml for the options).
-// useRoutedTransfers=true makes changes between stops follow the streets.
+// The first argument is the run's label. Every search sends Nativ's search
+// options (SEARCH below); any `name=value` after the label overrides one or
+// adds another (see MOTIS's openapi.yaml for the options).
 // Writes quality/captures/<date>.<label>.jsonl, and keeps every raw answer in
 // data/quality/<date>.<label>/ so it can be read again without asking again.
 //
@@ -33,6 +34,20 @@ const dry = args.includes("--dry");
 const saved = args.includes("--saved");
 const LABEL = args.find((a) => !a.includes("=") && !a.startsWith("--")) ?? "motis";
 const extra = args.filter((a) => a.includes("=")).map((a) => a.split(/=(.*)/s).slice(0, 2) as [string, string]);
+
+// Nativ's search options. They live here until Nativ has an API to send them.
+const SEARCH: Record<string, string> = {
+  // Changes between stops follow the streets (motis/config.yml builds them).
+  // Without it they are straight lines of at most 100 m.
+  useRoutedTransfers: "true",
+  // The walk to the first stop and from the last one: up to 20 min (MOTIS's
+  // default is 15). Riders do walk that far: Moovit and Google both show the
+  // 18-min walk from the Sira interchange stop to Herzliya Pituah.
+  maxPreTransitTime: "1200",
+  maxPostTransitTime: "1200",
+  // Up to 5 other lines that make the same ride, like Moovit's "47/48".
+  numLegAlternatives: "5",
+};
 
 // MOTIS's modes, in the comparison's four kinds. Carmelit and the cable car
 // count as light rail, as in nativ.ts.
@@ -131,6 +146,7 @@ if (import.meta.main) {
       fromPlace: `${trip.from[0]},${trip.from[1]}`,
       toPlace: `${trip.to[0]},${trip.to[1]}`,
       time: new Date(departureMs(trip)).toISOString(),
+      ...SEARCH,
     });
     for (const [k, v] of extra) params.set(k, v);
     const url = `${API}${PLAN_PATH}?${params}`;

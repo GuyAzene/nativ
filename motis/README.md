@@ -8,7 +8,7 @@ Docker) and decides on top of it which journeys to show.
 
 Checked on 2026-12-08 (details in `quality/reports/2026-12-09.motis-*.md`):
 
-- On the 27 test trips it finds 40 of the 56 routes Moovit and Google both
+- On the 27 test trips it finds 43 of the 56 routes Moovit and Google both
   show, with no choosing layer of ours on top. The old system (OTP plus
   months of curation) found 42.
 - In Docker on this Mac, with the street map: built in 9 s, a 319 MB data
@@ -58,21 +58,28 @@ build, to go back by hand), `import.log`.
     motis/download-osm.sh            # if there's no street map yet
     motis/build.sh                   # builds the data, starts the server
 
-    curl 'http://127.0.0.1:8090/api/v6/plan?fromPlace=32.0888,34.7793&toPlace=32.1759,34.8378&time=2026-12-09T07:00:00Z&useRoutedTransfers=true'
+    curl 'http://127.0.0.1:8090/api/v6/plan?fromPlace=32.0888,34.7793&toPlace=32.1759,34.8378&time=2026-12-09T07:00:00Z&useRoutedTransfers=true&maxPreTransitTime=1200&maxPostTransitTime=1200'
 
 - The API is described in MOTIS's
   [openapi.yaml](https://github.com/motis-project/motis/blob/35b4b090aa/openapi.yaml)
   for the pinned build. Times come back in UTC.
-- Ask with `useRoutedTransfers=true`. Without it, changes between stops are
-  straight lines of at most 100 m, and many real changes (a bus on Namir to
-  Tel Aviv Center station) disappear.
-- `bun quality/src/motis.ts <label> numLegAlternatives=5 useRoutedTransfers=true`
-  scores it on the test trips.
+- Nativ's search options, each with its reason, are in
+  `quality/src/motis.ts` (`SEARCH`) until Nativ has an API. Two matter most:
+  `useRoutedTransfers=true` (without it, changes between stops are straight
+  lines of at most 100 m, and real ones disappear, like a bus on Namir to Tel
+  Aviv Center station), and 20-minute walks at both ends.
+- `bun quality/src/motis.ts <label>` scores it on the test trips.
 - `docker compose logs motis` shows what the server said.
 
-A walk at either end longer than 15 minutes is left out (MOTIS's limit).
-From the Sira interchange stop to Herzliya Pituah it is 18 min on the map,
-so buses 605 and 611 drop out, though Moovit and Google show them.
+Walking limits. A change between two stops can be a walk of up to 15
+minutes (`max_footpath_length` in `config.yml`, MOTIS's default). The walk
+to the first stop and from the last one is set per search: MOTIS's default
+is 15 minutes, and Nativ asks for 20 (`maxPreTransitTime` and
+`maxPostTransitTime`, in seconds). At 15, buses 605 and 611 from Netanya
+dropped out, because the walk from the Sira interchange stop to Herzliya
+Pituah is 18 minutes, though Moovit and Google show them. At 20 the test
+finds 43 of 56 agreed routes instead of 40
+(`quality/reports/2026-12-09.compare.motis-edge-vs-motis-edge-walk20.md`).
 
 To go back to the previous build (only while the image is the same, since
 each MOTIS version reads only its own data): `rm -rf data/motis/current &&
