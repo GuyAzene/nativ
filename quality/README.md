@@ -42,7 +42,7 @@ bun quality/src/links.ts
 # 2. Nativ's answers (any time; needs a running API)
 NATIV_API=http://localhost:3000 bun quality/src/nativ.ts mychange
 #    or MOTIS's journeys as they come (needs the MOTIS server, see motis/README.md)
-bun quality/src/motis.ts mychange radius=1000 numLegAlternatives=5
+bun quality/src/motis.ts mychange numLegAlternatives=5 useRoutedTransfers=true
 
 # 3. Score it, and compare it with the baseline
 bun quality/src/report.ts mychange

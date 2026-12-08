@@ -3,7 +3,8 @@
 # and restart the server on it. If any step fails before the swap, the old
 # data stays and the server keeps using it.
 #
-#   motis/build.sh      after db/load-raw.sh has fetched the feed
+#   motis/build.sh      after db/load-raw.sh has fetched the feed, and
+#                       motis/download-osm.sh the street map
 #
 # MOTIS runs in Docker (compose.yml at the root): the motis-build service
 # builds the data, the motis service serves it.
@@ -22,8 +23,10 @@ NEW=data/motis/new
 LIVE=data/motis/current
 OLD=data/motis/old
 ZIP=data/mot/current/israel-public-transportation.zip
+OSM=data/osm/israel-and-palestine-latest.osm.pbf
 
 [ -f "$ZIP" ] || { echo "no feed: run db/load-raw.sh" >&2; exit 1; }
+[ -f "$OSM" ] || { echo "no street map: run motis/download-osm.sh" >&2; exit 1; }
 
 mkdir -p data/motis
 rm -rf "$NEW"
@@ -34,7 +37,7 @@ echo "MOTIS data built in $((SECONDS - start)) s"
 feed_runs=$(( $(unzip -p "$ZIP" trips.txt | wc -l) - 1 ))
 python3 -I - "$NEW/timetable_metrics.json" "$feed_runs" <<'EOF'
 import datetime, json, sys
-m = json.load(open(sys.argv[1]))[0]
+m = json.load(open(sys.argv[1]))["feeds"][0]
 feed_runs = int(sys.argv[2])
 week = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
 print(f"MOTIS loaded {m['noTrips']} of {feed_runs} runs and {m['noLocations']} stops, "

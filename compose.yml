@@ -40,9 +40,13 @@ services:
       retries: 12
 
   motis:
-    # One pinned release: the tag says which, the digest makes sure it's
-    # exactly that image. To upgrade, see motis/README.md.
-    image: &motis ghcr.io/motis-project/motis:2.11.4@sha256:594eff881d4319549387563a28dffb2ac48650df5422325a44a6c2f69f79e9b9
+    # Not a release: MOTIS's main branch as built on 2026-12-07 (commit
+    # 35b4b09), pinned by digest so it never changes under us. It has the
+    # street router's fix for walking on trunk roads, which many city main
+    # roads in Israel are (2.11.4 never walks on them, so a crosswalk across
+    # one leads nowhere). Move to the first release that has it; see
+    # motis/README.md.
+    image: &motis ghcr.io/motis-project/motis:edge@sha256:83e90aa9332f6bfc89a6e873f478a80bf5d736415b3905d6d43517f83851a805
     container_name: nativ-motis
     restart: unless-stopped
     # The data motis/build.sh swapped in last. It reads it once, at start.
@@ -61,6 +65,7 @@ services:
     volumes:
       - ./motis/config.yml:/config.yml:ro
       - ./data/mot/current:/feed:ro   # MoT's feed, from db/load-raw.sh
+      - ./data/osm:/osm:ro            # the street map, from motis/download-osm.sh
       - ./data/motis:/data
 
 volumes:

@@ -1,18 +1,18 @@
 # motis: the journey search
 
 [MOTIS](https://github.com/motis-project/motis) finds the journeys between
-two places on MoT's timetable. Nativ runs it as is (one pinned release, in
+two places on MoT's timetable. Nativ runs it as is (one pinned build, in
 Docker) and decides on top of it which journeys to show.
 
 ## Why MOTIS
 
 Checked on 2026-12-08 (details in `quality/reports/2026-12-09.motis-*.md`):
 
-- On the 27 test trips it finds 38 of the 56 routes Moovit and Google both
+- On the 27 test trips it finds 40 of the 56 routes Moovit and Google both
   show, with no choosing layer of ours on top. The old system (OTP plus
   months of curation) found 42.
-- Timetable only, in Docker on this Mac: built from MoT's feed in 6 s, a
-  156 MB data folder, about 410 MB of memory, 23 ms per search (72 ms at
+- In Docker on this Mac, with the street map: built in 9 s, a 319 MB data
+  folder, about 505 MB of memory while serving, 20 ms per search (52 ms at
   most).
 - Independent comparisons found it faster and much lighter than
   OpenTripPlanner, with as good or better journeys.
@@ -27,14 +27,27 @@ cards is Nativ's job.
 | File | What it does |
 |---|---|
 | `config.yml` | MOTIS's settings, each with its reason. |
+| `download-osm.sh` | Downloads the street map, OpenStreetMap's Israel and Palestine extract (122 MB), checked against its checksum. Run by hand when we want a newer map. |
 | `build.sh` | Builds MOTIS's data from MoT's feed, checks it (at least 99% of the runs loaded, a week ahead), swaps it in, restarts the server. If a check fails, the old data stays. |
 
 The two MOTIS services are in `compose.yml` at the root: `motis` (the
 server) and `motis-build` (the import, which `build.sh` runs). Both use the
 same pinned image, `ghcr.io/motis-project/motis`, MOTIS's own.
 
-On disk (never committed), in `data/motis/`: `current/` (what the server
-reads), `old/` (the previous build, to go back by hand), `import.log`.
+The image is not a release but MOTIS's main branch as built on 2026-12-07
+(commit `35b4b09`). The last release, 2.11.4, never lets a walk use a trunk
+road, and many city main roads in Israel are mapped as trunk (Derech
+HaAtzmaut by Haifa Center station, HaHagana in Tel Aviv). A crosswalk
+across one then leads nowhere: from Haifa Center's platform to the city
+side was 4.9 km (69 min) instead of 741 m (11 min). The main branch walks
+trunk roads with a sidewalk normally, and trunk roads without one at double
+cost, so only when there's no other way. Freeways stay closed. That moved
+the test from 38 to 40 of 56 agreed routes
+(`quality/reports/2026-12-09.compare.motis-osm-vs-motis-edge.md`).
+
+On disk (never committed): `data/osm/` (the street map) and, in
+`data/motis/`, `current/` (what the server reads), `old/` (the previous
+build, to go back by hand), `import.log`.
 
 `scripts/refresh.sh` runs it after the database, with each new feed.
 
@@ -42,22 +55,31 @@ reads), `old/` (the previous build, to go back by hand), `import.log`.
 
     docker compose up -d --wait db   # if the database isn't running
     db/load-raw.sh                   # if there's no feed yet
+    motis/download-osm.sh            # if there's no street map yet
     motis/build.sh                   # builds the data, starts the server
 
-    curl 'http://127.0.0.1:8090/api/v6/plan?fromPlace=32.0888,34.7793&toPlace=32.1759,34.8378&time=2026-12-09T07:00:00Z&radius=1000'
+    curl 'http://127.0.0.1:8090/api/v6/plan?fromPlace=32.0888,34.7793&toPlace=32.1759,34.8378&time=2026-12-09T07:00:00Z&useRoutedTransfers=true'
 
 - The API is described in MOTIS's
-  [openapi.yaml](https://github.com/motis-project/motis/blob/v2.11.4/openapi.yaml)
-  for the pinned version. Times come back in UTC.
-- There's no street map yet, so a search from a point needs `radius`
-  (meters): stops within it are reached by a straight-line walk at 1.5 m/s.
-- `bun quality/src/motis.ts <label> radius=1000` scores it on the test trips.
+  [openapi.yaml](https://github.com/motis-project/motis/blob/35b4b090aa/openapi.yaml)
+  for the pinned build. Times come back in UTC.
+- Ask with `useRoutedTransfers=true`. Without it, changes between stops are
+  straight lines of at most 100 m, and many real changes (a bus on Namir to
+  Tel Aviv Center station) disappear.
+- `bun quality/src/motis.ts <label> numLegAlternatives=5 useRoutedTransfers=true`
+  scores it on the test trips.
 - `docker compose logs motis` shows what the server said.
 
-To go back to the previous build: `rm -rf data/motis/current && mv
-data/motis/old data/motis/current && docker compose up -d --force-recreate motis`.
+A walk at either end longer than 15 minutes is left out (MOTIS's limit).
+From the Sira interchange stop to Herzliya Pituah it is 18 min on the map,
+so buses 605 and 611 drop out, though Moovit and Google show them.
 
-To move to a new MOTIS release: find its digest with
+To go back to the previous build (only while the image is the same, since
+each MOTIS version reads only its own data): `rm -rf data/motis/current &&
+mv data/motis/old data/motis/current && docker compose up -d --force-recreate motis`.
+
+To move to a MOTIS release: find its digest with
 `docker buildx imagetools inspect ghcr.io/motis-project/motis:<version>`,
-put the version and digest in `compose.yml`, then run `motis/build.sh`
-(each release builds its own data).
+put the version and digest in `compose.yml`, then run `motis/build.sh` and
+the test trips. Move as soon as a release after 2.11.4 has the trunk road
+fix, and drop this note.

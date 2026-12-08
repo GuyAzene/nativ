@@ -2,14 +2,14 @@
 // shape as the Moovit/Google captures, so MOTIS's journeys are scored the same
 // way. By default it asks Nativ's own MOTIS (motis/, http://127.0.0.1:8090).
 //
-//   bun quality/src/motis.ts mychange radius=1000 numLegAlternatives=5
+//   bun quality/src/motis.ts mychange numLegAlternatives=5 useRoutedTransfers=true
 //   bun quality/src/motis.ts mychange --dry      prints the requests, sends nothing
 //   bun quality/src/motis.ts mychange --saved    re-reads the saved answers, sends nothing
 //   MOTIS_API=https://api.transitous.org MOTIS_UA="..." bun quality/src/motis.ts transitous
 //
 // The first argument is the run's label; any `name=value` after it is passed
-// to MOTIS's /plan as is (see MOTIS's openapi.yaml for the options). Without
-// a street map, MOTIS needs `radius` (meters) to find stops near a point.
+// to MOTIS's /plan as is (see MOTIS's openapi.yaml for the options).
+// useRoutedTransfers=true makes changes between stops follow the streets.
 // Writes quality/captures/<date>.<label>.jsonl, and keeps every raw answer in
 // data/quality/<date>.<label>/ so it can be read again without asking again.
 //

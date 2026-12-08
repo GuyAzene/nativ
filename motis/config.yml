@@ -1,22 +1,24 @@
 # MOTIS settings. The motis-build service in compose.yml reads this file;
 # MOTIS keeps a copy with the data it builds, so the server needs nothing
 # else. Paths are inside that container (see its volumes).
-#
-# Timetable only for now: walks to and between stops are straight lines at
-# 1.5 m/s. A street map is the next step.
 
 server:
   host: 0.0.0.0     # inside the container; compose.yml publishes it on this
   port: 8080        # Mac only, at 127.0.0.1:8090
+
+# The street map: OpenStreetMap's Israel and Palestine extract, from
+# motis/download-osm.sh.
+osm: /osm/israel-and-palestine-latest.osm.pbf
+street_routing: true  # walks to the first stop and from the last one follow
+                      # the streets, not a straight line
+osr_footpath: true    # so do changes between stops (up to 15 min). Searches
+                      # use them only when they ask: useRoutedTransfers=true
 
 timetable:
   first_day: TODAY  # the day the data is built
   num_days: 60      # MoT's feed runs about a month ahead; this leaves room
   with_shapes: false        # shapes only draw lines on a map
   railviz: false            # live vehicles on a map, not used
-  link_stop_distance: 400   # without a street map, stops this close (m) are
-                            # joined by a walk, for changes. The default 100 m
-                            # misses most changes across a junction.
   datasets:
     il:
       path: /feed/israel-public-transportation.zip   # from db/load-raw.sh
