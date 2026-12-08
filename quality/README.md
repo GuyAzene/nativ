@@ -19,14 +19,18 @@ real trips, checked two ways:
 | `browser/moovit.js`, `browser/google.js` | Paste into the browser on those links; they read the suggested routes off the page |
 | `captures/<date>.jsonl` | What Moovit and Google showed (one line per trip per app) |
 | `src/nativ.ts` | Asks a running Nativ API for every trip, saves `captures/<date>.<label>.jsonl` |
-| `src/otp-raw.ts` | Asks OTP directly (no curation), saves `captures/<date>.otp-raw.jsonl` |
+| `src/motis.ts` | Asks MOTIS (Nativ's own on this Mac, or Transitous) for every trip, saves `captures/<date>.<label>.jsonl`, so MOTIS is scored the same way |
 | `src/score.ts` | The scoring shared by the report and the comparison |
 | `src/report.ts` | Scores one run against Moovit and Google, writes `reports/<date>.<label>.md` |
 | `src/compare.ts` | Two runs side by side, trip by trip, writes `reports/<date>.compare.<a>-vs-<b>.md` |
 
-`captures/2026-12-03.baseline.jsonl` is the main-branch API before the
-December 2026 rebuild. It is the bar: 46 of 108 cards nonsense, 39 of 52
-agreed routes shown.
+The test date is Wednesday 2026-12-09, every trip at 09:00. It has to fall
+inside the dates of MoT's feed (about a month ahead), so it moves forward
+when the feed does, and Moovit and Google are captured again.
+
+`captures/2026-12-09.baseline.jsonl` is the old system (OTP plus curation,
+the `main` branch) on that date. It is the bar: 42 of 56 agreed routes shown,
+30 of 100 cards nonsense.
 
 ## Running it
 
@@ -37,6 +41,8 @@ bun quality/src/links.ts
 
 # 2. Nativ's answers (any time; needs a running API)
 NATIV_API=http://localhost:3000 bun quality/src/nativ.ts mychange
+#    or MOTIS's journeys as they come (needs the MOTIS server, see motis/README.md)
+bun quality/src/motis.ts mychange radius=1000 numLegAlternatives=5
 
 # 3. Score it, and compare it with the baseline
 bun quality/src/report.ts mychange
