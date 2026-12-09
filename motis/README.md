@@ -8,7 +8,7 @@ Docker) and decides on top of it which journeys to show.
 
 Checked on 2026-12-08 (details in `quality/reports/2026-12-09.motis-*.md`):
 
-- On the 27 test trips it finds 43 of the 56 routes Moovit and Google both
+- On the 27 test trips it finds 38 of the 56 routes Moovit and Google both
   show, with no choosing layer of ours on top. The old system (OTP plus
   months of curation) found 42.
 - In Docker on this Mac, with the street map: built in 9 s, a 319 MB data
@@ -42,8 +42,11 @@ across one then leads nowhere: from Haifa Center's platform to the city
 side was 4.9 km (69 min) instead of 741 m (11 min). The main branch walks
 trunk roads with a sidewalk normally, and trunk roads without one at double
 cost, so only when there's no other way. Freeways stay closed. That moved
-the test from 38 to 40 of 56 agreed routes
-(`quality/reports/2026-12-09.compare.motis-osm-vs-motis-edge.md`).
+the test from 36 to 37 of 56 agreed routes
+(`quality/reports/2026-12-09.compare.motis-osm-vs-motis-edge.md`). On the
+2026-12-14 set (62 trips) it is 86 of 132 against 2.11.4's 84, the gain
+again on Jabotinsky to Haifa port
+(`quality/reports/2026-12-14.compare.motis-2.11.4-osm-vs-motis-edge.md`).
 
 On disk (never committed): `data/osm/` (the street map) and, in
 `data/motis/`, `current/` (what the server reads), `old/` (the previous
@@ -63,12 +66,13 @@ build, to go back by hand), `import.log`.
 - The API is described in MOTIS's
   [openapi.yaml](https://github.com/motis-project/motis/blob/35b4b090aa/openapi.yaml)
   for the pinned build. Times come back in UTC.
-- Nativ's search options, each with its reason, are in
-  `quality/src/motis.ts` (`SEARCH`) until Nativ has an API. Two matter most:
+- Nativ's searches, each option with its reason, are in
+  `plan/src/search.ts`. Two options matter most:
   `useRoutedTransfers=true` (without it, changes between stops are straight
   lines of at most 100 m, and real ones disappear, like a bus on Namir to Tel
   Aviv Center station), and 20-minute walks at both ends.
-- `bun quality/src/motis.ts <label>` scores it on the test trips.
+- `bun quality/src/motis.ts <label>` scores MOTIS alone on the test trips,
+  `bun quality/src/cards.ts <label>` scores Nativ's cards (`plan/`).
 - `docker compose logs motis` shows what the server said.
 
 Walking limits. A change between two stops can be a walk of up to 15
@@ -78,8 +82,11 @@ is 15 minutes, and Nativ asks for 20 (`maxPreTransitTime` and
 `maxPostTransitTime`, in seconds). At 15, buses 605 and 611 from Netanya
 dropped out, because the walk from the Sira interchange stop to Herzliya
 Pituah is 18 minutes, though Moovit and Google show them. At 20 the test
-finds 43 of 56 agreed routes instead of 40
+finds 38 of 56 agreed routes instead of 37
 (`quality/reports/2026-12-09.compare.motis-edge-vs-motis-edge-walk20.md`).
+On the 2026-12-14 set it finds 89 of 132 instead of 86, Netanya to Herzliya
+Pituah again among them
+(`quality/reports/2026-12-14.compare.motis-edge-vs-motis-edge-walk20.md`).
 
 To go back to the previous build (only while the image is the same, since
 each MOTIS version reads only its own data): `rm -rf data/motis/current &&

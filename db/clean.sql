@@ -373,6 +373,11 @@ alter table clean.stop_times add foreign key (stop_id)    references clean.stops
 -- The router loads the runs of one day: their services, then their runs.
 create index on clean.trips (service_id);
 
+-- Which lines work for a ride (plan/src/lines.ts): the runs leaving a stop
+-- in the next hour. Without it, each ride reads all of stop_times (170 ms);
+-- with it, 7 ms. 233 MB.
+create index on clean.stop_times (stop_id, departure);
+
 -- ---------------------------------------------------------------------------
 -- too_much_dropped: stop the build if the rules dropped too much
 -- ---------------------------------------------------------------------------

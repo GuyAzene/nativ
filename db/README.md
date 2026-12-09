@@ -44,4 +44,4 @@ The old stack uses port 5432, so the two never meet.
 | `clean.routes` | One row per route: its sign, mode, and its line (catalog code, direction, alternative). | The router and the cards name lines by route, never by the number on the bus. |
 | `clean.service_days` | Every day each service runs, worked out from MoT's date ranges and weekdays. | The router loads one day's runs at a time. |
 | `clean.trips` | One row per run of a vehicle, with its route and service. | Which runs exist, and through the service, on which days. |
-| `clean.stop_times` | Each run's stops in order, times in seconds after midnight of the day the run starts, and whether riders may board or get off there. | This is the timetable the router searches. |
+| `clean.stop_times` | Each run's stops in order, times in seconds after midnight of the day the run starts, and whether riders may board or get off there. Indexed by stop and departure time. | This is the timetable the router searches. The cards read from it which lines work for each ride (`plan/src/lines.ts`). |
