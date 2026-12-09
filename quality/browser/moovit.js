@@ -53,8 +53,23 @@
     return src.startsWith("data:") ? "logo#" + fingerprint(src) : (src.match(/\/([\w-]+)\.(svg|png)/) || [])[1] || "?";
   };
 
+  // The heading the card is listed under: "Suggested Routes", or "Combined
+  // Transit & Personal Bike Routes" / "... Shared Bike Routes". A shared
+  // bike is drawn with a station icon, not a route-type one, so without the
+  // heading a "490, then a bike" card reads as "490" alone.
+  const section = (route) => {
+    for (let el = route, up = 0; el && up < 6; el = el.parentElement, up++) {
+      for (let p = el.previousElementSibling; p; p = p.previousElementSibling) {
+        const title = (p.innerText || "").split("\n")[0].trim();
+        if (/Routes$/.test(title)) return title;
+      }
+    }
+    return "";
+  };
+
   const listed = (route) => ({
     text: route.innerText,
+    section: section(route),
     legs: [...route.querySelectorAll('img[src*="routeTypes"], img[src^="data:"]')].map((img) => {
       let box = img.parentElement;
       for (let i = 0; i < 4 && box && !box.innerText.trim(); i++) box = box.parentElement;

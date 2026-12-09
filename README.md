@@ -25,8 +25,8 @@ that every piece is understood and has a reason to exist. The old design
 The first milestone is routes that match Moovit and Google, measured with
 `quality/`. MOTIS finds the journeys, walking on OpenStreetMap's streets,
 and `plan/` chooses the cards: on the test trips it is level with the old
-system on routes (41 of 56 against 42) and better on the rest (72% of cards
-also shown by Moovit or Google against 70%, no nonsense cards against 4).
+system on routes (42 of 57 against 42) and better on the rest (71% of cards
+also shown by Moovit or Google against 70%, 1 nonsense card against 4).
 Next: an API for the app.
 
 Static timetable only for now. Live data, the Tel Aviv weekend buses and

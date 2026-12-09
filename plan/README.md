@@ -30,7 +30,9 @@ Needs MOTIS and the database running (README.md at the root).
 1. **Journeys leaving in the next hour.** In Moovit's lists the first
    departure is rarely later.
 2. **No change that buys nothing.** A journey is dropped when another one
-   with fewer rides leaves no earlier and arrives no later.
+   with fewer rides leaves no earlier, arrives no later and walks no more.
+   A change that saves walking buys something (Moovit shows such routes),
+   and the cost weighs it.
 3. **Cost**, in minutes: ride time, plus 1.68 per minute of walking
    (Wardman 2004, a meta-analysis of UK studies), plus each minute waiting
    at a change (OpenTripPlanner's default weight, 1), plus 15 per change
@@ -40,9 +42,12 @@ Needs MOTIS and the database running (README.md at the root).
    dropped (the form of OpenTripPlanner's default limit).
 5. **Pick**, cheapest first, up to 4 cards. Skipped: a later departure of a
    route already picked (it goes on that card), and a near repeat. A near
-   repeat rides the same runs for 85% of the riding time of one of them,
-   like walking to the station versus a 1-minute bus to the same train
-   (OpenTripPlanner's "group by similarity", at its default 85%).
+   repeat rides no run the other doesn't, like walking to the station
+   versus a 1-minute bus to the same train. Two different buses to the same
+   train are two choices, from different stops at different times, and
+   Moovit shows both (Ramat Gan to Jerusalem: 63, 34 and 61/65 to one
+   train). OpenTripPlanner's "group by similarity" (85% of the riding on
+   the same runs) took them for one.
 6. **Each card shows** its route's journey that arrives first, and every
    line seen on that route.
 
@@ -58,14 +63,14 @@ Test date 2026-12-09, 27 trips at 09:00 (`quality/`). Reports:
 
 | | Agreed routes found | Cards Moovit or Google also show | Nonsense cards | Time per trip |
 |---|---|---|---|---|
-| The old system (the bar) | 42 of 56 | 70 of 100 (70%) | 4 of 100 | 0.4 s |
-| MOTIS alone | 38 of 56 | 61 of 131 (47%) | 1 of 131 | |
-| **plan/** | **41 of 56** | **67 of 93 (72%)** | **0 of 93** | **0.35 s** (1.3 s at most) |
+| The old system (the bar) | 42 of 57 | 70 of 100 (70%) | 4 of 100 | 0.4 s |
+| MOTIS alone | 39 of 57 | 62 of 131 (47%) | 1 of 131 | |
+| **plan/** | **42 of 57** | **70 of 99 (71%)** | **1 of 99** | **0.33 s** (1.4 s at most) |
 
-Against Moovit alone: plan/ shows 57 of Moovit's 95 cards (60%), and Moovit
-shows 51 of plan/'s 89 cards (57%). For scale, Google's first 4 cards on
-each trip: 52 of Moovit's 95 (55%), and Moovit shows 63 of Google's 100
-(63%). The old system: 60% and 56%.
+Against Moovit alone: plan/ shows 59 of Moovit's 90 cards (66%), and Moovit
+shows 53 of plan/'s 99 cards (54%). For scale, Google's first 4 cards on
+each trip: 52 of Moovit's 90 (58%), and Moovit shows 63 of Google's 100
+(63%). The old system: 63% and 56%.
 
 Test date 2026-12-14, 62 trips at 10:00, most of them for trains and light
 rail (`quality/reports/2026-12-14.plan.md`, by what each trip tests). There
@@ -74,7 +79,7 @@ is no old-system run on this date.
 | | Agreed routes found | Cards Moovit or Google also show | Nonsense cards |
 |---|---|---|---|
 | MOTIS alone | 89 of 132 | 136 of 306 (44%) | 5 of 306 |
-| **plan/** | **101 of 132** | **145 of 215 (67%)** | **2 of 215** |
+| **plan/** | **101 of 132** | **150 of 222 (68%)** | **1 of 222** |
 
 Weakest on trains: 43 of 64 agreed routes (light rail 25 of 28).
 
@@ -98,6 +103,8 @@ helps.
 | A wider window on long trips (OpenTripPlanner's: 40 min plus half the trip) | no better | No |
 | The cut | 1 nonsense card fewer | Yes |
 | Skipping near repeats | +1 route, +5% of cards shown | Yes |
+| A change that buys nothing must also walk no more | +1 route on 2026-12-09 (Reichman, 33 > 48), 1 more card shown on each date | Yes |
+| A near repeat rides no run the other doesn't, instead of 85% of the riding on the same runs | 2 more cards shown on 2026-12-09, 4 on 2026-12-14, 1 nonsense card fewer on 2026-12-14 | Yes |
 | 3 or 5 cards | 3: 40 routes, 76% shown. 5: 45 routes, 60% shown | 4 |
 
 ## What's still missing
@@ -110,8 +117,8 @@ helps.
   that lose on every count (Modiin 162 > 274, 68 min against the 46-min
   train; TLV to Haifa ending on line 51). Two are lines not found at all from
   there (2 at Dizengoff Center, 524 in Ramat HaSharon).
-- 5 that MOTIS returns, but cost more than the 4 picked (33 > 48 from
-  Reichman, 19/20 > 270 in Rishon).
+- Some that MOTIS returns, but cost more than the 4 picked (19/20 > 270 in
+  Rishon).
 
 Not done yet: walking-only answers (MOTIS returns them apart, as `direct`)
 and fares.

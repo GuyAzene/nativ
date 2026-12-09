@@ -48,9 +48,17 @@ forward from time to time, and both apps are captured again.
 - **2026-12-09** (Wednesday), every trip at 09:00: the first set, 27 trips.
   Its captures are one line per card (duration, times, lines).
   `captures/2026-12-09.baseline.jsonl` is the old system (OTP plus curation,
-  the `main` branch) on that date. It is the bar: 42 of 56 agreed routes
+  the `main` branch) on that date. It is the bar: 42 of 57 agreed routes
   shown, 70 of 100 cards that Moovit or Google also show, 4 of 100 cards
   nonsense. Score against it with `QUALITY_DATE=2026-12-09`.
+  Corrected on 2026-12-09 (evening): that first capture script read 5 of Moovit's
+  "transit and shared bike" cards as transit (a shared bike has a station
+  icon, which it didn't see), all on the two trips to Jerusalem center, so
+  "490, then 14 minutes by bike" was stored as "490". They were checked on
+  Moovit for the same trips on 2026-12-10 (same times) and removed. One Tel
+  Aviv light rail ride drawn with two Red Line logos (two services) was
+  stored as two rides; it is one. Moovit's cards went from 95 to 90, the
+  agreed routes from 56 to 57 (that light rail card is one Google shows too).
 
 ## Running it
 

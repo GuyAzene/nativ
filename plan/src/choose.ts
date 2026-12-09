@@ -40,15 +40,18 @@ export function choose(journeys: Journey[], lines: Map<string, RideLines>, at: D
     return ridesOf(j).length > 0 && leaves >= asked && leaves - asked <= WINDOW_MINUTES * 60000;
   });
   // An extra change that buys nothing: another journey with fewer rides
-  // leaves no earlier and arrives no later. (MOTIS drops these itself; the
-  // feeder search brings some back, since it keeps earlier first rides.)
+  // leaves no earlier, arrives no later and walks no more. (MOTIS drops these
+  // itself; the feeder search brings some back, since it keeps earlier first
+  // rides.) A change that saves walking buys something, and the cost below
+  // weighs it: Moovit shows such routes.
   const inWindow = candidates.filter(
     (j) =>
       !candidates.some(
         (k) =>
           ridesOf(k).length < ridesOf(j).length &&
           Date.parse(k.startTime) >= Date.parse(j.startTime) &&
-          Date.parse(k.endTime) <= Date.parse(j.endTime),
+          Date.parse(k.endTime) <= Date.parse(j.endTime) &&
+          walking(k) <= walking(j),
       ),
   );
   const ranked = inWindow
@@ -94,22 +97,18 @@ function sameRoute(a: Journey, b: Journey, linesOf: LinesOf): boolean {
   return A.length === B.length && A.every((r, i) => r.lines.some((l) => B[i].lines.includes(l)));
 }
 
-// Too similar to show both (OpenTripPlanner's "group by similarity" at
-// 85%): the runs that make up 85% of one journey's riding time are all in
-// the other. Walking to the station and taking a 1-minute bus to the same
-// train are one choice for the rider.
+// Too similar to show both: every run one journey rides, the other rides
+// too. Walking to the station and taking a 1-minute bus to the same train
+// are one choice for the rider. Two different buses to the same train are
+// two choices (from different stops, at different times), and Moovit shows
+// both; OpenTripPlanner's "85% of the riding on the same runs" took them
+// for one.
 function similar(a: Journey, b: Journey): boolean {
-  return covered(a, b) || covered(b, a);
+  return within(a, b) || within(b, a);
 }
-function covered(a: Journey, b: Journey): boolean {
+function within(a: Journey, b: Journey): boolean {
   const runs = new Set(ridesOf(b).map((l) => l.tripId));
-  const rides = ridesOf(a).sort((p, q) => q.duration - p.duration);
-  const total = rides.reduce((s, l) => s + l.duration, 0);
-  let acc = 0;
-  for (const l of rides) {
-    if (acc >= 0.85 * total) break;
-    if (!runs.has(l.tripId)) return false;
-    acc += l.duration;
-  }
-  return true;
+  return ridesOf(a).every((l) => runs.has(l.tripId));
 }
+
+const walking = (j: Journey) => j.legs.filter((l) => l.mode === "WALK").reduce((s, l) => s + l.duration, 0);

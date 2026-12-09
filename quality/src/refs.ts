@@ -121,6 +121,10 @@ export function moovitCard(c: any): RefCard {
     steps: [],
   };
   if (c.legs.some((l: any) => /bicycle|bike|scooter/i.test(l.icon))) card.kind = "bike";
+  // Listed under "Combined Transit & ... Bike Routes" (captures made
+  // after 2026-12-09 keep the heading): a shared bike's icon isn't a route
+  // type, so the legs alone miss it.
+  if (/bike/i.test(c.section ?? "")) card.kind = "bike";
 
   let ride: Ride | null = null;
   let lastStop: { name?: string; code?: string } = {};
