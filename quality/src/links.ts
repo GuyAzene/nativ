@@ -6,12 +6,13 @@
 
 import { loadTrips, departureMs } from "./trips";
 
-const only = process.argv[2];
-
-for (const trip of loadTrips().filter((t) => !only || t.id === only)) {
-  console.log(trip.id);
-  console.log("  moovit " + moovitLink(trip.from, trip.to, departureMs(trip)));
-  console.log("  google " + googleLink(trip.from, trip.to, departureMs(trip)));
+if (import.meta.main) {
+  const only = process.argv[2];
+  for (const trip of loadTrips().filter((t) => !only || t.id === only)) {
+    console.log(trip.id);
+    console.log("  moovit " + moovitLink(trip.from, trip.to, departureMs(trip)));
+    console.log("  google " + googleLink(trip.from, trip.to, departureMs(trip)));
+  }
 }
 
 // Moovit's web trip planner. Note it takes TO before FROM in the path.

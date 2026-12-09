@@ -1,55 +1,88 @@
 // Paste into the browser console on a Google Maps transit-directions page
-// (see `bun quality/src/links.ts`). Returns one line per suggested route:
-//   "49 min | 8:42 AM-9:31 AM | bus:47 > bus:178"
-// The first time is when you leave the start point (including the walk).
-// Google's class names are machine-generated and may change; if this returns
-// nothing, the page layout changed and this script needs updating.
+// (links from `bun quality/src/links.ts`). Returns every route Google
+// suggests, each one opened, with all it shows:
+//   - the row as listed: leave and arrive times, duration, the lines, where
+//     you board, walking minutes, fare when shown;
+//   - the route's details: every step with its time, the stop's name and ID
+//     (the stop code in MoT's feed), each ride's line and where it heads,
+//     minutes and stops ridden, walks with minutes and metres, the operators.
+//     Only what the page shows: the folded lists (every stop on the way, the
+//     turns of a walk) stay out.
+// Both are kept as tokens: the page's text pieces in order, with icons as
+// "[Bus]", "[Train]", "[Walk]" (their labels), so a line can be told from
+// its mode. quality/src/refs.ts reads them into routes.
+// Google's class names are machine-generated and may change; if this
+// returns no cards, the page changed and this script needs updating.
 (async () => {
-  const rowsOnPage = () =>
-    [...document.querySelectorAll(".m6QErb.XiKgde > div")].filter((d) => /—/.test(d.innerText || ""));
-  for (let i = 0; i < 24 && rowsOnPage().length === 0; i++) await new Promise((r) => setTimeout(r, 500));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (test, ms) => {
+    for (let t = 0; t < ms; t += 250) {
+      const v = test();
+      if (v) return v;
+      await sleep(250);
+    }
+    return null;
+  };
+  // A route row has exactly one "—" (leave—arrive); the list around them has several.
+  const rows = () =>
+    [...document.querySelectorAll(".m6QErb.XiKgde > div")].filter((d) => ((d.innerText || "").match(/—/g) || []).length === 1);
+  const panel = () => document.querySelector('[role="main"]');
+  const visible = (e) => e && e.offsetParent !== null;
+  const backButton = () => [...document.querySelectorAll('button[aria-label="Back"]')].find(visible);
+  // Buttons and labels of the page itself, not of the route.
+  const CHROME = /^\[(Toggle|Back|Send |Share|Print|Close|Copy|Collapse|Directions from|Menu|Search|Remove|Reverse|Zoom|Show|Browse|From your device)/;
 
-  const MODES = { Bus: "bus", Train: "rail", "Light rail": "lightrail", Tram: "lightrail", Subway: "lightrail", Walk: "walk" };
-  const seen = new Set();
-  const out = [];
-
-  for (const row of rowsOnPage()) {
-    // Read the row as a flat list of tokens: icon labels as "[Bus]", plus visible text.
-    const tokens = [];
-    const walk = document.createTreeWalker(row, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  // Text that isn't drawn (folded lists, a hidden second copy of each step)
+  // has an empty innerText; those parts are skipped.
+  const shown = (n) => n.checkVisibility() && !(n.innerText === "" && n.textContent.trim() !== "");
+  const tokens = (el) => {
+    const out = [];
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (n.nodeType === 1 && (/^(STYLE|SCRIPT)$/.test(n.tagName) || !shown(n)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
       if (n.nodeType === 1) {
         const label = n.getAttribute("aria-label") || n.getAttribute("alt");
-        if (label) tokens.push("[" + label + "]");
+        if (label && !CHROME.test("[" + label)) out.push("[" + label + "]");
       } else {
         const t = n.textContent.trim();
-        if (t && /[\w֐-׿—]/.test(t)) tokens.push(t);
+        if (t) out.push(t);
       }
     }
-    const dur = tokens.find((t) => /^(\d+ hr)?\s?(\d+ min)?$/.test(t) && /\d/.test(t)) || "?";
-    const dash = tokens.indexOf("—");
-    const leave = (tokens[dash - 1] || "?").replace(/\s*\(.*\)/, "");
-    const arrive = tokens[dash + 1] || "?";
+    return out;
+  };
 
-    const legs = [];
-    let leg = null;
-    for (const t of tokens.slice(dash + 2)) {
-      const icon = t.match(/^\[(.+)\]$/);
-      if (icon) {
-        if (MODES[icon[1]]) { leg = { mode: MODES[icon[1]], lines: [] }; legs.push(leg); }
-        else if (icon[1] === ", then") leg = null;
-        else if (/Walking|Details/.test(icon[1])) break;
-        continue;
-      }
-      // A clock time or "from" means we've run past the leg list into details.
-      if (/^\d{1,2}:\d\d/.test(t) || t === "from") break;
-      if (leg && leg.mode !== "walk") leg.lines.push(t);
-      else if (!leg) break;
+  for (let i = 0; i < 24 && rows().length === 0; i++) await sleep(500);
+  await sleep(1000);
+
+  const count = rows().length;
+  const cards = [];
+  for (let i = 0; i < count; i++) {
+    const row = rows()[i];
+    if (!row) break;
+    const card = { listed: tokens(row) };
+    // Selecting a row shows its "Details" button; that opens the steps.
+    row.click();
+    const details = await until(() => [...row.querySelectorAll("button")].find((b) => /Details/.test(b.innerText)), 3000);
+    details?.click();
+    if (await until(() => rows().length === 0 && backButton(), 8000)) {
+      // The steps fill in after the header. Two layouts:
+      //   most routes: the summary again, "Add to Calendar", the steps,
+      //     then "Tickets and information" and the operators;
+      //   routes Google sells tickets for: the summary, "Buy tickets",
+      //     "More info on" and the operator, the steps, "Add to Calendar".
+      // The summary is dropped; everything after it is kept.
+      await until(() => ((t) => t.includes("Tickets and information") || t.includes("Buy tickets"))(tokens(panel())), 6000);
+      await sleep(300);
+      const all = tokens(panel());
+      const calendar = all.indexOf("Add to Calendar");
+      const buy = all.indexOf("Buy tickets");
+      card.details = buy >= 0 && buy < calendar ? all.slice(buy, calendar) : all.slice(calendar + 1);
     }
-    const transit = legs.filter((l) => l.mode !== "walk");
-    // Train line names differ between apps, so trains are recorded as just "rail".
-    const line = `${dur} | ${leave}-${arrive} | ` + transit.map((l) => (l.mode === "rail" ? "rail" : l.mode + ":" + (l.lines.join("/") || "?"))).join(" > ");
-    if (!seen.has(line)) { seen.add(line); out.push(line); }
+    cards.push(card);
+    backButton()?.click();
+    await until(() => rows().length >= count, 8000);
+    await sleep(500);
   }
-  return out;
+  return { app: "google", page: location.pathname.split("/@")[0], cards };
 })();

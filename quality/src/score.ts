@@ -1,16 +1,20 @@
 // Scores one set of Nativ answers against the Moovit and Google captures.
 // Shared by report.ts (one run, full detail) and compare.ts (two runs side by side).
 //
-// Two numbers per trip:
+// Three numbers per trip:
 //   - agreed routes found: routes BOTH Moovit and Google show, that this run
 //     also shows. (A route = the same sequence of rides with a line in common
 //     on each bus ride; trains and light rail match by mode.)
+//   - cards the apps show too: this run's cards that Moovit or Google also
+//     show. The first number asks "do we have what they have", this one asks
+//     "do we show what they would".
 //   - nonsense cards: cards that break a common-sense rule (nonsense.ts).
 
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { loadTrips, type Trip } from "./trips";
 import { parseCaptured, type App, type Option, type Ride } from "./option";
+import { googleCard, moovitCard, toOption } from "./refs";
 import { findNonsense } from "./nonsense";
 
 export const root = join(import.meta.dir, "..");
@@ -37,6 +41,7 @@ export type RunScore = {
   agreedTotal: number;
   agreedFound: number;
   cardsTotal: number;
+  shownCards: number; // cards Moovit or Google also show
   nonsenseCards: number;
 };
 
@@ -54,12 +59,18 @@ export function readLines(file: string): string[] {
   return readFileSync(file, "utf8").split("\n").filter(Boolean);
 }
 
-// Moovit + Google answers for the test date, by trip id.
+// Moovit + Google answers for the test date, by trip id. Captures from
+// 2026-12-14 on keep every card in full ("cards", read by refs.ts); the
+// 2026-12-09 ones are one line of text per card ("options").
 export function loadReferences(date: string): Map<string, { moovit: Option[]; google: Option[] }> {
   const refs = new Map<string, { moovit: Option[]; google: Option[] }>();
   for (const line of readLines(join(root, "captures", `${date}.jsonl`))) {
-    const { trip, app, options } = JSON.parse(line);
-    const parsed = options.map((o: string) => parseCaptured(app as App, o)).filter(Boolean) as Option[];
+    const { trip, app, options, cards } = JSON.parse(line);
+    const parsed = (
+      cards
+        ? cards.map((c: unknown) => toOption(app === "moovit" ? moovitCard(c) : googleCard(c)))
+        : options.map((o: string) => parseCaptured(app as App, o))
+    ).filter(Boolean) as Option[];
     const entry = refs.get(trip) ?? { moovit: [], google: [] };
     if (app === "moovit" || app === "google") entry[app as "moovit" | "google"] = parsed;
     refs.set(trip, entry);
@@ -88,7 +99,7 @@ export function scoreRun(label: string): RunScore {
   const date = trips[0].date;
   const refs = loadReferences(date);
   const run = loadRun(date, label);
-  const out: RunScore = { label, trips: [], agreedTotal: 0, agreedFound: 0, cardsTotal: 0, nonsenseCards: 0 };
+  const out: RunScore = { label, trips: [], agreedTotal: 0, agreedFound: 0, cardsTotal: 0, shownCards: 0, nonsenseCards: 0 };
 
   for (const trip of trips) {
     const { moovit = [], google = [] } = refs.get(trip.id) ?? {};
@@ -105,7 +116,23 @@ export function scoreRun(label: string): RunScore {
     out.agreedTotal += agreed.length;
     out.agreedFound += agreed.length - missed.length;
     out.cardsTotal += cards.length;
+    out.shownCards += cards.filter((c) => c.inRefs).length;
     out.nonsenseCards += cards.filter((c) => c.nonsense.length).length;
+  }
+  return out;
+}
+
+// The nonsense rules run on Moovit's and Google's own cards, each app's card
+// compared with the rest of that app's list. A rule that flags what they
+// choose to show measures taste, not nonsense (nonsense.ts), so this should
+// stay at or near zero.
+export function rulesOnReferences(date: string): Record<"moovit" | "google", { flagged: number; total: number }> {
+  const out = { moovit: { flagged: 0, total: 0 }, google: { flagged: 0, total: 0 } };
+  for (const { moovit, google } of loadReferences(date).values()) {
+    for (const [app, list] of [["moovit", moovit], ["google", google]] as const) {
+      out[app].total += list.length;
+      out[app].flagged += list.filter((o) => findNonsense(o, list).length).length;
+    }
   }
   return out;
 }

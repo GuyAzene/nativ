@@ -20,6 +20,9 @@ const date = a.trips[0].trip.date;
 // Cards are matched by what the rider sees: the rides and their lines.
 const key = (o: Option) => describe(o);
 const nonsenseCount = (t: TripScore) => t.cards.filter((c) => c.nonsense.length).length;
+// Cards neither Moovit nor Google shows: fewer is better.
+const unshown = (t: TripScore) => t.cards.filter((c) => !c.inRefs).length;
+const shown = (t: TripScore) => t.cards.length - unshown(t);
 const found = (t: TripScore) => t.agreed.length - t.missed.length;
 
 const rows: string[] = [];
@@ -38,12 +41,15 @@ for (let i = 0; i < a.trips.length; i++) {
 
   const dFound = found(tb) - found(ta);
   const dNonsense = nonsenseCount(tb) - nonsenseCount(ta);
-  const verdict = dFound > 0 || dNonsense < 0 ? (dFound < 0 || dNonsense > 0 ? "mixed" : "better") : dFound < 0 || dNonsense > 0 ? "worse" : "same";
+  const dUnshown = unshown(tb) - unshown(ta);
+  const gains = dFound > 0 || dNonsense < 0 || dUnshown < 0;
+  const losses = dFound < 0 || dNonsense > 0 || dUnshown > 0;
+  const verdict = gains ? (losses ? "mixed" : "better") : losses ? "worse" : "same";
   if (verdict === "better") tripsBetter++;
   if (verdict === "worse") tripsWorse++;
 
   rows.push(
-    `| ${ta.trip.name} | ${found(ta)}/${ta.agreed.length} → ${found(tb)}/${tb.agreed.length} | ${nonsenseCount(ta)}/${ta.cards.length} → ${nonsenseCount(tb)}/${tb.cards.length} | ${secs(ta)} → ${secs(tb)} | ${verdict} |`,
+    `| ${ta.trip.name} | ${found(ta)}/${ta.agreed.length} → ${found(tb)}/${tb.agreed.length} | ${shown(ta)}/${ta.cards.length} → ${shown(tb)}/${tb.cards.length} | ${nonsenseCount(ta)}/${ta.cards.length} → ${nonsenseCount(tb)}/${tb.cards.length} | ${secs(ta)} → ${secs(tb)} | ${verdict} |`,
   );
   if (appeared.length || disappeared.length || gained.length || lost.length) {
     const tag = (c: { nonsense: unknown[]; inRefs: boolean }) => (c.nonsense.length ? "✗" : c.inRefs ? "✓" : "·");
@@ -72,13 +78,14 @@ const report = [
   "| | " + before + " | " + after + " |",
   "|---|---|---|",
   `| Agreed routes found | ${a.agreedFound} of ${a.agreedTotal} (${pct(a.agreedFound, a.agreedTotal)}%) | ${b.agreedFound} of ${b.agreedTotal} (${pct(b.agreedFound, b.agreedTotal)}%) |`,
+  `| Cards Moovit or Google also show | ${a.shownCards} of ${a.cardsTotal} (${pct(a.shownCards, a.cardsTotal)}%) | ${b.shownCards} of ${b.cardsTotal} (${pct(b.shownCards, b.cardsTotal)}%) |`,
   `| Nonsense cards | ${a.nonsenseCards} of ${a.cardsTotal} (${pct(a.nonsenseCards, a.cardsTotal)}%) | ${b.nonsenseCards} of ${b.cardsTotal} (${pct(b.nonsenseCards, b.cardsTotal)}%) |`,
   `| Response time p50 | ${p50(a)} | ${p50(b)} |`,
   "",
   `Trips better: ${tripsBetter}, worse: ${tripsWorse}, the rest same or mixed.`,
   "",
-  "| Trip | Agreed found | Nonsense cards | Seconds | |",
-  "|---|---|---|---|---|",
+  "| Trip | Agreed found | Cards the apps show too | Nonsense cards | Seconds | |",
+  "|---|---|---|---|---|---|",
   ...rows,
   "",
   "## What changed, trip by trip",

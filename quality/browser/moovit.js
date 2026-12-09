@@ -1,51 +1,98 @@
-// Paste into the browser console on a Moovit trip-plan page (see `bun quality/src/links.ts`).
-// Returns one line per suggested route:
-//   "49 min | 8:45 AM-9:31 AM | bus:47/48 > bus:178"
-// The first time is when you board the first vehicle (Moovit shows "Leaves at").
-// Walking-only and bike routes are skipped.
+// Paste into the browser console on a Moovit trip-plan page (links from
+// `bun quality/src/links.ts`). Returns every route Moovit suggests, each one
+// opened, with all it shows:
+//   - the card as listed: its text (duration, arrival, fare, the lines, where
+//     you board) and its legs (an icon and the text next to it, so walks
+//     carry their minutes and rides their lines);
+//   - the route's own page: the header (duration, fare, leave and arrive
+//     times) and every step. A walk has the stop's name, its ID (the stop
+//     code in MoT's feed), metres and minutes. A wait lists every line that
+//     works, where each one heads, and the next departures. A ride has the
+//     stop you get off at, its ID, the stops and minutes ridden, the fare.
+// Steps are kept as Moovit's text (its first line says what the step is:
+// "Walk to", "Wait for", "Ride to"), plus the step's icon and each line's
+// icon, line and headsign; quality/src/refs.ts reads them into routes.
+// Moovit's class names carry a build hash; the selectors match only the
+// stable part ("SuggestedRoute-module"). If this returns no cards, the page
+// changed and this script needs updating.
 (async () => {
-  const routesOnPage = () =>
-    [...document.querySelectorAll('[class*="SuggestedRoute-module"][class*="__route"]')];
-  // Routes load one by one, a few seconds after the page. Wait until the list
-  // stops growing for 2 seconds (giving up after ~15s).
-  let count = -1;
-  for (let i = 0, stable = 0; i < 30 && stable < 4; i++) {
-    await new Promise((r) => setTimeout(r, 500));
-    const now = routesOnPage().length;
-    stable = now > 0 && now === count ? stable + 1 : 0;
-    count = now;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (test, ms) => {
+    for (let t = 0; t < ms; t += 250) {
+      const v = test();
+      if (v) return v;
+      await sleep(250);
+    }
+    return null;
+  };
+  const routes = () => [...document.querySelectorAll('[class*="SuggestedRoute-module"][class*="__route"]')];
+  const routePage = () => document.querySelector('[class*="ItineraryMainView-module"][class*="__container"]');
+  const backButton = () => [...document.querySelectorAll("button, a, [role=button]")].find((e) => /^\s*Back\s*$/.test(e.innerText));
+
+  // Routes load one by one after the page, sometimes seconds apart: wait
+  // until the list has not changed for 4 seconds (at most 30 seconds).
+  let last = "";
+  for (let i = 0, same = 0; i < 60 && same < 8; i++) {
+    await sleep(500);
+    const now = routes().map((r) => r.innerText).join("|");
+    same = now && now === last ? same + 1 : 0;
+    last = now;
   }
 
-  // Trains and light rail are drawn with an embedded operator logo (a data: image)
-  // instead of a named icon. We recognise those logos by a short fingerprint.
-  const fingerprint = (s) => { let x = 5381; for (let i = 0; i < s.length; i++) x = ((x * 33) ^ s.charCodeAt(i)) >>> 0; return x.toString(36); };
-  const LOGOS = { axgqkm: "rail" }; // axgqkm = Israel Railways
-  const modeOf = (iconSrc) => {
-    if (iconSrc.startsWith("data:")) return LOGOS[fingerprint(iconSrc)] || "logo#" + fingerprint(iconSrc);
-    const name = (iconSrc.match(/routeTypes\/([A-Za-z_]+)/) || [])[1] || "?";
-    if (/bicycle|bike|scooter/i.test(name)) return null; // bike routes are dropped
-    if (/walk/i.test(name)) return "walk";
-    if (/light|tram|metro|subway|carmelit/i.test(name)) return "lightrail";
-    if (/rail|train/i.test(name)) return "rail";
-    if (/bus|shuttle|taxi|sherut/i.test(name)) return "bus";
-    return name;
+  // Trains, light rail and cable cars are drawn with an operator logo (a
+  // data: image); it is named by a short fingerprint of the image. Other
+  // icons by their file name ("bus", "walk", "street").
+  const fingerprint = (s) => {
+    let x = 5381;
+    for (let i = 0; i < s.length; i++) x = ((x * 33) ^ s.charCodeAt(i)) >>> 0;
+    return x.toString(36);
+  };
+  const icon = (img) => {
+    const src = (img && img.getAttribute("src")) || "";
+    if (!src) return "";
+    return src.startsWith("data:") ? "logo#" + fingerprint(src) : (src.match(/\/([\w-]+)\.(svg|png)/) || [])[1] || "?";
   };
 
-  return routesOnPage().map((route) => {
-    const text = route.innerText;
-    const allLegs = [...route.querySelectorAll('img[src*="routeTypes"], img[src^="data:"]')].map((icon) => {
-      let box = icon.parentElement;
+  const listed = (route) => ({
+    text: route.innerText,
+    legs: [...route.querySelectorAll('img[src*="routeTypes"], img[src^="data:"]')].map((img) => {
+      let box = img.parentElement;
       for (let i = 0; i < 4 && box && !box.innerText.trim(); i++) box = box.parentElement;
-      const lines = (box?.innerText || "").split("/").map((s) => s.trim()).filter(Boolean);
-      return { mode: modeOf(icon.getAttribute("src")), lines };
-    });
-    if (allLegs.some((l) => l.mode === null)) return null; // a bike route
-    const legs = allLegs.filter((l) => l.mode !== "walk"); // walks between rides aren't listed
-    if (legs.length === 0) return null; // walking-only route
-    const dur = (text.match(/(\d+ hr\s*)?(\d+ min)?/) || [""])[0].trim() || "?";
-    const board = (text.match(/Leaves at ([\d:]+ [AP]M)/) || [])[1] || "?";
-    const arrive = (text.match(/Arrive at ([\d:]+ [AP]M)/) || [])[1] || "?";
-    // Train line names differ between apps, so trains are recorded as just "rail".
-    return `${dur} | ${board}-${arrive} | ` + legs.map((l) => (l.mode === "rail" ? "rail" : l.mode + ":" + (l.lines.join("/") || "?"))).join(" > ");
-  }).filter(Boolean);
+      return { icon: icon(img), text: (box?.innerText || "").trim() };
+    }),
+  });
+
+  const steps = () =>
+    [...routePage().querySelectorAll('section[class*="routeStep"]')].map((s) => ({
+      icon: icon(s.querySelector('[class*="typeIcon"] img')),
+      lines: [...s.querySelectorAll('[class*="lineIcon"]')].map((l) => {
+        const row = l.closest('[class*="multiOptionRow"], [class*="stepOption"]') || l.parentElement;
+        return {
+          icon: icon(l.querySelector("img")),
+          line: l.innerText.trim(),
+          headsign: row?.querySelector('[class*="stepSubtitle"]')?.innerText.trim() || "",
+        };
+      }),
+      text: s.innerText.trim(),
+    }));
+
+  const count = routes().length;
+  const cards = [];
+  for (let i = 0; i < count; i++) {
+    const route = routes()[i];
+    if (!route) break;
+    const card = listed(route);
+    (route.querySelector('[class*="routeInner"]') || route).click();
+    if (await until(() => routePage()?.querySelector('section[class*="routeStep"]'), 8000)) {
+      await sleep(500); // the steps fill in after the header
+      const text = routePage().innerText;
+      card.header = text.slice(0, text.indexOf("Start from")).trim();
+      card.steps = steps();
+    }
+    cards.push(card);
+    backButton()?.click();
+    await until(() => !routePage() && routes().length >= count, 8000);
+    await sleep(300);
+  }
+  return { app: "moovit", page: location.pathname, cards };
 })();

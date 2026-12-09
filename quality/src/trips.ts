@@ -1,19 +1,30 @@
-// The list of test trips lives in quality/trips.json. This file just loads it.
+// The test trips live in quality/trips/<date>.json, one file per test date.
+// This file loads one: the newest, or the one QUALITY_DATE names
+// (QUALITY_DATE=2026-12-09 bun quality/src/report.ts baseline).
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type Trip = {
   id: string;
   name: string;
+  focus?: string; // what the trip is there to test: "train", "light rail TLV", ...
   from: [number, number]; // [lat, lon]
   to: [number, number];
-  time: string; // "HH:MM", Israel local time, on the date in trips.json
+  time: string; // "HH:MM", Israel local time, on the date in the file
   date: string; // "YYYY-MM-DD"
 };
 
-export function loadTrips(): Trip[] {
-  const file = JSON.parse(readFileSync(join(import.meta.dir, "..", "trips.json"), "utf8"));
+const dir = join(import.meta.dir, "..", "trips");
+
+export function testDate(): string {
+  if (process.env.QUALITY_DATE) return process.env.QUALITY_DATE;
+  const dates = readdirSync(dir).filter((f) => /^\d{4}-\d\d-\d\d\.json$/.test(f)).sort();
+  return dates[dates.length - 1].slice(0, 10);
+}
+
+export function loadTrips(date = testDate()): Trip[] {
+  const file = JSON.parse(readFileSync(join(dir, `${date}.json`), "utf8"));
   return file.trips.map((t: Omit<Trip, "date">) => ({ ...t, date: file.date }));
 }
 

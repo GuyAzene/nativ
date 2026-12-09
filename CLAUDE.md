@@ -42,10 +42,12 @@ ideas only. Don't copy its fixes; understand the problem and design again.
 
 ## Route quality
 
-Measured, not eyeballed, with `quality/` (see its README): nonsense cards
-and routes that both Moovit and Google show. The bar is
-`quality/captures/2026-12-09.baseline.jsonl`, the old system on the test
-date: 42 of 56 agreed routes, 30 of 100 cards nonsense.
+Measured, not eyeballed, with `quality/` (see its README): routes that both
+Moovit and Google show, cards they show too, and nonsense cards. Moovit is
+the standard: a nonsense rule that flags Moovit's own choices is wrong. The
+bar is `quality/captures/2026-12-09.baseline.jsonl`, the old system on the
+test date: 42 of 56 agreed routes, 70 of 100 cards that Moovit or Google
+also show, 4 of 100 cards nonsense.
 
 Never write routing logic that copies a test rule: the score improves and
 proves nothing. Explain every difference from Moovit and Google by a real

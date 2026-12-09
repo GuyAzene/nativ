@@ -9,18 +9,20 @@
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, transfers, type Option } from "./option";
-import { pct, root, scoreRun } from "./score";
+import { pct, root, rulesOnReferences, sameRoute, scoreRun, uniqueRoutes } from "./score";
 
 const label = process.argv[2] ?? "nativ";
 const run = scoreRun(label);
 const date = run.trips[0].trip.date;
+const check = rulesOnReferences(date);
 
 const summaryRows: string[] = [];
 const details: string[] = [];
 for (const t of run.trips) {
   const nonsenseHere = t.cards.filter((c) => c.nonsense.length).length;
+  const shownHere = t.cards.filter((c) => c.inRefs).length;
   summaryRows.push(
-    `| ${t.trip.name} | ${t.trip.time} | ${t.agreed.length - t.missed.length}/${t.agreed.length} | ${nonsenseHere}/${t.cards.length} |`,
+    `| ${t.trip.name} | ${t.trip.time} | ${t.agreed.length - t.missed.length}/${t.agreed.length} | ${shownHere}/${t.cards.length} | ${nonsenseHere}/${t.cards.length} |`,
   );
   const nativLines = t.cards.map(({ option: o, nonsense, inRefs }) => {
     const tag = nonsense.length ? "✗" : inRefs ? "✓" : "·";
@@ -46,18 +48,47 @@ for (const t of run.trips) {
   );
 }
 
+// The same numbers by what each trip is there to test (trains, light rail,
+// the cable cars...), plus how many of Moovit's own routes Nativ shows:
+// Moovit is the standard, and on the rarer modes Google often has no answer.
+const focusRows: string[] = [];
+const focuses = [...new Set(run.trips.map((t) => t.trip.focus).filter(Boolean))] as string[];
+for (const focus of focuses) {
+  const ts = run.trips.filter((t) => t.trip.focus === focus);
+  const sum = (f: (t: (typeof ts)[number]) => number) => ts.reduce((n, t) => n + f(t), 0);
+  const agreed = sum((t) => t.agreed.length);
+  const found = sum((t) => t.agreed.length - t.missed.length);
+  const moovit = sum((t) => uniqueRoutes(t.moovit).length);
+  const moovitFound = sum((t) => uniqueRoutes(t.moovit).filter((m) => t.cards.some((c) => sameRoute(c.option, m))).length);
+  const cards = sum((t) => t.cards.length);
+  const shown = sum((t) => t.cards.filter((c) => c.inRefs).length);
+  const nonsense = sum((t) => t.cards.filter((c) => c.nonsense.length).length);
+  focusRows.push(`| ${focus} | ${ts.length} | ${found}/${agreed} | ${moovitFound}/${moovit} | ${shown}/${cards} | ${nonsense}/${cards} |`);
+}
+
 const report = [
   `# Route quality report: ${date} (${label})`,
   "",
   `${run.trips.length} trips. Nativ compared with what Moovit and Google showed for the same trip and time.`,
   "",
   `- **Routes both apps agree on that Nativ also shows:** ${run.agreedFound} of ${run.agreedTotal} (${pct(run.agreedFound, run.agreedTotal)}%)`,
+  `- **Nativ cards that Moovit or Google also show:** ${run.shownCards} of ${run.cardsTotal} (${pct(run.shownCards, run.cardsTotal)}%)`,
   `- **Nativ cards that make no sense:** ${run.nonsenseCards} of ${run.cardsTotal} (${pct(run.nonsenseCards, run.cardsTotal)}%)`,
   "",
+  `Check of the nonsense rules on the apps' own lists (should be about zero): Moovit ${check.moovit.flagged} of ${check.moovit.total} cards, Google ${check.google.flagged} of ${check.google.total}.`,
+  "",
+  ...(focusRows.length
+    ? [
+        "| What the trips test | Trips | Agreed routes Nativ has | Moovit's routes Nativ has | Cards the apps show too | Nonsense cards |",
+        "|---|---|---|---|---|---|",
+        ...focusRows,
+        "",
+      ]
+    : []),
   "Legend for Nativ cards: ✓ also shown by Moovit or Google · · only Nativ shows it · ✗ breaks a common-sense rule",
   "",
-  "| Trip | Time | Agreed routes Nativ has | Nonsense cards |",
-  "|---|---|---|---|",
+  "| Trip | Time | Agreed routes Nativ has | Cards the apps show too | Nonsense cards |",
+  "|---|---|---|---|---|",
   ...summaryRows,
   "",
   "## Trip by trip",

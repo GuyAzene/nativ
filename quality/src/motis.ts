@@ -35,7 +35,8 @@ const saved = args.includes("--saved");
 const LABEL = args.find((a) => !a.includes("=") && !a.startsWith("--")) ?? "motis";
 const extra = args.filter((a) => a.includes("=")).map((a) => a.split(/=(.*)/s).slice(0, 2) as [string, string]);
 
-// Nativ's search options. They live here until Nativ has an API to send them.
+// The options MOTIS alone is scored with. Nativ's own searches, and the
+// choosing on top of them, are in plan/ (scored with cards.ts).
 const SEARCH: Record<string, string> = {
   // Changes between stops follow the streets (motis/config.yml builds them).
   // Without it they are straight lines of at most 100 m.
@@ -45,7 +46,9 @@ const SEARCH: Record<string, string> = {
   // 18-min walk from the Sira interchange stop to Herzliya Pituah.
   maxPreTransitTime: "1200",
   maxPostTransitTime: "1200",
-  // Up to 5 other lines that make the same ride, like Moovit's "47/48".
+  // Up to 5 other connections that could replace each ride. MOTIS includes
+  // ones from other stops; toOption keeps only other lines between the same
+  // two stops, like Moovit's "47/48".
   numLegAlternatives: "5",
 };
 
@@ -74,14 +77,31 @@ const israelTime = (iso: string) =>
   new Date(iso).toLocaleTimeString("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit" });
 
 // One MOTIS itinerary as one option. A bus ride lists its own line plus the
-// lines MOTIS offers as alternatives for that ride (only when the request
-// asks for numLegAlternatives), like Moovit's "47/48".
-function toOption(it: any): Option {
+// other lines between the same two stops, like Moovit's "47/48". They come
+// from MOTIS's alternatives for the ride (only when the request asks for
+// numLegAlternatives). MOTIS's alternatives are any connection that fits the
+// rest of the journey: some board at another stop after a long walk, some
+// would mean leaving home before the asked time. Those are left out, so a
+// card never names a line the rider can't take from where it says.
+// `cardLines`, when given, are the lines per ride instead (plan/'s cards).
+export function toOption(it: any, askedMs: number, cardLines?: string[][]): Option {
   const rides: Ride[] = it.legs
     .filter((l: any) => !STREET.has(l.mode))
-    .map((leg: any) => {
+    .map((leg: any, i: number) => {
       const mode = MODES[leg.mode] ?? "other";
-      const alternatives = (leg.alternatives ?? []).flat().filter((a: any) => !STREET.has(a.mode));
+      if (cardLines) {
+        return {
+          mode,
+          lines: mode === "bus" ? cardLines[i] : [],
+          minutes: Math.round(leg.duration / 60),
+          from: { name: leg.from.name, lat: leg.from.lat, lon: leg.from.lon },
+          to: { name: leg.to.name, lat: leg.to.lat, lon: leg.to.lon },
+        };
+      }
+      const alternatives = (leg.alternatives ?? [])
+        .filter((a: any[]) => Date.parse(a[0].startTime) >= askedMs)
+        .map((a: any[]) => a.find((l) => !STREET.has(l.mode)))
+        .filter((a: any) => a && a.from.stopId === leg.from.stopId && a.to.stopId === leg.to.stopId);
       const lines = [leg, ...alternatives].map((l: any) => l.routeShortName).filter(Boolean);
       return {
         mode,
@@ -130,7 +150,7 @@ if (import.meta.main) {
     if (existsSync(capture)) for (const l of readLines(capture)) seconds.set(JSON.parse(l).trip, JSON.parse(l).seconds);
     const lines = trips.map((trip) => {
       const file = join(rawDir, `${trip.id}.json`);
-      const all = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).itineraries.map(toOption) : [];
+      const all = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).itineraries.map((it: any) => toOption(it, departureMs(trip))) : [];
       return JSON.stringify({ trip: trip.id, app: "nativ", seconds: seconds.get(trip.id), journeys: all.length, options: oneCardPerRoute(all) });
     });
     writeFileSync(capture, lines.join("\n") + "\n");
@@ -160,7 +180,7 @@ if (import.meta.main) {
     const seconds = (performance.now() - started) / 1000;
     const body = res.ok ? await res.json() : null;
     if (body) writeFileSync(join(rawDir, `${trip.id}.json`), JSON.stringify(body));
-    const all = (body?.itineraries ?? []).map(toOption);
+    const all = (body?.itineraries ?? []).map((it: any) => toOption(it, departureMs(trip)));
     const options = oneCardPerRoute(all);
     console.log(
       `${trip.id.padEnd(22)} ${String(all.length).padStart(2)} journeys, ${String(options.length).padStart(2)} cards  ${seconds.toFixed(1)}s` +
