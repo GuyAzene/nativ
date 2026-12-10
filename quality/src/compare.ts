@@ -80,6 +80,8 @@ const report = [
   `| Agreed routes found | ${a.agreedFound} of ${a.agreedTotal} (${pct(a.agreedFound, a.agreedTotal)}%) | ${b.agreedFound} of ${b.agreedTotal} (${pct(b.agreedFound, b.agreedTotal)}%) |`,
   `| Cards Moovit or Google also show | ${a.shownCards} of ${a.cardsTotal} (${pct(a.shownCards, a.cardsTotal)}%) | ${b.shownCards} of ${b.cardsTotal} (${pct(b.shownCards, b.cardsTotal)}%) |`,
   `| Nonsense cards | ${a.nonsenseCards} of ${a.cardsTotal} (${pct(a.nonsenseCards, a.cardsTotal)}%) | ${b.nonsenseCards} of ${b.cardsTotal} (${pct(b.nonsenseCards, b.cardsTotal)}%) |`,
+  `| Lines Moovit lists too | ${a.linesMoovitToo} of ${a.linesListed} (${pct(a.linesMoovitToo, a.linesListed)}%) | ${b.linesMoovitToo} of ${b.linesListed} (${pct(b.linesMoovitToo, b.linesListed)}%) |`,
+  `| Pairs of cards that are one route | ${a.repeats} | ${b.repeats} |`,
   `| Response time p50 | ${p50(a)} | ${p50(b)} |`,
   "",
   `Trips better: ${tripsBetter}, worse: ${tripsWorse}, the rest same or mixed.`,

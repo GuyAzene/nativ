@@ -74,6 +74,8 @@ const report = [
   `- **Routes both apps agree on that Nativ also shows:** ${run.agreedFound} of ${run.agreedTotal} (${pct(run.agreedFound, run.agreedTotal)}%)`,
   `- **Nativ cards that Moovit or Google also show:** ${run.shownCards} of ${run.cardsTotal} (${pct(run.shownCards, run.cardsTotal)}%)`,
   `- **Nativ cards that make no sense:** ${run.nonsenseCards} of ${run.cardsTotal} (${pct(run.nonsenseCards, run.cardsTotal)}%)`,
+  `- **Lines on Nativ's bus rides that Moovit lists too** (cards Moovit also shows): ${run.linesMoovitToo} of ${run.linesListed} (${pct(run.linesMoovitToo, run.linesListed)}%)`,
+  `- **Pairs of Nativ cards that are one route:** ${run.repeats}`,
   "",
   `Check of the nonsense rules on the apps' own lists (should be about zero): Moovit ${check.moovit.flagged} of ${check.moovit.total} cards, Google ${check.google.flagged} of ${check.google.total}.`,
   "",

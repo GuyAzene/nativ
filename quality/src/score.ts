@@ -9,6 +9,13 @@
 //     show. The first number asks "do we have what they have", this one asks
 //     "do we show what they would".
 //   - nonsense cards: cards that break a common-sense rule (nonsense.ts).
+// And two that keep the first two honest. A route matches on any one shared
+// line, so a card that lists lines not running between its stops matches
+// more, and two cards for one route count twice:
+//   - lines Moovit lists too: on this run's cards that Moovit also shows,
+//     the lines of each bus ride that Moovit's card lists too;
+//   - repeated cards: pairs of this run's cards on one trip that are one
+//     route.
 
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +40,8 @@ export type TripScore = {
   missed: Option[]; // ...that this run doesn't
   cards: CardResult[];
   seconds?: number; // how long the API took for this trip
+  lines: { listed: number; moovitToo: number }; // on bus rides of cards Moovit also shows
+  repeats: number; // pairs of cards that are one route
 };
 
 export type RunScore = {
@@ -43,6 +52,9 @@ export type RunScore = {
   cardsTotal: number;
   shownCards: number; // cards Moovit or Google also show
   nonsenseCards: number;
+  linesListed: number;
+  linesMoovitToo: number;
+  repeats: number;
 };
 
 export function sameRide(a: Ride, b: Ride): boolean {
@@ -99,7 +111,7 @@ export function scoreRun(label: string): RunScore {
   const date = trips[0].date;
   const refs = loadReferences(date);
   const run = loadRun(date, label);
-  const out: RunScore = { label, trips: [], agreedTotal: 0, agreedFound: 0, cardsTotal: 0, shownCards: 0, nonsenseCards: 0 };
+  const out: RunScore = { label, trips: [], agreedTotal: 0, agreedFound: 0, cardsTotal: 0, shownCards: 0, nonsenseCards: 0, linesListed: 0, linesMoovitToo: 0, repeats: 0 };
 
   for (const trip of trips) {
     const { moovit = [], google = [] } = refs.get(trip.id) ?? {};
@@ -112,14 +124,37 @@ export function scoreRun(label: string): RunScore {
       nonsense: findNonsense(option, known),
       inRefs: [...moovit, ...google].some((r) => sameRoute(option, r)),
     }));
-    out.trips.push({ trip, moovit, google, agreed, missed, cards, seconds: run.get(trip.id)?.seconds });
+    const lines = linesMoovitToo(mine, moovit);
+    const repeats = mine.reduce((n, o, i) => n + mine.slice(i + 1).filter((p) => sameRoute(o, p)).length, 0);
+    out.trips.push({ trip, moovit, google, agreed, missed, cards, seconds: run.get(trip.id)?.seconds, lines, repeats });
     out.agreedTotal += agreed.length;
     out.agreedFound += agreed.length - missed.length;
     out.cardsTotal += cards.length;
     out.shownCards += cards.filter((c) => c.inRefs).length;
     out.nonsenseCards += cards.filter((c) => c.nonsense.length).length;
+    out.linesListed += lines.listed;
+    out.linesMoovitToo += lines.moovitToo;
+    out.repeats += repeats;
   }
   return out;
+}
+
+// For each card Moovit also shows (its card for the same route that shares
+// the most lines), each bus ride's lines that Moovit's card lists too.
+function linesMoovitToo(mine: Option[], moovit: Option[]): { listed: number; moovitToo: number } {
+  let listed = 0, moovitToo = 0;
+  const shared = (a: Ride, b: Ride) => (a.mode === "bus" && b.mode === "bus" ? a.lines.filter((l) => b.lines.includes(l)).length : 0);
+  for (const o of mine) {
+    const same = moovit.filter((m) => sameRoute(o, m));
+    if (!same.length) continue;
+    const m = same.reduce((best, x) => (o.rides.reduce((n, r, i) => n + shared(r, x.rides[i]), 0) > o.rides.reduce((n, r, i) => n + shared(r, best.rides[i]), 0) ? x : best));
+    o.rides.forEach((r, i) => {
+      if (r.mode !== "bus" || m.rides[i].mode !== "bus" || !r.lines.length || !m.rides[i].lines.length) return;
+      listed += r.lines.length;
+      moovitToo += shared(r, m.rides[i]);
+    });
+  }
+  return { listed, moovitToo };
 }
 
 // The nonsense rules run on Moovit's and Google's own cards, each app's card

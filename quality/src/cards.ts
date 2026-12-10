@@ -12,7 +12,7 @@ import { loadTrips, departureMs } from "./trips";
 import { root } from "./score";
 import { toOption } from "./motis";
 import { plan } from "../../plan/src/plan";
-import { db } from "../../plan/src/lines";
+import { db } from "../../plan/src/timetable";
 
 const LABEL = process.argv[2] ?? "cards";
 const trips = loadTrips();
@@ -23,7 +23,7 @@ for (const trip of trips) {
   const started = performance.now();
   const cards = await plan(trip.from, trip.to, at);
   const seconds = (performance.now() - started) / 1000;
-  const options = cards.map((c) => toOption(c.journey, at.getTime(), c.lines));
+  const options = cards.map((c) => toOption(c.journey, at.getTime(), c.rides.map((r) => [...new Set(r.lines.map((l) => l.sign).filter(Boolean))])));
   console.log(`${trip.id.padEnd(22)} ${String(cards.length).padStart(2)} cards  ${seconds.toFixed(2)}s`);
   lines.push(JSON.stringify({ trip: trip.id, app: "nativ", seconds: Number(seconds.toFixed(2)), options }));
 }

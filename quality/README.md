@@ -19,6 +19,16 @@ real trips, checked three ways:
    own lists: a rule that flags what they choose to show measures taste, not
    nonsense.
 
+Two more numbers keep the first two honest. Two routes match when they
+share any one line on each bus ride, so a card that lists lines which don't
+run between its stops matches more, and two cards for one route count
+twice:
+
+4. **Lines Moovit lists too**: on Nativ's cards that Moovit also shows, the
+   lines of each bus ride that Moovit's card lists too.
+5. **Repeated cards**: pairs of Nativ's cards on one trip that are one
+   route.
+
 ## Files
 
 | Path | What it is |
@@ -87,7 +97,7 @@ answered 403 for a while (twice). With a minute's pause between trips, 27
 trips in a row went through.
 Steps 2 and 3 take seconds, so run them after every routing change.
 
-The report gives the three numbers, then the same numbers by what the trips
+The report gives the five numbers, then the first three by what the trips
 test (trains, light rail, the cable cars), with one more column: how many of
 Moovit's own routes Nativ shows. Moovit is the standard, and on the rarer
 modes Google often has no answer, so "agreed" routes are few there.
