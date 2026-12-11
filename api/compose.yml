@@ -1,0 +1,34 @@
+# Nativ's API on guy-cloud, deployed by Dokploy from this file (README.md):
+#
+#   api      the API (Dockerfile). No public port: only the tunnel reaches it.
+#   tunnel   Cloudflare's tunnel: api.nativ-app.com to http://api:3000, over
+#            HTTPS, without opening a port on guy-cloud.
+#
+# The secrets come from Infisical through Dokploy's environment, by name only:
+# MOT_SIRI_BASE_URL, MOT_SIRI_KEY, NATIV_API_TOKEN, CLOUDFLARE_TUNNEL_TOKEN.
+
+services:
+  api:
+    build: .
+    restart: unless-stopped
+    environment:
+      MOT_SIRI_BASE_URL: ${MOT_SIRI_BASE_URL}
+      MOT_SIRI_KEY: ${MOT_SIRI_KEY}
+      NATIV_API_TOKEN: ${NATIV_API_TOKEN}
+    networks: [inside]
+    # guy-cloud is shared: the API uses 0.1 to 0.2 GB.
+    mem_limit: 512m
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on: [api]
+    networks: [inside]
+    mem_limit: 256m
+
+networks:
+  # The two talk only to each other (and out to the internet).
+  inside: {}

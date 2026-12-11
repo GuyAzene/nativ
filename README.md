@@ -17,6 +17,7 @@ that every piece is understood and has a reason to exist. The old design
 | `plan/` | From two places and a time to a few cards: MOTIS's journeys, one change stop for each pair of buses, a pool of cards (each ride with every line that works and its times), then the choosing. Start with `plan/README.md`. | Working, no API yet |
 | `scripts/refresh.sh` | The refresh: MoT's new feed, into the database, then into MOTIS. A bad feed leaves yesterday's data. | Working, run by hand |
 | `quality/` | The route test: real trips compared with what Moovit and Google show (27 on 2026-12-09, 62 on 2026-12-14 with trains and light rail). | Working |
+| `api/` | The API on guy-cloud, deployed by Dokploy. Today only live arrivals from MoT's SIRI service, which answers only from guy-cloud. Start with `api/README.md`. | Built, not deployed yet |
 | `apps/ios/` | The iPhone app (SwiftUI). | Unchanged |
 
 ## What comes next
