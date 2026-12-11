@@ -4,8 +4,8 @@ A public transport app for Israel: a cleaner, faster Moovit.
 
 It is being rebuilt from scratch (December 2026), one piece at a time, so
 that every piece is understood and has a reason to exist. The old design
-(OTP as the router, a curation layer on top, Dokploy hosting) is on the
-`main` branch, kept only as a source of ideas.
+(OTP as the router, a curation layer on top, Dokploy hosting) is at the tag
+`old-design`, kept only as a source of ideas.
 
 ## What's here
 
@@ -30,8 +30,9 @@ rest (71% of cards also shown by Moovit or Google against 70%, no nonsense
 card against 4, 93% of the lines on its cards listed by Moovit too against
 89%, no route shown twice against 7). Next: an API for the app.
 
-Static timetable only for now. Live data, the Tel Aviv weekend buses and
-fares come later.
+Routes use the static timetable only for now. The one live piece is
+arrivals at a stop, passed through from MoT by `api/`. The Tel Aviv weekend
+buses and fares come later.
 
 ## Run it
 

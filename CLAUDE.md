@@ -4,8 +4,9 @@ A public transport app for Israel (a cleaner, faster Moovit). Solo project.
 Read README.md for the map of the repo; this file is the rules.
 
 Nativ is being rebuilt from scratch (December 2026). The old design (OTP,
-the curation layer, Dokploy, the nightly job) is on `main`, as a source of
-ideas only. Don't copy its fixes; understand the problem and design again.
+the curation layer, the old Dokploy stack, the nightly job) is at the tag
+`old-design`, as a source of ideas only. Don't copy its fixes; understand
+the problem and design again.
 
 ## Rules
 
@@ -15,9 +16,11 @@ ideas only. Don't copy its fixes; understand the problem and design again.
   change.
 - **No new infrastructure** (services, databases, tooling) without asking
   Guy. Today that means Postgres and MOTIS (`motis/`), both in Docker on
-  Guy's Mac (`compose.yml`).
-- **Static only for now.** No live data (SIRI) and no history. The Tel Aviv
-  weekend feed and fares come later.
+  Guy's Mac (`compose.yml`), and the API (`api/`) on guy-cloud, deployed by
+  Dokploy behind a Cloudflare tunnel.
+- **Routing is static only for now.** The only live data is `api/` passing
+  MoT's SIRI arrivals through; nothing keeps it, and there is no history. The
+  Tel Aviv weekend feed and fares come later.
 - **MoT's current feed only** (`israel-public-transportation.zip`). MoT says
   the new format (`Gtfs_10_days.zip`) is for testing only; that work lives in
   `db/beta/`, on its own database, never `nativ`.

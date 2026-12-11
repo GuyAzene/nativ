@@ -58,7 +58,7 @@ forward from time to time, and both apps are captured again.
 - **2026-12-09** (Wednesday), every trip at 09:00: the first set, 27 trips.
   Its captures are one line per card (duration, times, lines).
   `captures/2026-12-09.baseline.jsonl` is the old system (OTP plus curation,
-  the `main` branch) on that date. It is the bar: 42 of 57 agreed routes
+  the tag `old-design`) on that date. It is the bar: 42 of 57 agreed routes
   shown, 70 of 100 cards that Moovit or Google also show, 4 of 100 cards
   nonsense. Score against it with `QUALITY_DATE=2026-12-09`.
   Corrected on 2026-12-09 (evening): that first capture script read 5 of Moovit's

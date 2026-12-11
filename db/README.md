@@ -1,8 +1,8 @@
 # db: the new Nativ database
 
 Built from scratch, one piece at a time. Every table here needs a reason
-that fits in one sentence. The old database code (`infra/postgres` on the
-`main` branch) is only a source of ideas.
+that fits in one sentence. The old database code (`infra/postgres` at the
+tag `old-design`) is only a source of ideas.
 
 It runs as the `db` service in `compose.yml` at the root: one plain
 Postgres 18 called `nativ-db`, on port 5433, reachable from this Mac only.
