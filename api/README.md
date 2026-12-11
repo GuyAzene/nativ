@@ -40,6 +40,8 @@ without it MoT answers with an empty body.
   in constant time. Without it the answer is 401, and MoT is not asked.
 - **No public port.** The API is on a network only the tunnel shares. The only
   way in from the internet is `api.nativ-app.com`, through Cloudflare.
+- **HTTPS only.** Cloudflare also answers plain http; the API refuses those
+  requests with 403, so a token is never accepted after crossing unencrypted.
 - **Only what the ICD allows.** Unknown parameters, bad values and requests
   the ICD forbids are refused with 400 before MoT is asked.
 - **The key stays inside.** MoT's address and key are only in the environment.

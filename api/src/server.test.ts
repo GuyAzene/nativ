@@ -77,6 +77,13 @@ test("MoT failing: 502 with no word of MoT's page, its address or the key", asyn
   expect(body).not.toContain("127.0.0.1");
 });
 
+test("a client that came in over plain http (Cloudflare's X-Forwarded-Proto): 403, and MoT is not asked", async () => {
+  const before = seen.length;
+  const r = await handle(new Request("http://x/siri/stop-monitoring?MonitoringRef=55555", { headers: { authorization: `Bearer ${TOKEN}`, "x-forwarded-proto": "http" } }), "1.1.1.1");
+  expect(r.status).toBe(403);
+  expect(seen.length).toBe(before);
+});
+
 test("MoT answering 200 with nothing: 502, and the next request asks again", async () => {
   reply = () => new Response("", { status: 200, headers: { "content-type": "application/json" } });
   expect((await get("/siri/stop-monitoring?MonitoringRef=44444")).status).toBe(502);

@@ -45,6 +45,10 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 export async function handle(req: Request, client: string): Promise<Response> {
   const url = new URL(req.url);
   if (req.method !== "GET") return json(405, { error: "only GET" });
+  // Cloudflare says how the client came in. Over plain http the token crossed
+  // the internet unencrypted, so the API refuses, and a client sent to http by
+  // mistake fails at once instead of working.
+  if (req.headers.get("x-forwarded-proto") === "http") return json(403, { error: "use https" });
   if (url.pathname === "/health") return new Response("ok");
   if (url.pathname !== "/siri/stop-monitoring") return json(404, { error: "not found" });
   if (!tokenOk(req.headers.get("authorization"))) return json(401, { error: "a valid token is needed" });
