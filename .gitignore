@@ -8,8 +8,15 @@ node_modules/
 .infisical-auth.env
 .infisical.json
 
-# Downloads: MoT's feed zips and unpacked files.
-/data/
+# Each folder's downloads and built data, kept next to the code that makes
+# them: MoT's feed (db/), MOTIS's street map and data (motis/), saved MOTIS
+# answers and the route research (quality/).
+/db/data/
+/db/beta/data/
+/motis/data/
+/quality/data/
+/quality/research/
+/scripts/refresh.lock/
 
 # Claude Code plugin skills (global, not project state).
 .claude/skills/

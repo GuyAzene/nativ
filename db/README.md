@@ -11,8 +11,13 @@ The old stack uses port 5432, so the two never meet.
 ## Files
 
 - `load-raw.sh`: downloads MoT's current feed (`israel-public-transportation.zip`,
-  republished every night) and loads every file into the `raw` schema, exactly
-  as shipped. About 20 seconds after the download.
+  republished every night) into `data/current/` and loads every file into the
+  `raw` schema, exactly as shipped. About 20 seconds after the download.
+- `data/` (never committed): the feed `load-raw.sh` downloads, unpacked in
+  `current/feed/`; MOTIS builds from the same zip. Also `next/`, the feed
+  published 2026-12-10, downloaded but not loaded, and MoT's other files from
+  2026-12-08 (fares, zones, Rav-Kav charging points, line clusters, the
+  dates of each trip).
 - `clean.sql`: builds the `clean` schema from `raw` by a list of named rules,
   each from the GTFS standard or MoT's document. One transaction, about a
   minute.

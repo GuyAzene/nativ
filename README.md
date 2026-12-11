@@ -18,7 +18,6 @@ that every piece is understood and has a reason to exist. The old design
 | `scripts/refresh.sh` | The refresh: MoT's new feed, into the database, then into MOTIS. A bad feed leaves yesterday's data. | Working, run by hand |
 | `quality/` | The route test: real trips compared with what Moovit and Google show (27 on 2026-12-09, 62 on 2026-12-14 with trains and light rail). | Working |
 | `apps/ios/` | The iPhone app (SwiftUI). | Unchanged |
-| `data/` | Downloads and built data. Never committed. | |
 
 ## What comes next
 

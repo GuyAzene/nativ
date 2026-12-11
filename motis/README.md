@@ -48,9 +48,10 @@ the test from 36 to 37 of 56 agreed routes
 again on Jabotinsky to Haifa port
 (`quality/reports/2026-12-14.compare.motis-2.11.4-osm-vs-motis-edge.md`).
 
-On disk (never committed): `data/osm/` (the street map) and, in
-`data/motis/`, `current/` (what the server reads), `old/` (the previous
-build, to go back by hand), `import.log`.
+On disk, in `motis/data/` (never committed): `osm/` (the street map),
+`current/` (what the server reads), `old/` (the previous build, to go back
+by hand), `import.log`, and `test/` (builds tried in the route research).
+The feed comes from `db/data/current/`, where `db/load-raw.sh` puts it.
 
 `scripts/refresh.sh` runs it after the database, with each new feed.
 
@@ -89,8 +90,8 @@ Pituah again among them
 (`quality/reports/2026-12-14.compare.motis-edge-vs-motis-edge-walk20.md`).
 
 To go back to the previous build (only while the image is the same, since
-each MOTIS version reads only its own data): `rm -rf data/motis/current &&
-mv data/motis/old data/motis/current && docker compose up -d --force-recreate motis`.
+each MOTIS version reads only its own data): `rm -rf motis/data/current &&
+mv motis/data/old motis/data/current && docker compose up -d --force-recreate motis`.
 
 To move to a MOTIS release: find its digest with
 `docker buildx imagetools inspect ghcr.io/motis-project/motis:<version>`,

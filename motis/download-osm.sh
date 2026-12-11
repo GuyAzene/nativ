@@ -12,7 +12,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 URL="https://download.geofabrik.de/asia/israel-and-palestine/israel-and-palestine-latest.osm.pbf"
-DIR="$REPO/data/osm"
+DIR="$REPO/motis/data/osm"
 PBF="$DIR/israel-and-palestine-latest.osm.pbf"
 
 mkdir -p "$DIR"

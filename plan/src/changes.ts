@@ -4,7 +4,7 @@
 // two cards for one way to go, or a stop that differs from one departure to
 // the next. Here every journey on the same two runs changes at the same
 // stop, chosen like Moovit and Google choose it, as far as it can be
-// measured (data/research/card-grouping-report.md, section 3):
+// measured (quality/research/card-grouping-report.md, section 3):
 //
 //   1. no walking: the stop where the first bus lets off is the one where
 //      the second boards (Moovit 93% of its changes, Google 92%);

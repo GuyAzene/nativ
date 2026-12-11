@@ -12,7 +12,7 @@
 // options (SEARCH below); any `name=value` after the label overrides one or
 // adds another (see MOTIS's openapi.yaml for the options).
 // Writes quality/captures/<date>.<label>.jsonl, and keeps every raw answer in
-// data/quality/<date>.<label>/ so it can be read again without asking again.
+// quality/data/<date>.<label>/ so it can be read again without asking again.
 //
 // Transitous (public MOTIS on MoT's feed) has rules
 // (https://transitous.org/api/): every request names the client and a way to
@@ -142,7 +142,7 @@ function oneCardPerRoute(options: Option[]): Option[] {
 if (import.meta.main) {
   const trips = loadTrips();
   const date = trips[0].date;
-  const rawDir = join(root, "..", "data", "quality", `${date}.${LABEL}`);
+  const rawDir = join(root, "data", `${date}.${LABEL}`);
   if (saved) {
     // Keep the timings measured when the answers were fetched.
     const capture = join(root, "captures", `${date}.${LABEL}.jsonl`);

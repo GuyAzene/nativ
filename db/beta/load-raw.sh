@@ -4,7 +4,7 @@
 # only (db/beta/README.md).
 #
 #   db/beta/load-raw.sh                    download the feed, then load it
-#   SKIP_DOWNLOAD=1 db/beta/load-raw.sh    load the zips already in data/mot/beta
+#   SKIP_DOWNLOAD=1 db/beta/load-raw.sh    load the zips already in db/beta/data
 #
 # It loads two of the packages MoT publishes (db/beta/FEED.md explains them):
 #   Gtfs_10_days.zip                 the GTFS feed in MoT's new format, 13 files
@@ -23,7 +23,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 BASE="https://gtfs.mot.gov.il/gtfsfiles"
 ZIPS="Gtfs_10_days.zip RouteNetworksByDate_10_Days.zip"
-DIR="$REPO/data/mot/beta"
+DIR="$REPO/db/beta/data"
 FEED="$DIR/feed"
 
 psql() { docker exec -i nativ-db psql -U nativ -d nativ_beta -v ON_ERROR_STOP=1 -qAt "$@"; }

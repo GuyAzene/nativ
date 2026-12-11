@@ -10,7 +10,7 @@
 // 369 then 126), and so does a pool by stops. Poles of one station are not
 // merged: Moovit's lists name only the lines of the exact pole, and merging
 // poles within 100 m made the lists less like Moovit's
-// (data/research/card-grouping-report.md, sections 3 and 4).
+// (quality/research/card-grouping-report.md, sections 3 and 4).
 
 import { ridesOf, STREET, WINDOW_MINUTES, type Journey, type Leg, type Place } from "./search";
 import { attractiveLines, type Line } from "./lines";

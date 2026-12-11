@@ -18,8 +18,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 
 # One refresh at a time. A lock left by a refresh that died is taken over.
-LOCK=data/refresh.lock
-mkdir -p data
+LOCK=scripts/refresh.lock
 if ! mkdir "$LOCK" 2> /dev/null; then
   if kill -0 "$(cat "$LOCK/pid" 2> /dev/null)" 2> /dev/null; then
     echo "another refresh is running (pid $(cat "$LOCK/pid"))" >&2

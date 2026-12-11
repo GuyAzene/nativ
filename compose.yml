@@ -54,7 +54,7 @@ services:
     ports:
       - "127.0.0.1:8090:8080"
     volumes:
-      - ./data/motis:/data:ro
+      - ./motis/data:/data:ro
 
   # The import that builds MOTIS's data from MoT's feed. motis/build.sh runs
   # it (`docker compose run motis-build`); `docker compose up` leaves it out.
@@ -64,9 +64,9 @@ services:
     command: ["/motis", "import", "-c", "/config.yml", "-d", "/data/new"]
     volumes:
       - ./motis/config.yml:/config.yml:ro
-      - ./data/mot/current:/feed:ro   # MoT's feed, from db/load-raw.sh
-      - ./data/osm:/osm:ro            # the street map, from motis/download-osm.sh
-      - ./data/motis:/data
+      - ./db/data/current:/feed:ro    # MoT's feed, from db/load-raw.sh
+      - ./motis/data/osm:/osm:ro      # the street map, from motis/download-osm.sh
+      - ./motis/data:/data
 
 volumes:
   db:

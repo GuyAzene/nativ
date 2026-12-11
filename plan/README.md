@@ -37,7 +37,7 @@ Needs MOTIS and the database running (README.md at the root).
 ## What a card is
 
 Moovit's unit, as measured on its captures
-(`data/research/card-grouping-report.md`, section 3, not committed):
+(`quality/research/card-grouping-report.md`, section 3, not committed):
 
 - **The exact stops.** A card is the stop where each ride boards and the
   stop where it lets off. Every line Moovit lists on a ride runs between

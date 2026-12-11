@@ -13,25 +13,25 @@
 #   - MOTIS loaded at least 99% of the feed's runs (the same 1% limit as the
 #     clean layer's too_much_dropped rule);
 #   - the timetable reaches at least a week ahead.
-# The previous data is kept in data/motis/old, to go back by hand.
+# The previous data is kept in motis/data/old, to go back by hand.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 
-NEW=data/motis/new
-LIVE=data/motis/current
-OLD=data/motis/old
-ZIP=data/mot/current/israel-public-transportation.zip
-OSM=data/osm/israel-and-palestine-latest.osm.pbf
+NEW=motis/data/new
+LIVE=motis/data/current
+OLD=motis/data/old
+ZIP=db/data/current/israel-public-transportation.zip
+OSM=motis/data/osm/israel-and-palestine-latest.osm.pbf
 
 [ -f "$ZIP" ] || { echo "no feed: run db/load-raw.sh" >&2; exit 1; }
 [ -f "$OSM" ] || { echo "no street map: run motis/download-osm.sh" >&2; exit 1; }
 
-mkdir -p data/motis
+mkdir -p motis/data
 rm -rf "$NEW"
 start=$SECONDS
-docker compose --progress quiet run --rm --no-TTY motis-build > data/motis/import.log
+docker compose --progress quiet run --rm --no-TTY motis-build > motis/data/import.log
 echo "MOTIS data built in $((SECONDS - start)) s"
 
 feed_runs=$(( $(unzip -p "$ZIP" trips.txt | wc -l) - 1 ))

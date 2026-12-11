@@ -4,7 +4,7 @@
 // Moovit lists only lines that run between the ride's own two stops, never
 // one from a pole across the road, and leaves out slow ones (33א taking 22
 // minutes where the others take 11). Measured on its 265 bus rides of
-// 2026-12-14: data/research/card-grouping-report.md, section 3.
+// 2026-12-14: quality/research/card-grouping-report.md, section 3.
 //
 // Lines are taken fastest first, and a slower line joins only while its ride
 // is shorter than the wait for the lines already in plus their average ride

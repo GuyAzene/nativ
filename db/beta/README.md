@@ -13,6 +13,7 @@ can switch when MoT announces it:
 - `audit/`: MoT's V4 document checked page by page against the new feed.
 - `load-raw.sh`, `clean.sql`, `build-clean.sh`, `check-clean.sql`,
   `test-clean.sh`: the same pipeline as `db/`, for the new format.
+- `data/` (never committed): the new-format zips `load-raw.sh` downloads.
 
 They work on their own database, `nativ_beta`, in the same Postgres, so
 they can never touch the real data. `load-raw.sh` creates it the first time

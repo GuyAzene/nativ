@@ -2,7 +2,7 @@
 # Load MoT's current GTFS feed into the database, as is.
 #
 #   db/load-raw.sh                    download the feed, then load it
-#   SKIP_DOWNLOAD=1 db/load-raw.sh    load the zip already in data/mot/current
+#   SKIP_DOWNLOAD=1 db/load-raw.sh    load the zip already in db/data/current
 #
 # The feed is israel-public-transportation.zip, which MoT republishes every
 # night. MoT says it is the only feed to use for anything riders see
@@ -16,7 +16,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 URL="https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip"
-DIR="$REPO/data/mot/current"
+DIR="$REPO/db/data/current"
 ZIP="$DIR/israel-public-transportation.zip"
 FEED="$DIR/feed"
 

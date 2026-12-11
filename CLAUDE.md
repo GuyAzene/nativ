@@ -35,7 +35,9 @@ ideas only. Don't copy its fixes; understand the problem and design again.
   `swift run NativCoreCheck`. Otherwise leave `apps/ios` alone.
 - **Secrets.** Never read, print or copy a real `.env`, `*.env.bak` or
   `.infisical-auth.env`. Only `*.env.example` files are committed.
-- **Never commit** `data/`, feed zips, database files or logs.
+- **Never commit** a folder's `data/` (its downloads and built data, kept
+  next to the code that makes them), `quality/research/`, feed zips,
+  database files or logs.
 - **No em dashes in user-facing text and docs.** Use commas, periods or
   parentheses. Hebrew stop and line names stay verbatim.
 - **Commit only when Guy asks.** Never push or merge without his decision.
