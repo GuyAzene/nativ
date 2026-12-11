@@ -66,8 +66,9 @@ written in this repo:
 
 Dokploy on guy-cloud (https://dokploy.skate-bonito.ts.net, over Tailscale):
 project `nativ`, compose service `api`, from GitHub `GuyAzene/nativ`, branch
-`GuyAzene/nativ-rebuild`, compose path `./api/compose.yml`. A push that
-changes `api/` deploys it again (watch path `api/**`).
+`GuyAzene/nativ-rebuild`, compose path `./api/compose.yml`. A push does not
+deploy: GitHub cannot reach Dokploy, which is only on Tailscale. After a push,
+press Deploy on the service in Dokploy.
 
 Dokploy reads Infisical through its Secrets Providers (Settings, provider
 `infisical-nativ-prod`). The service's Environment tab holds only references,
