@@ -68,7 +68,7 @@ written in this repo:
 
 Dokploy on guy-cloud (https://dokploy.skate-bonito.ts.net, over Tailscale):
 project `nativ`, compose service `api`, from GitHub `GuyAzene/nativ`, branch
-`GuyAzene/nativ-rebuild`, compose path `./api/compose.yml`. A push does not
+`main`, compose path `./api/compose.yml`. A push does not
 deploy: GitHub cannot reach Dokploy, which is only on Tailscale. After a push,
 press Deploy on the service in Dokploy.
 
