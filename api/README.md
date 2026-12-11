@@ -17,7 +17,9 @@ The parameters are the ICD's (section 7.10), passed on as they are:
 `AllActiveTripsFilter`, `AllPlannedTripsFilter`), `LineRef`, `PreviewInterval`
 (`PT45M`), `StartTime` (`20261212T090000P02`), `MaximumStopVisits`,
 `MaximumStopVisitsPerLine`, `StopVisitDetailLevel` (`normal` or `calls`),
-`MaximumNumberOfCallsOnwards`.
+`MaximumNumberOfCallsOnwards`. A snapshot (`AllActiveTripsFilter`,
+`AllPlannedTripsFilter`) takes only `StopVisitDetailLevel`, and needs it:
+without it MoT answers with an empty body.
 
 [icd]: https://www.gov.il/BlobFolder/generalpage/real_time_information_siri/he/ICD_SM_28_32.pdf
 
@@ -62,12 +64,18 @@ written in this repo:
 
 ## Deploy
 
-Dokploy on guy-cloud, project `nativ`, a compose service from this repo,
-compose path `./api/compose.yml`. Dokploy reads Infisical through its
-Secrets Providers (Settings); the service's Environment tab holds only
-references, one per secret, like
-`MOT_SIRI_KEY=${{vault.infisical.MOT_SIRI_KEY}}`. In Cloudflare the tunnel's
-public hostname is `api.nativ-app.com` to `http://api:3000`.
+Dokploy on guy-cloud (https://dokploy.skate-bonito.ts.net, over Tailscale):
+project `nativ`, compose service `api`, from GitHub `GuyAzene/nativ`, branch
+`GuyAzene/nativ-rebuild`, compose path `./api/compose.yml`. A push that
+changes `api/` deploys it again (watch path `api/**`).
+
+Dokploy reads Infisical through its Secrets Providers (Settings, provider
+`infisical-nativ-prod`). The service's Environment tab holds only references,
+one per secret, like `MOT_SIRI_KEY=${{vault.infisical-nativ-prod.MOT_SIRI_KEY}}`;
+Dokploy fills them in on each deploy.
+
+In Cloudflare the tunnel's public hostname is `api.nativ-app.com` to
+`http://api:3000`.
 
 ## Run it here
 

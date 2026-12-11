@@ -59,6 +59,10 @@ export function checkRequest(query: URLSearchParams): URLSearchParams {
   if (stopCodes.test(ref) && ref.includes(",") && line?.includes(",")) throw new BadRequest("several stops and several lines together are not allowed (ICD 7.9.5)");
   if (ref.startsWith("All") && [...out.keys()].some((k) => k !== "MonitoringRef" && k !== "StopVisitDetailLevel"))
     throw new BadRequest("a snapshot takes only StopVisitDetailLevel (ICD 7.18.3)");
+  // Every snapshot example in the ICD (7.12.12 to 7.12.14) names the level, and
+  // without it MoT answers 200 with an empty body (seen on 2026-12-12).
+  if (ref.startsWith("All") && !out.has("StopVisitDetailLevel"))
+    throw new BadRequest("a snapshot needs StopVisitDetailLevel=normal or calls (ICD 7.12.12)");
   out.sort(); // one cache entry per request, whatever the order
   return out;
 }
@@ -106,6 +110,9 @@ async function ask(params: URLSearchParams): Promise<Answer> {
     throw new Upstream(`MoT answered ${res.status}`);
   }
   let text = await res.text();
+  // MoT says 200 with nothing in it for some requests; a client gets told, and
+  // nothing is kept.
+  if (!text.trim()) throw new Upstream("MoT answered with nothing");
   // MoT should never echo the key, but if it ever did, it goes no further.
   if (text.includes(KEY)) text = text.replaceAll(KEY, "[key]");
   return { body: new TextEncoder().encode(text), at: Date.now() };

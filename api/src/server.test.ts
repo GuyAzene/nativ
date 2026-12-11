@@ -54,6 +54,7 @@ test("requests the ICD does not allow: 400, and MoT is not asked", async () => {
     "MonitoringRef=1,2&LineRef=5,6", // 7.9.5
     "MonitoringRef=all", // 7.14.1
     "MonitoringRef=AllActiveTripsFilter&LineRef=5", // 7.18.3
+    "MonitoringRef=AllActiveTripsFilter", // MoT answers an empty body
     "MonitoringRef=32902&PreviewInterval=45",
     "MonitoringRef=32902;rm",
     "MonitoringRef=32902&StopVisitDetailLevel=full",
@@ -74,6 +75,15 @@ test("MoT failing: 502 with no word of MoT's page, its address or the key", asyn
   expect(r.status).toBe(502);
   expect(body).not.toContain(KEY);
   expect(body).not.toContain("127.0.0.1");
+});
+
+test("MoT answering 200 with nothing: 502, and the next request asks again", async () => {
+  reply = () => new Response("", { status: 200, headers: { "content-type": "application/json" } });
+  expect((await get("/siri/stop-monitoring?MonitoringRef=44444")).status).toBe(502);
+  const before = seen.length;
+  reply = () => Response.json({ Siri: { ServiceDelivery: {} } });
+  expect((await get("/siri/stop-monitoring?MonitoringRef=44444")).status).toBe(200);
+  expect(seen.length).toBe(before + 1);
 });
 
 test("MoT echoing the key in a good answer: the key is blanked", async () => {
